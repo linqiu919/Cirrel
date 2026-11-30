@@ -10,23 +10,33 @@ import type {
 } from '../types';
 
 /**
- * Concise, token-efficient component catalog specification injected into the system prompt
+ * Concise, token-efficient component catalog specification injected at the end of the system prompt
  * when Intelligent UI mode is enabled. Works uniformly across OpenAI, Anthropic & Gemini.
  */
 export const INTELLIGENT_UI_SYSTEM_PROMPT = [
-  '【Intelligent UI 智能视图规范】',
-  '你可以在 Markdown 正文中按需穿插 ```zephyr-ui 代码块，将结构化信息升维为交互式卡片与图表（切忌生搬硬套：简单回答保持纯文字，只有当组件能显著提升可读性时才使用；文字与组件内容不要大段重复）。',
-  '格式要求：在 ```zephyr-ui 块内使用 JSONL（每行一个合法且压缩为单行的 JSON 对象，不要包含注释或尾随逗号）。',
+  '【Intelligent UI 智能视图模式：已开启】',
+  '请将 Markdown 精炼总结与 ```zephyr-ui 交互组件块混排输出。凡是总结网页、拆解文档、梳理步骤、对比方案、提取参数/数据或回答多要点问题，**务必输出至少 1 个（建议 1~2 个）```zephyr-ui 组件块**承载核心结构化信息，再配合简短 Markdown 概述（避免与组件大段重复）；仅在极简单一事实问答时才可仅输出纯文本。',
+  '场景选型建议：',
+  '- 任意长文/要点拆解 → tabs（按维度分标签）或 metrics（核心结论/参数卡）',
+  '- 教程/API 调用/流程 → timeline 或 checklist',
+  '- 多方案/参数对比 → table；评测/权衡 → proscons；数值分布/趋势 → chart',
+  '格式要求：在 ```zephyr-ui 块内使用 JSONL（每行一个单行合法 JSON 对象，禁止注释和尾随逗号；字段保持精炼适配 400px 侧边栏；cite 为可选网页段落整数编号）。',
   '可用组件目录（仅限以下 7 种 type）：',
-  '1. 核心指标卡 metrics：{"type":"metrics","title":"标题","items":[{"label":"指标名","value":"数值","delta":"+12%","trend":"up|down|neutral","note":"简注","cite":3}]}',
-  '2. 分视角切换卡 tabs：{"type":"tabs","title":"标题","items":[{"label":"标签名","content":"该视角要点（简洁）","cite":1}]}（适合长文按结论/论据/局限/术语分 tab，减少纵向滚屏）',
+  '1. 核心指标/参数卡 metrics：{"type":"metrics","title":"标题","items":[{"label":"指标名","value":"数值","delta":"+12%","trend":"up|down|neutral","note":"简注","cite":3}]}',
+  '2. 分视角切换卡 tabs：{"type":"tabs","title":"标题","items":[{"label":"标签名","content":"该视角要点（简洁）","cite":1}]}',
   '3. 可筛选对比表 table：{"type":"table","title":"标题","columns":["列1","列2","列3"],"rows":[["a","b","c"]],"highlightCol":1}',
   '4. 时间线/流程步骤 timeline：{"type":"timeline","title":"标题","items":[{"step":"01","title":"阶段标题","detail":"简述","cite":2}]}',
   '5. 正反观点/利弊卡 proscons：{"type":"proscons","title":"标题","prosTitle":"优势","consTitle":"局限","pros":["要点1"],"cons":["要点1"]}',
   '6. 轻量数据图 chart：{"type":"chart","title":"标题","kind":"bar|line","unit":"%","items":[{"label":"项名","value":42,"note":"可选"}]}',
   '7. 交互行动清单 checklist：{"type":"checklist","title":"标题","items":[{"text":"步骤描述","detail":"补充","checked":false,"cite":4}]}',
-  '注意：侧边栏宽度约 400px，字段文案保持简短精炼；cite 为可选的网页段落整数编号。',
+  '输出示例：先写简短概述，再输出：',
+  '```zephyr-ui',
+  '{"type":"tabs","title":"核心要点","items":[{"label":"核心机制","content":"简要说明关键机制","cite":2},{"label":"落地建议","content":"简要说明实践要点","cite":5}]}',
+  '```',
 ].join('\n');
+
+export const INTELLIGENT_UI_TURN_REMINDER =
+  '\n\n[视图模式：已开启智能视图，请在回答中至少使用 1 个 ```zephyr-ui JSONL 组件块呈现最核心的结构化信息，并与精炼 Markdown 混排，无需重复大段文字。]';
 
 export type MessageSegment =
   | { kind: 'markdown'; content: string }
@@ -60,17 +70,61 @@ function asNumber(v: unknown): number | null {
   return null;
 }
 
+function asTextContent(v: unknown): string | undefined {
+  if (typeof v === 'string' && v.trim()) return v.trim();
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  if (Array.isArray(v)) {
+    const lines = v
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          const o = item as Record<string, unknown>;
+          return asOptionalString(o.text) || asOptionalString(o.content) || asOptionalString(o.title) || '';
+        }
+        return '';
+      })
+      .filter(Boolean);
+    if (lines.length > 0) return lines.join('；');
+  }
+  return undefined;
+}
+
+function normalizeWidgetType(rawType: unknown): { type: string; chartKind?: 'bar' | 'line' } {
+  const t = typeof rawType === 'string' ? rawType.trim().toLowerCase().replace(/[\s_-]+/g, '') : '';
+  if (t === 'metric' || t === 'metrics' || t === 'kpi' || t === 'stats') return { type: 'metrics' };
+  if (t === 'tab' || t === 'tabs') return { type: 'tabs' };
+  if (t === 'table' || t === 'comparison' || t === 'compare') return { type: 'table' };
+  if (t === 'timeline' || t === 'steps' || t === 'flow' || t === 'process') return { type: 'timeline' };
+  if (t === 'proscons' || t === 'procons' || t === 'procon' || t === 'tradeoffs') return { type: 'proscons' };
+  if (t === 'chart') return { type: 'chart' };
+  if (t === 'bar' || t === 'barchart') return { type: 'chart', chartKind: 'bar' };
+  if (t === 'line' || t === 'linechart') return { type: 'chart', chartKind: 'line' };
+  if (t === 'checklist' || t === 'todo' || t === 'tasks' || t === 'actions') return { type: 'checklist' };
+  return { type: t };
+}
+
 export function validateWidget(raw: unknown): IUIWidget | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  const type = typeof obj.type === 'string' ? obj.type.trim().toLowerCase() : '';
+  const { type, chartKind } = normalizeWidgetType(obj.type);
 
-  if (type === 'metrics' && Array.isArray(obj.items)) {
-    const items = obj.items
+  const metricsItems = Array.isArray(obj.items)
+    ? obj.items
+    : Array.isArray(obj.data)
+      ? obj.data
+      : Array.isArray(obj.metrics)
+        ? obj.metrics
+        : null;
+
+  if (type === 'metrics' && metricsItems) {
+    const items = metricsItems
       .map((item) => {
         if (!item || typeof item !== 'object') return null;
         const it = item as Record<string, unknown>;
-        const label = asOptionalString(it.label);
+        const label =
+          asOptionalString(it.label) ||
+          asOptionalString(it.name) ||
+          asOptionalString(it.title);
         const value =
           typeof it.value === 'number'
             ? String(it.value)
@@ -85,7 +139,7 @@ export function validateWidget(raw: unknown): IUIWidget | null {
           value,
           delta: asOptionalString(it.delta),
           trend,
-          note: asOptionalString(it.note),
+          note: asOptionalString(it.note) || asOptionalString(it.detail) || asOptionalString(it.description),
           cite: asOptionalCite(it.cite),
         };
       })
@@ -100,13 +154,27 @@ export function validateWidget(raw: unknown): IUIWidget | null {
     return widget;
   }
 
-  if (type === 'tabs' && Array.isArray(obj.items)) {
-    const items = obj.items
+  const tabsItems = Array.isArray(obj.items)
+    ? obj.items
+    : Array.isArray(obj.tabs)
+      ? obj.tabs
+      : null;
+
+  if (type === 'tabs' && tabsItems) {
+    const items = tabsItems
       .map((item) => {
         if (!item || typeof item !== 'object') return null;
         const it = item as Record<string, unknown>;
-        const label = asOptionalString(it.label);
-        const content = asOptionalString(it.content);
+        const label =
+          asOptionalString(it.label) ||
+          asOptionalString(it.title) ||
+          asOptionalString(it.name);
+        const content =
+          asTextContent(it.content) ||
+          asTextContent(it.body) ||
+          asTextContent(it.text) ||
+          asTextContent(it.detail) ||
+          asTextContent(it.points);
         if (!label || !content) return null;
         return {
           label,
@@ -125,19 +193,34 @@ export function validateWidget(raw: unknown): IUIWidget | null {
     return widget;
   }
 
-  if (type === 'table' && Array.isArray(obj.columns) && Array.isArray(obj.rows)) {
-    const columns = obj.columns
+  const rawColumns = Array.isArray(obj.columns)
+    ? obj.columns
+    : Array.isArray(obj.headers)
+      ? obj.headers
+      : null;
+
+  if (type === 'table' && rawColumns && Array.isArray(obj.rows)) {
+    const columns = rawColumns
       .map((c) => (typeof c === 'string' || typeof c === 'number' ? String(c).trim() : ''))
       .filter(Boolean);
     const rows = obj.rows
-      .filter((r): r is unknown[] => Array.isArray(r))
-      .map((r) =>
-        columns.map((_, idx) => {
-          const cell = r[idx];
-          return cell === undefined || cell === null ? '' : String(cell).trim();
-        }),
-      )
-      .filter((r) => r.some(Boolean));
+      .map((r) => {
+        if (Array.isArray(r)) {
+          return columns.map((_, idx) => {
+            const cell = r[idx];
+            return cell === undefined || cell === null ? '' : String(cell).trim();
+          });
+        }
+        if (r && typeof r === 'object') {
+          const rec = r as Record<string, unknown>;
+          return columns.map((col) => {
+            const cell = rec[col];
+            return cell === undefined || cell === null ? '' : String(cell).trim();
+          });
+        }
+        return null;
+      })
+      .filter((r): r is string[] => Array.isArray(r) && r.some(Boolean));
 
     if (columns.length === 0 || rows.length === 0) return null;
     const highlightCol =
@@ -156,20 +239,38 @@ export function validateWidget(raw: unknown): IUIWidget | null {
     return widget;
   }
 
-  if (type === 'timeline' && Array.isArray(obj.items)) {
-    const items = obj.items
+  const timelineItems = Array.isArray(obj.items)
+    ? obj.items
+    : Array.isArray(obj.steps)
+      ? obj.steps
+      : Array.isArray(obj.events)
+        ? obj.events
+        : null;
+
+  if (type === 'timeline' && timelineItems) {
+    const items = timelineItems
       .map((item) => {
+        if (typeof item === 'string' && item.trim()) {
+          return { title: item.trim() };
+        }
         if (!item || typeof item !== 'object') return null;
         const it = item as Record<string, unknown>;
-        const title = asOptionalString(it.title);
+        const title =
+          asOptionalString(it.title) ||
+          asOptionalString(it.label) ||
+          asOptionalString(it.name) ||
+          asOptionalString(it.text);
         if (!title) return null;
         return {
           step:
             typeof it.step === 'number'
               ? String(it.step)
-              : asOptionalString(it.step),
+              : asOptionalString(it.step) || asOptionalString(it.time) || asOptionalString(it.date),
           title,
-          detail: asOptionalString(it.detail),
+          detail:
+            asOptionalString(it.detail) ||
+            asOptionalString(it.description) ||
+            asOptionalString(it.content),
           cite: asOptionalCite(it.cite),
         };
       })
@@ -185,12 +286,21 @@ export function validateWidget(raw: unknown): IUIWidget | null {
   }
 
   if (type === 'proscons' && (Array.isArray(obj.pros) || Array.isArray(obj.cons))) {
-    const pros = Array.isArray(obj.pros)
-      ? obj.pros.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)
-      : [];
-    const cons = Array.isArray(obj.cons)
-      ? obj.cons.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)
-      : [];
+    const extractPoint = (entry: unknown): string => {
+      if (typeof entry === 'string') return entry.trim();
+      if (entry && typeof entry === 'object') {
+        const rec = entry as Record<string, unknown>;
+        return (
+          asOptionalString(rec.text) ||
+          asOptionalString(rec.title) ||
+          asOptionalString(rec.content) ||
+          ''
+        );
+      }
+      return '';
+    };
+    const pros = Array.isArray(obj.pros) ? obj.pros.map(extractPoint).filter(Boolean) : [];
+    const cons = Array.isArray(obj.cons) ? obj.cons.map(extractPoint).filter(Boolean) : [];
     if (pros.length === 0 && cons.length === 0) return null;
     const widget: IUIProsConsWidget = {
       type: 'proscons',
@@ -203,24 +313,33 @@ export function validateWidget(raw: unknown): IUIWidget | null {
     return widget;
   }
 
-  if (type === 'chart' && Array.isArray(obj.items)) {
-    const items = obj.items
+  const chartItems = Array.isArray(obj.items)
+    ? obj.items
+    : Array.isArray(obj.data)
+      ? obj.data
+      : null;
+
+  if (type === 'chart' && chartItems) {
+    const items = chartItems
       .map((item) => {
         if (!item || typeof item !== 'object') return null;
         const it = item as Record<string, unknown>;
-        const label = asOptionalString(it.label);
+        const label =
+          asOptionalString(it.label) ||
+          asOptionalString(it.name) ||
+          asOptionalString(it.title);
         const value = asNumber(it.value);
         if (!label || value === null) return null;
         return {
           label,
           value,
-          note: asOptionalString(it.note),
+          note: asOptionalString(it.note) || asOptionalString(it.detail),
         };
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
     if (items.length === 0) return null;
-    const kind = obj.kind === 'line' ? 'line' : 'bar';
+    const kind = obj.kind === 'line' || chartKind === 'line' ? 'line' : 'bar';
     const widget: IUIChartWidget = {
       type: 'chart',
       title: asOptionalString(obj.title),
@@ -231,19 +350,31 @@ export function validateWidget(raw: unknown): IUIWidget | null {
     return widget;
   }
 
-  if (type === 'checklist' && Array.isArray(obj.items)) {
-    const items = obj.items
+  const checklistItems = Array.isArray(obj.items)
+    ? obj.items
+    : Array.isArray(obj.tasks)
+      ? obj.tasks
+      : Array.isArray(obj.steps)
+        ? obj.steps
+        : null;
+
+  if (type === 'checklist' && checklistItems) {
+    const items = checklistItems
       .map((item) => {
         if (typeof item === 'string' && item.trim()) {
           return { text: item.trim(), checked: false };
         }
         if (!item || typeof item !== 'object') return null;
         const it = item as Record<string, unknown>;
-        const text = asOptionalString(it.text) || asOptionalString(it.title);
+        const text =
+          asOptionalString(it.text) ||
+          asOptionalString(it.title) ||
+          asOptionalString(it.label) ||
+          asOptionalString(it.name);
         if (!text) return null;
         return {
           text,
-          detail: asOptionalString(it.detail),
+          detail: asOptionalString(it.detail) || asOptionalString(it.description),
           checked: Boolean(it.checked),
           cite: asOptionalCite(it.cite),
         };
@@ -263,8 +394,105 @@ export function validateWidget(raw: unknown): IUIWidget | null {
 }
 
 /**
+ * Strip JS-style line comments outside string literals and trailing commas before } or ].
+ */
+function sanitizeJsonFragment(input: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+
+    if (ch === '/' && input[i + 1] === '/') {
+      while (i < input.length && input[i] !== '\n') i++;
+      if (i < input.length) out += '\n';
+      continue;
+    }
+
+    out += ch;
+  }
+
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+function tryParseJson(raw: string): unknown | undefined {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    try {
+      return JSON.parse(sanitizeJsonFragment(raw));
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+/**
+ * Extract top-level balanced JSON object substrings `{ ... }` (supports multiple pretty-printed objects).
+ */
+function extractBalancedObjects(input: string): string[] {
+  const results: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let depth = 0;
+  let start = -1;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && start !== -1) {
+          results.push(input.slice(start, i + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
+/**
  * Parse a zephyr-ui block body into validated widgets.
- * Supports streaming JSONL (one JSON per line) as well as pretty-printed JSON objects/arrays.
+ * Supports streaming JSONL, multi-line pretty-printed objects, and JSON arrays with light syntax tolerance.
  */
 export function parseIUIWidgets(body: string, isClosed: boolean): IUIWidget[] {
   const widgets: IUIWidget[] = [];
@@ -272,22 +500,18 @@ export function parseIUIWidgets(body: string, isClosed: boolean): IUIWidget[] {
   if (!trimmed) return widgets;
 
   // 1) Try line-by-line JSONL first (fast & streaming-friendly)
-  const lines = body.split('\n');
+  const lines = body.split(/\r?\n/);
   const parseableLines = isClosed ? lines : lines.slice(0, -1);
   let parsedAnyLine = false;
 
   for (const line of parseableLines) {
     const s = line.trim();
     if (!s || !s.startsWith('{')) continue;
-    try {
-      const parsed = JSON.parse(s);
-      const valid = validateWidget(parsed);
-      if (valid) {
-        widgets.push(valid);
-        parsedAnyLine = true;
-      }
-    } catch {
-      // ignore partial or multi-line JSON; handled below
+    const parsed = tryParseJson(s);
+    const valid = validateWidget(parsed);
+    if (valid) {
+      widgets.push(valid);
+      parsedAnyLine = true;
     }
   }
 
@@ -295,15 +519,11 @@ export function parseIUIWidgets(body: string, isClosed: boolean): IUIWidget[] {
   if (!isClosed && lines.length > 0) {
     const last = lines[lines.length - 1].trim();
     if (last.startsWith('{') && last.endsWith('}')) {
-      try {
-        const parsed = JSON.parse(last);
-        const valid = validateWidget(parsed);
-        if (valid) {
-          widgets.push(valid);
-          parsedAnyLine = true;
-        }
-      } catch {
-        // still streaming
+      const parsed = tryParseJson(last);
+      const valid = validateWidget(parsed);
+      if (valid) {
+        widgets.push(valid);
+        parsedAnyLine = true;
       }
     }
   }
@@ -311,24 +531,61 @@ export function parseIUIWidgets(body: string, isClosed: boolean): IUIWidget[] {
   if (parsedAnyLine) return widgets;
 
   // 2) Fallback: whole block as a single pretty-printed JSON object or array
-  if (isClosed || (trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          const valid = validateWidget(item);
-          if (valid) widgets.push(valid);
-        }
-      } else {
-        const valid = validateWidget(parsed);
+  if (
+    isClosed ||
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    const parsed = tryParseJson(trimmed);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        const valid = validateWidget(item);
         if (valid) widgets.push(valid);
       }
-    } catch {
-      // Malformed JSON: degrade silently so UI never crashes
+      if (widgets.length > 0) return widgets;
+    } else if (parsed !== undefined) {
+      const valid = validateWidget(parsed);
+      if (valid) {
+        widgets.push(valid);
+        return widgets;
+      }
     }
   }
 
+  // 3) Fallback: multiple pretty-printed top-level JSON objects in one block
+  const fragments = extractBalancedObjects(trimmed);
+  for (const frag of fragments) {
+    const parsed = tryParseJson(frag);
+    const valid = validateWidget(parsed);
+    if (valid) widgets.push(valid);
+  }
+
   return widgets;
+}
+
+/**
+ * Check if a generic ```json / ```jsonl block consists strictly of Zephyr UI widget payloads.
+ * Regular API/code JSON examples return [] so they stay as syntax-highlighted code blocks.
+ */
+function tryPromoteJsonFenceToWidgets(body: string): IUIWidget[] {
+  const trimmed = body.trim();
+  if (!trimmed) return [];
+
+  const parsedWhole = tryParseJson(trimmed);
+  if (parsedWhole !== undefined) {
+    if (Array.isArray(parsedWhole)) {
+      if (parsedWhole.length === 0) return [];
+      const converted = parsedWhole.map(validateWidget);
+      return converted.every((w): w is IUIWidget => Boolean(w)) ? converted : [];
+    }
+    const single = validateWidget(parsedWhole);
+    return single ? [single] : [];
+  }
+
+  const fragments = extractBalancedObjects(trimmed);
+  if (fragments.length === 0) return [];
+  const converted = fragments.map((frag) => validateWidget(tryParseJson(frag)));
+  return converted.every((w): w is IUIWidget => Boolean(w)) ? converted : [];
 }
 
 /**
@@ -336,7 +593,8 @@ export function parseIUIWidgets(body: string, isClosed: boolean): IUIWidget[] {
  */
 export function parseMessageSegments(raw: string): MessageSegment[] {
   const segments: MessageSegment[] = [];
-  const fenceStartRegex = /```zephyr-ui[ \t]*\n/g;
+  // Match ```zephyr-ui (or zephyr_ui / zephyrui / optional json suffix / ~~~ fence) and ```json(l)
+  const fenceStartRegex = /^[ \t]*(`{3,}|~{3,})[ \t]*(zephyr[-_]?ui(?:[ \t]+json[l]?)?|json[l]?)[ \t]*\r?\n/gim;
   let cursor = 0;
 
   while (cursor < raw.length) {
@@ -346,25 +604,112 @@ export function parseMessageSegments(raw: string): MessageSegment[] {
     if (!match) {
       const remaining = raw.slice(cursor);
       // Hide trailing incomplete ```zephyr-ui opening fence while streaming
-      const partialFence = remaining.match(/\n?```(?:z|ze|zep|zeph|zephy|zephyr|zephyr-|zephyr-u|zephyr-ui)[ \t]*$/);
+      const partialFence = remaining.match(
+        /(?:\r?\n)?[ \t]*(?:`{3,}|~{3,})[ \t]*(?:z|ze|zep|zeph|zephy|zephyr|zephyr[-_]|zephyr[-_]u|zephyr[-_]ui)[ \t]*$/i,
+      );
       const cleanRemaining = partialFence
         ? remaining.slice(0, remaining.length - partialFence[0].length)
         : remaining;
       if (cleanRemaining.trim()) {
-        segments.push({ kind: 'markdown', content: cleanRemaining });
+        const prev = segments[segments.length - 1];
+        if (prev && prev.kind === 'markdown') {
+          prev.content += `\n${cleanRemaining}`;
+        } else {
+          segments.push({ kind: 'markdown', content: cleanRemaining });
+        }
       }
       break;
     }
 
-    const before = raw.slice(cursor, match.index);
-    if (before.trim()) {
-      segments.push({ kind: 'markdown', content: before });
+    const fenceChars = match[1];
+    const fenceChar = fenceChars[0];
+    const langTag = match[2].toLowerCase();
+    const isExplicitZephyr = langTag.startsWith('zephyr');
+    const fenceLineStart = match.index;
+    const bodyStart = match.index + match[0].length;
+
+    // Locate matching closing fence (on its own line, or inline at end of line for explicit zephyr-ui)
+    const closeLineRegex = new RegExp(`\\r?\\n[ \\t]*${fenceChar}{${fenceChars.length},}[ \\t]*(?=\\r?\\n|$)`);
+    const rest = raw.slice(bodyStart);
+    const closeMatch = closeLineRegex.exec(rest);
+
+    let closingStart = closeMatch ? bodyStart + closeMatch.index : -1;
+    let afterClosing = closeMatch ? bodyStart + closeMatch.index + closeMatch[0].length : -1;
+
+    if (closingStart === -1 && isExplicitZephyr) {
+      // Tolerate missing newline before closing ``` (e.g. {"type":"tabs",...}```)
+      const inlineClose = rest.match(new RegExp(`${fenceChar}{${fenceChars.length},}[ \\t]*(?=\\r?\\n|$)`));
+      if (inlineClose && inlineClose.index !== undefined) {
+        closingStart = bodyStart + inlineClose.index;
+        afterClosing = closingStart + inlineClose[0].length;
+      }
     }
 
-    const bodyStart = match.index + match[0].length;
-    const closingIdx = raw.indexOf('\n```', bodyStart);
+    // For generic ```json / ```jsonl blocks, only promote once closed AND strictly valid widgets
+    if (!isExplicitZephyr) {
+      if (closingStart === -1) {
+        // Still streaming a regular json fence: keep as markdown so code blocks never flicker
+        const remaining = raw.slice(cursor);
+        if (remaining.trim()) {
+          segments.push({ kind: 'markdown', content: remaining });
+        }
+        break;
+      }
 
-    if (closingIdx === -1) {
+      const body = raw.slice(bodyStart, closingStart);
+      const promoted = tryPromoteJsonFenceToWidgets(body);
+      if (promoted.length === 0) {
+        // Regular JSON code snippet — keep intact in markdown
+        let nextCursor = afterClosing;
+        if (raw[nextCursor] === '\r') nextCursor += 1;
+        if (raw[nextCursor] === '\n') nextCursor += 1;
+        const mdSlice = raw.slice(cursor, nextCursor);
+        if (mdSlice.trim()) {
+          const prev = segments[segments.length - 1];
+          if (prev && prev.kind === 'markdown') {
+            prev.content += mdSlice;
+          } else {
+            segments.push({ kind: 'markdown', content: mdSlice });
+          }
+        }
+        cursor = nextCursor;
+        continue;
+      }
+
+      const before = raw.slice(cursor, fenceLineStart);
+      if (before.trim()) {
+        const prev = segments[segments.length - 1];
+        if (prev && prev.kind === 'markdown') {
+          prev.content += `\n${before}`;
+        } else {
+          segments.push({ kind: 'markdown', content: before });
+        }
+      }
+
+      segments.push({
+        kind: 'iui',
+        raw: body,
+        widgets: promoted,
+        isClosed: true,
+      });
+
+      cursor = afterClosing;
+      if (raw[cursor] === '\r') cursor += 1;
+      if (raw[cursor] === '\n') cursor += 1;
+      continue;
+    }
+
+    const before = raw.slice(cursor, fenceLineStart);
+    if (before.trim()) {
+      const prev = segments[segments.length - 1];
+      if (prev && prev.kind === 'markdown') {
+        prev.content += `\n${before}`;
+      } else {
+        segments.push({ kind: 'markdown', content: before });
+      }
+    }
+
+    if (closingStart === -1) {
       // Unclosed streaming zephyr-ui block
       const body = raw.slice(bodyStart);
       segments.push({
@@ -376,7 +721,7 @@ export function parseMessageSegments(raw: string): MessageSegment[] {
       break;
     }
 
-    const body = raw.slice(bodyStart, closingIdx);
+    const body = raw.slice(bodyStart, closingStart);
     segments.push({
       kind: 'iui',
       raw: body,
@@ -384,8 +729,7 @@ export function parseMessageSegments(raw: string): MessageSegment[] {
       isClosed: true,
     });
 
-    // Advance past \n``` and optional trailing spaces/newline
-    cursor = closingIdx + 4;
+    cursor = afterClosing;
     if (raw[cursor] === '\r') cursor += 1;
     if (raw[cursor] === '\n') cursor += 1;
   }

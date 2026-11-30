@@ -851,6 +851,8 @@ export function IntelligentUIBlock({
   onCiteClick,
   onAsk,
 }: IntelligentUIBlockProps) {
+  if (isClosed && widgets.length === 0) return null;
+
   return (
     <div className="my-2.5 space-y-2.5">
       {widgets.map((widget, idx) => (

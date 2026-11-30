@@ -60,10 +60,6 @@ export function buildSystemPromptWithContext(
     `目标输出语言：${language}。`,
   ];
 
-  if (intelligentUIEnabled) {
-    sections.push(INTELLIGENT_UI_SYSTEM_PROMPT);
-  }
-
   if (page && includePageContent && !page.restricted && page.content.trim()) {
     const metaLines = [
       `网页标题：${page.title}`,
@@ -81,6 +77,11 @@ export function buildSystemPromptWithContext(
         '--- 网页上下文结束 ---',
       ].join('\n'),
     );
+  }
+
+  // Place Intelligent UI spec AFTER webpage context so long pages don't bury the schema (recency anchor)
+  if (intelligentUIEnabled) {
+    sections.push(INTELLIGENT_UI_SYSTEM_PROMPT);
   }
 
   return sections.join('\n\n');

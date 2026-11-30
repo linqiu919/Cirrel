@@ -25,8 +25,10 @@ import {
   FONT_SIZE_OPTIONS,
   PROTOCOL_META,
   formatTokenPreset,
+  isProfileConfigured,
 } from '../../src/lib/defaults';
 import { formatWindowLabel, inferModelContextWindow } from '../../src/lib/contextUsage';
+import { INTELLIGENT_UI_TURN_REMINDER } from '../../src/lib/iui';
 import {
   buildSystemPromptWithContext,
   extractFollowUps,
@@ -55,12 +57,6 @@ interface PendingTabNotice {
   url: string;
   title: string;
   favIconUrl?: string;
-}
-
-function isProfileReady(profile: ProviderProfile): boolean {
-  if (profile.apiKey.trim()) return true;
-  // Allow keyless local endpoints such as Ollama / vLLM / LM Studio
-  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?/i.test(profile.baseUrl.trim());
 }
 
 export default function App() {
@@ -358,10 +354,10 @@ export default function App() {
         curSettings.profiles.find((p) => p.id === curSettings.activeProfileId) ||
         curSettings.profiles[0];
 
-      if (!isProfileReady(profileBase)) {
+      if (!isProfileConfigured(profileBase)) {
         setSettingsTab('providers');
         setSettingsOpen(true);
-        pushToast('info', '请先配置模型 API Key', '支持 OpenAI、Anthropic 与 Gemini 协议');
+        pushToast('info', '请先配置模型与 API Key', '支持 OpenAI、Anthropic 与 Gemini 协议');
         return;
       }
 
@@ -433,16 +429,19 @@ export default function App() {
       activeRequestIdRef.current = requestId;
       activeAssistantIdRef.current = assistantId;
 
+      const effectiveIntelligentUI =
+        override.intelligentUIEnabled ?? curSettings.intelligentUIEnabled;
+
       const llmMessages: LLMChatMessage[] = [...history, userMsg]
         .filter((m) => m.status === 'done' || m.role === 'user')
         .filter((m) => m.content.trim().length > 0)
-        .map((m) => ({
+        .map((m, idx, arr) => ({
           role: m.role,
-          content: m.content,
+          content:
+            effectiveIntelligentUI && idx === arr.length - 1 && m.role === 'user'
+              ? `${m.content}${INTELLIGENT_UI_TURN_REMINDER}`
+              : m.content,
         }));
-
-      const effectiveIntelligentUI =
-        override.intelligentUIEnabled ?? curSettings.intelligentUIEnabled;
 
       const systemPrompt = buildSystemPromptWithContext(
         opts.overrideSystem || curSettings.globalSystemPrompt,
@@ -541,7 +540,7 @@ export default function App() {
         const shouldAutoSummarize =
           !extracted.restricted &&
           extracted.charCount > 0 &&
-          isProfileReady(profile) &&
+          isProfileConfigured(profile) &&
           (opts?.forceSummarize || curSettings.autoSummarizeOnOpen);
 
         if (shouldAutoSummarize) {
@@ -834,7 +833,7 @@ export default function App() {
         setSettingsOpen(false);
         setPendingProtocolSwitch({
           profileId: nextActive.id,
-          modelId: nextActive.model,
+          modelId: nextActive.model || nextActive.name,
           profileName: nextActive.name,
           fromProtocol: activeProto,
           toProtocol: nextActive.protocol,
@@ -926,7 +925,7 @@ export default function App() {
       .catch(() => pushToast('error', '复制失败'));
   };
 
-  const profileConfigured = isProfileReady(activeProfile);
+  const profileConfigured = isProfileConfigured(activeProfile);
 
   return (
     <div

@@ -20,7 +20,12 @@ import type {
   ProviderProfile,
   SessionParamsOverride,
 } from '../types';
-import { PROTOCOL_META, formatTokenPreset } from '../lib/defaults';
+import {
+  PROTOCOL_META,
+  formatTokenPreset,
+  isLocalEndpoint,
+  isProfileConfigured,
+} from '../lib/defaults';
 import {
   computeContextUsage,
   formatCompactTokens,
@@ -124,8 +129,31 @@ export function PromptBar({
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 64), 184)}px`;
+
+    const syncHeight = () => {
+      // Never measure wrapped placeholder text when input is empty (prevents narrow-open 184px lock)
+      if (!value) {
+        el.style.height = '64px';
+        return;
+      }
+      // Skip measurement while Chrome Side Panel is still at zero/tiny width during open animation
+      if (el.clientWidth < 80) return;
+      el.style.height = '0px';
+      el.style.height = `${Math.min(Math.max(el.scrollHeight, 64), 184)}px`;
+    };
+
+    syncHeight();
+
+    if (typeof ResizeObserver === 'undefined') return;
+    let lastWidth = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth !== lastWidth) {
+        lastWidth = el.clientWidth;
+        syncHeight();
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [value, textareaRef]);
 
   const slashQuery = useMemo(() => {
@@ -149,24 +177,23 @@ export function PromptBar({
     setSlashIndex(0);
   }, [slashQuery, filteredPrompts.length]);
 
-  const configuredProfiles = useMemo(() => {
-    const ready = profiles.filter(
-      (p) =>
-        p.apiKey.trim().length > 0 ||
-        /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?/i.test(p.baseUrl.trim()),
-    );
-    return ready.length > 0 ? ready : [activeProfile];
-  }, [profiles, activeProfile]);
+  const configuredProfiles = useMemo(
+    () => profiles.filter((p) => isProfileConfigured(p)),
+    [profiles],
+  );
 
   const modelGroups = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
     return configuredProfiles.map((profile) => {
+      const currentModel = profile.model.trim();
       const baseList =
         profile.availableModels && profile.availableModels.length > 0
           ? profile.availableModels
-          : [{ id: profile.model }];
-      const hasCurrent = baseList.some((m) => m.id === profile.model);
-      const fullList = hasCurrent ? baseList : [{ id: profile.model }, ...baseList];
+          : currentModel
+            ? [{ id: currentModel }]
+            : [];
+      const hasCurrent = !currentModel || baseList.some((m) => m.id === currentModel);
+      const fullList = hasCurrent ? baseList : [{ id: currentModel }, ...baseList];
       const filtered = q
         ? fullList.filter(
             (m) =>
@@ -190,11 +217,10 @@ export function PromptBar({
       setModelSearch('');
       return;
     }
-    const isConfigured =
-      activeProfile.apiKey.trim().length > 0 ||
-      /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?/i.test(activeProfile.baseUrl.trim());
+    const hasAccess =
+      activeProfile.apiKey.trim().length > 0 || isLocalEndpoint(activeProfile.baseUrl);
     if (
-      isConfigured &&
+      hasAccess &&
       (!activeProfile.availableModels || activeProfile.availableModels.length === 0) &&
       !autoFetchedRef.current.has(activeProfile.id)
     ) {
@@ -313,7 +339,7 @@ export function PromptBar({
   return (
     <div
       ref={barRef}
-      className="relative px-3 pb-3 pt-1.5 border-t"
+      className="relative shrink-0 px-3 pb-3 pt-1.5 border-t"
       style={{
         backgroundColor: 'var(--bg-canvas)',
         borderColor: 'var(--border-subtle)',
@@ -458,7 +484,15 @@ export function PromptBar({
             )}
 
             <div className="max-h-[260px] overflow-y-auto p-1.5 space-y-1.5">
-              {modelGroups.map(({ profile, models }) => {
+              {modelGroups.length === 0 ? (
+                <div
+                  className="px-3 py-4 text-center text-[12px]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  暂未配置模型，请前往右上角设置完成配置
+                </div>
+              ) : (
+                modelGroups.map(({ profile, models }) => {
                 const isRefreshing = refreshingProfileId === profile.id;
                 const isCrossProtocol = Boolean(
                   conversationProtocol && profile.protocol !== conversationProtocol,
@@ -584,7 +618,8 @@ export function PromptBar({
                     )}
                   </div>
                 );
-              })}
+                })
+              )}
             </div>
           </motion.div>
         )}
@@ -721,7 +756,11 @@ export function PromptBar({
                 </>
               ) : (
                 <>
-                  窗口上限按 <span className="font-mono-tabular">{activeProfile.model}</span> 自动推断为{' '}
+                  窗口上限按{' '}
+                  <span className="font-mono-tabular">
+                    {activeProfile.model.trim() || PROTOCOL_META[activeProfile.protocol].shortLabel}
+                  </span>{' '}
+                  自动推断为{' '}
                   <span className="font-mono-tabular">
                     {formatWindowLabel(contextUsage.contextWindow)}
                   </span>
@@ -823,7 +862,7 @@ export function PromptBar({
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
-          className="w-full min-h-[64px] resize-none bg-transparent px-3.5 pt-3 pb-2 text-[13.5px] leading-relaxed outline-none placeholder:text-[var(--text-muted)]"
+          className="block w-full min-h-[64px] max-h-[184px] overflow-y-auto resize-none bg-transparent px-3.5 pt-3 pb-2 text-[13.5px] leading-relaxed outline-none placeholder:text-[var(--text-muted)]"
           style={{ color: 'var(--text-primary)' }}
         />
 
@@ -853,7 +892,11 @@ export function PromptBar({
                 backgroundColor: openMenu === 'model' ? 'var(--accent-soft)' : 'transparent',
                 borderColor: openMenu === 'model' ? 'var(--accent-border)' : 'transparent',
               }}
-              title={`${activeProfile.name} (${activeProfile.model})`}
+              title={
+                activeProfile.model.trim()
+                  ? `${activeProfile.name} (${activeProfile.model})`
+                  : `${activeProfile.name}（未配置模型）`
+              }
             >
               <ModelIcon
                 model={activeProfile.model}
@@ -861,7 +904,9 @@ export function PromptBar({
                 profileName={activeProfile.name}
                 className="w-[18px] h-[18px] shrink-0"
               />
-              <span className="truncate font-medium">{activeProfile.model}</span>
+              <span className="truncate font-medium">
+                {activeProfile.model.trim() || '未配置模型'}
+              </span>
               <ChevronDown strokeWidth={1.85} className="w-4 h-4 shrink-0 opacity-65" />
             </button>
           </div>

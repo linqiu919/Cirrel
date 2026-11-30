@@ -1,9 +1,24 @@
-import { DEFAULT_PROFILES, DEFAULT_SETTINGS } from './defaults';
-import type { AppSettings, TabSession } from '../types';
+import {
+  DEFAULT_PROFILES,
+  DEFAULT_SETTINGS,
+  LEGACY_DEFAULT_MODELS,
+  isLocalEndpoint,
+} from './defaults';
+import type { AppSettings, ProviderProfile, TabSession } from '../types';
 
 const SETTINGS_KEY = 'zephyr:settings:v1';
 const SESSIONS_KEY = 'zephyr:sessions:v1';
 const MAX_CACHED_SESSIONS = 15;
+
+function sanitizeProfiles(profiles: ProviderProfile[]): ProviderProfile[] {
+  return profiles.map((p) => {
+    const isUnconfiguredLegacy =
+      !p.apiKey.trim() &&
+      !isLocalEndpoint(p.baseUrl) &&
+      LEGACY_DEFAULT_MODELS.has(p.model.trim());
+    return isUnconfiguredLegacy ? { ...p, model: '' } : p;
+  });
+}
 
 export function makeSessionKey(tabId: number, url: string): string {
   try {
@@ -22,7 +37,7 @@ export async function loadSettings(): Promise<AppSettings> {
   }
   const profiles =
     Array.isArray(stored.profiles) && stored.profiles.length > 0
-      ? stored.profiles
+      ? sanitizeProfiles(stored.profiles)
       : structuredClone(DEFAULT_PROFILES);
 
   const activeProfileId = profiles.some((p) => p.id === stored.activeProfileId)
@@ -48,7 +63,7 @@ export function subscribeSettings(listener: (next: AppSettings) => void): () => 
     const stored = changes[SETTINGS_KEY].newValue as Partial<AppSettings>;
     const profiles =
       Array.isArray(stored.profiles) && stored.profiles.length > 0
-        ? stored.profiles
+        ? sanitizeProfiles(stored.profiles)
         : structuredClone(DEFAULT_PROFILES);
     const activeProfileId = profiles.some((p) => p.id === stored.activeProfileId)
       ? stored.activeProfileId!

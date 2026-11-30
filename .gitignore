@@ -39,3 +39,4 @@ Thumbs.db
 
 # Local AI Assistant Metadata
 .aidoc/
+.bce-tool/

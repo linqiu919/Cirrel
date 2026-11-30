@@ -203,7 +203,7 @@ export function SettingsDrawer({
       protocol: 'openai',
       baseUrl: PROTOCOL_META.openai.defaultBaseUrl,
       apiKey: '',
-      model: PROTOCOL_META.openai.defaultModel,
+      model: '',
       temperature: 0.3,
       maxTokens: DEFAULT_MAX_OUTPUT_TOKENS,
       thinkingEnabled: false,
@@ -225,8 +225,6 @@ export function SettingsDrawer({
     const nextMeta = PROTOCOL_META[protocol];
     const shouldReplaceUrl =
       !draftProfile.baseUrl.trim() || draftProfile.baseUrl === prevMeta.defaultBaseUrl;
-    const shouldReplaceModel =
-      !draftProfile.model.trim() || draftProfile.model === prevMeta.defaultModel;
 
     setTestResult(null);
     setFetchedModels([]);
@@ -237,7 +235,6 @@ export function SettingsDrawer({
       ...draftProfile,
       protocol,
       baseUrl: shouldReplaceUrl ? nextMeta.defaultBaseUrl : draftProfile.baseUrl,
-      model: shouldReplaceModel ? nextMeta.defaultModel : draftProfile.model,
       availableModels: undefined,
       temperature:
         protocol === 'anthropic'
@@ -358,6 +355,15 @@ export function SettingsDrawer({
 
   const handleTestConnection = async () => {
     if (!draftProfile) return;
+    if (!draftProfile.model.trim()) {
+      setTestResult({
+        ok: false,
+        latencyMs: 0,
+        code: 'UNKNOWN',
+        message: '请先填写或获取并选择模型后再测试连接',
+      });
+      return;
+    }
     setTesting(true);
     setTestResult(null);
     try {
@@ -691,6 +697,7 @@ export function SettingsDrawer({
                         {settings.profiles.map((p) => {
                           const active = p.id === settings.activeProfileId;
                           const isExpanded = expandedProfileId === p.id && draftProfile?.id === p.id;
+                          const hasModel = Boolean(p.model.trim());
                           const hasKey = Boolean(p.apiKey.trim());
 
                           return (
@@ -758,17 +765,19 @@ export function SettingsDrawer({
                                       </span>
                                     )}
                                   </div>
-                                  <div
-                                    className="mt-1 text-[11.5px] font-mono-tabular truncate pl-[26px]"
-                                    style={{ color: 'var(--text-muted)' }}
-                                  >
-                                    {p.model} · 输出 {formatTokenPreset(p.maxTokens)} · 窗口{' '}
-                                    {formatWindowLabel(
-                                      p.contextWindow ||
-                                        inferModelContextWindow(p.model, p.protocol),
-                                    )}{' '}
-                                    · {hasKey ? 'Key 已填' : '未填 Key'}
-                                  </div>
+                                  {hasModel && (
+                                    <div
+                                      className="mt-1 text-[11.5px] font-mono-tabular truncate pl-[26px]"
+                                      style={{ color: 'var(--text-muted)' }}
+                                    >
+                                      {p.model} · 输出 {formatTokenPreset(p.maxTokens)} · 窗口{' '}
+                                      {formatWindowLabel(
+                                        p.contextWindow ||
+                                          inferModelContextWindow(p.model, p.protocol),
+                                      )}{' '}
+                                      · {hasKey ? 'Key 已填' : '未填 Key'}
+                                    </div>
+                                  )}
                                 </button>
 
                                 <div className="flex items-center gap-1 shrink-0">
@@ -1011,9 +1020,7 @@ export function SettingsDrawer({
                                                 model: e.target.value,
                                               })
                                             }
-                                            placeholder={
-                                              PROTOCOL_META[draftProfile.protocol].defaultModel
-                                            }
+                                            placeholder="输入模型 ID 或点击右侧「获取模型」"
                                             className="min-w-0 flex-1 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-mono-tabular outline-none focus:border-[var(--accent-border)]"
                                             style={{
                                               backgroundColor: 'var(--bg-surface)',

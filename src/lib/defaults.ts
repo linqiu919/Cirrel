@@ -13,7 +13,6 @@ export const PROTOCOL_META: Record<
     label: string;
     shortLabel: string;
     defaultBaseUrl: string;
-    defaultModel: string;
     placeholderKey: string;
   }
 > = {
@@ -21,24 +20,37 @@ export const PROTOCOL_META: Record<
     label: 'OpenAI 兼容协议',
     shortLabel: 'OpenAI',
     defaultBaseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4.1-mini',
     placeholderKey: 'sk-...',
   },
   anthropic: {
     label: 'Anthropic Messages',
     shortLabel: 'Anthropic',
     defaultBaseUrl: 'https://api.anthropic.com',
-    defaultModel: 'claude-sonnet-4-20250514',
     placeholderKey: 'sk-ant-...',
   },
   gemini: {
     label: 'Google Gemini API',
     shortLabel: 'Gemini',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com',
-    defaultModel: 'gemini-2.5-flash',
     placeholderKey: 'AIza...',
   },
 };
+
+// Legacy built-in default model IDs removed in favor of explicit user configuration
+export const LEGACY_DEFAULT_MODELS = new Set([
+  'gpt-4.1-mini',
+  'claude-sonnet-4-20250514',
+  'gemini-2.5-flash',
+]);
+
+export function isLocalEndpoint(baseUrl: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?/i.test(baseUrl.trim());
+}
+
+export function isProfileConfigured(profile: ProviderProfile): boolean {
+  if (!profile.model.trim()) return false;
+  return Boolean(profile.apiKey.trim()) || isLocalEndpoint(profile.baseUrl);
+}
 
 export const BUILTIN_PROMPTS: PromptTemplate[] = [
   {
@@ -123,7 +135,7 @@ export const DEFAULT_PROFILES: ProviderProfile[] = [
     protocol: 'openai',
     baseUrl: PROTOCOL_META.openai.defaultBaseUrl,
     apiKey: '',
-    model: PROTOCOL_META.openai.defaultModel,
+    model: '',
     temperature: 0.3,
     maxTokens: DEFAULT_MAX_OUTPUT_TOKENS,
     thinkingEnabled: false,
@@ -134,7 +146,7 @@ export const DEFAULT_PROFILES: ProviderProfile[] = [
     protocol: 'anthropic',
     baseUrl: PROTOCOL_META.anthropic.defaultBaseUrl,
     apiKey: '',
-    model: PROTOCOL_META.anthropic.defaultModel,
+    model: '',
     temperature: 0.3,
     maxTokens: DEFAULT_MAX_OUTPUT_TOKENS,
     thinkingEnabled: false,
@@ -146,7 +158,7 @@ export const DEFAULT_PROFILES: ProviderProfile[] = [
     protocol: 'gemini',
     baseUrl: PROTOCOL_META.gemini.defaultBaseUrl,
     apiKey: '',
-    model: PROTOCOL_META.gemini.defaultModel,
+    model: '',
     temperature: 0.3,
     maxTokens: DEFAULT_MAX_OUTPUT_TOKENS,
     thinkingEnabled: false,
