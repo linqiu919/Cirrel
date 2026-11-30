@@ -1,6 +1,6 @@
 {
   "extDescription": {
-    "message": "清风伴读 · 优雅的 AI 网页精读与随行对话侧边栏，支持 OpenAI、Anthropic、Gemini 多协议与自定义提示词"
+    "message": "轻萃 · 优雅的 AI 网页精读与随行对话 Chrome 扩展，支持 OpenAI、Anthropic、Gemini 多协议与自定义提示词"
   },
   "actionTitle": {
     "message": "打开 Zephyr 侧边栏"

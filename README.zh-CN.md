@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./public/icon/128.png" alt="Zephyr" width="76" height="76" />
   <h1>Zephyr</h1>
-  <p><strong>清风伴读 · 优雅的 AI 网页精读与随行对话 Chrome 侧边栏扩展（Manifest V3）</strong></p>
+  <p><strong>轻萃 · 优雅的 AI 网页精读与随行对话 Chrome 扩展</strong></p>
   <p>
     支持 OpenAI / Anthropic / Gemini 多协议 · Intelligent UI 智能视图 · 原文段落角标定位 · 自定义提示词与 <code>/</code> 指令
   </p>
@@ -14,7 +14,7 @@
 
 ## 核心特性
 
-- **清风伴读与原文定位**
+- **轻萃精读与原文定位**
   - 通过工具栏图标或快捷键即时唤起 Chrome Side Panel，基于 `@mozilla/readability` 自动提取去噪正文。
   - 摘要与回答支持可点击的 `[n]` 原文段落角标，点击后自动在原网页平滑滚动并脉冲高亮对应段落。
   - 按标签页与 URL 缓存近期会话，切换网页时以轻量提示条告知而不打断当前阅读与对话。

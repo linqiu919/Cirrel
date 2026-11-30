@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./public/icon/128.png" alt="Zephyr" width="76" height="76" />
   <h1>Zephyr</h1>
-  <p><strong>A gentle AI reading companion for Chrome Side Panel — distill webpages and converse effortlessly (Manifest V3)</strong></p>
+  <p><strong>A gentle AI reading companion Chrome extension — distill webpages and converse effortlessly</strong></p>
   <p>
     OpenAI / Anthropic / Gemini Multi-Protocol · Intelligent UI · Clickable Citation Jump · Custom Prompts &amp; <code>/</code> Commands
   </p>
