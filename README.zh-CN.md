@@ -12,6 +12,33 @@
 
 ---
 
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/zh-summary-light.png" alt="智能视图总结与原文角标（浅色模式）" width="340" /><br />
+      <sub><strong>智能视图与原文角标（浅色）</strong> · 指标卡、对比表与可点击 <code>[n]</code> 原文定位</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/zh-code-dark.png" alt="暗黑模式、多段分隔与代码高亮" width="340" /><br />
+      <sub><strong>深色模式与技术拆解</strong> · 居中胶囊分隔条、标签卡与语法高亮代码块</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/zh-models-light.png" alt="多协议模型配置" width="340" /><br />
+      <sub><strong>多协议模型配置</strong> · OpenAI / Anthropic / Gemini 与上下文窗口自动推断</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/zh-preferences-dark.png" alt="语言跟随与偏好设置（深色模式）" width="340" /><br />
+      <sub><strong>语言与主题跟随</strong> · 自动跟随浏览器默认语言、明暗模式与阅读字号预览</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 核心特性
 
 - **轻萃精读与原文定位**

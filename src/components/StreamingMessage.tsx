@@ -442,18 +442,18 @@ export function StreamingMessage({
           className="mt-3 pt-1 flex items-center justify-between gap-2 text-[12px]"
           style={{ color: 'var(--text-muted)' }}
         >
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             {cleanText && (
               <button
                 type="button"
                 onClick={handleCopy}
-                className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] whitespace-nowrap hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
                 style={{ color: copied ? 'var(--success)' : 'var(--text-secondary)' }}
               >
                 {copied ? (
-                  <Check strokeWidth={2} className="w-3.5 h-3.5" />
+                  <Check strokeWidth={2} className="w-3.5 h-3.5 shrink-0" />
                 ) : (
-                  <Copy strokeWidth={1.85} className="w-3.5 h-3.5" />
+                  <Copy strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span>{copied ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
               </button>
@@ -461,17 +461,17 @@ export function StreamingMessage({
             <button
               type="button"
               onClick={() => onRegenerate(message.id)}
-              className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] whitespace-nowrap hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
-              <RotateCcw strokeWidth={1.85} className="w-3.5 h-3.5" />
+              <RotateCcw strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
               <span>{t('重试', 'Retry')}</span>
             </button>
             {hasIUI && (
               <button
                 type="button"
                 onClick={() => setShowPlainText((v) => !v)}
-                className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] whitespace-nowrap hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
                 title={
                   showPlainText
@@ -480,16 +480,16 @@ export function StreamingMessage({
                 }
               >
                 {showPlainText ? (
-                  <LayoutGrid strokeWidth={1.85} className="w-3.5 h-3.5" />
+                  <LayoutGrid strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
                 ) : (
-                  <FileText strokeWidth={1.85} className="w-3.5 h-3.5" />
+                  <FileText strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span>{showPlainText ? t('视图', 'View') : t('纯文本', 'Text')}</span>
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 text-[11.5px] font-mono-tabular truncate">
+          <div className="flex items-center gap-1.5 text-[11.5px] font-mono-tabular min-w-0 truncate">
             {message.modelLabel && (
               <span className="truncate max-w-[100px]">{message.modelLabel}</span>
             )}

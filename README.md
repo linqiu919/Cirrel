@@ -12,6 +12,33 @@
 
 ---
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/en-summary-light.png" alt="Intelligent UI Summary & Citations (Light Mode)" width="340" /><br />
+      <sub><strong>Intelligent UI &amp; Citations (Light)</strong> · Metric cards, tables &amp; clickable <code>[n]</code> badges</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/en-code-dark.png" alt="Dark Mode, Turn Divider & Code Highlighting" width="340" /><br />
+      <sub><strong>Dark Mode &amp; Deep Dive</strong> · Turn divider, interactive tabs &amp; syntax-highlighted code</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/en-models-light.png" alt="Multi-Protocol Model Configuration" width="340" /><br />
+      <sub><strong>Multi-Protocol Models</strong> · OpenAI / Anthropic / Gemini with 1M context auto-inference</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/en-preferences-dark.png" alt="Browser Language, Theme & Preferences" width="340" /><br />
+      <sub><strong>Preferences &amp; Localization</strong> · Auto-follows browser language &amp; dark/light theme</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Highlights
 
 - **Effortless Side-by-Side Reading & Citation Jump**
