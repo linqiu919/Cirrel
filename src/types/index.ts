@@ -139,7 +139,7 @@ export type StreamEvent =
   | { type: 'done' }
   | {
       type: 'error';
-      code: 'AUTH' | 'RATE_LIMIT' | 'NETWORK' | 'MODEL' | 'ABORTED' | 'UNKNOWN';
+      code: 'AUTH' | 'BILLING' | 'RATE_LIMIT' | 'NETWORK' | 'MODEL' | 'ABORTED' | 'UNKNOWN';
       message: string;
     };
 
@@ -147,7 +147,7 @@ export interface ConnectionTestResult {
   ok: boolean;
   latencyMs: number;
   message: string;
-  code?: 'AUTH' | 'RATE_LIMIT' | 'NETWORK' | 'MODEL' | 'UNKNOWN';
+  code?: 'AUTH' | 'BILLING' | 'RATE_LIMIT' | 'NETWORK' | 'MODEL' | 'UNKNOWN';
 }
 
 export interface FetchedModelItem {

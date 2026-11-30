@@ -126,7 +126,7 @@ export const DEFAULT_GLOBAL_SYSTEM_PROMPT = [
   '- 保持结论先行、结构清晰、排版简洁；使用用户指定的输出语言回复。',
 ].join('\n');
 
-export const DEFAULT_MAX_OUTPUT_TOKENS = 65536; // 64k
+export const DEFAULT_MAX_OUTPUT_TOKENS = 16384; // 16k (avoids 402 pre-hold failures on pay-as-you-go gateways)
 
 export const DEFAULT_PROFILES: ProviderProfile[] = [
   {

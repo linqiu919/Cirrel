@@ -45,6 +45,7 @@ export function estimateTokens(text: string): number {
  */
 export function inferModelContextWindow(model: string, protocol: LLMProtocol): number {
   const m = model.trim().toLowerCase();
+  const base = m.includes('/') ? m.slice(m.lastIndexOf('/') + 1) : m;
 
   // Explicit context size hints embedded in model name (e.g. "-1m", "-200k", "-128k", "-32k")
   const explicitM = m.match(/(?:^|[-_/:])(\d+)m(?:$|[-_/:])/);
@@ -59,26 +60,32 @@ export function inferModelContextWindow(model: string, protocol: LLMProtocol): n
   }
 
   // Google Gemini
-  if (m.includes('gemini')) {
-    if (m.includes('1.5-pro')) return 2000000;
-    return 1048576; // Gemini 1.5 Flash / 2.0 / 2.5 / 3+ -> 1M
+  if (base.includes('gemini')) {
+    if (base.includes('1.5-pro')) return 2000000;
+    return 1048576; // Gemini 1.5 Flash / 2.0 / 2.5 / 3+ / 4+ -> 1M
   }
-  if (m.includes('gemma')) return 128000;
+  if (base.includes('gemma')) return 128000;
 
   // Anthropic Claude
-  if (m.includes('claude')) {
+  if (base.includes('claude')) {
+    // Claude 4.5+ / 5+ series expanded context window to 1M
+    if (/claude-(?:(?:sonnet|opus|haiku|fable)-(?:4\.[5-9]|[5-9])|[5-9])/.test(base)) {
+      return 1000000;
+    }
     return 200000;
   }
 
   // OpenAI
-  if (m.includes('gpt-4.1')) return 1047576;
-  if (m.includes('gpt-5')) return 400000;
-  if (/^(o1|o3|o4)($|-)/.test(m)) return 200000;
-  if (m.includes('gpt-4o') || m.includes('gpt-4-turbo')) return 128000;
-  if (m.includes('gpt-3.5')) return 16385;
+  if (base.includes('gpt-6') || /gpt-5\.[4-9]/.test(base)) return 1050000;
+  if (base.includes('gpt-4.1')) return 1047576;
+  if (base.includes('gpt-5')) return 400000;
+  if (/^(o1|o3|o4)($|[-.])/.test(base)) return 200000;
+  if (base.includes('gpt-4o') || base.includes('gpt-4-turbo')) return 128000;
+  if (base.includes('gpt-3.5')) return 16385;
 
   // DeepSeek
-  if (m.includes('deepseek')) return 131072;
+  if (/deepseek-v[4-9]/.test(base)) return 1048576;
+  if (base.includes('deepseek')) return 131072;
 
   // Qwen / Tongyi
   if (m.includes('qwen-long')) return 1000000;

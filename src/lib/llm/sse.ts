@@ -74,25 +74,30 @@ function parseBlock(block: string): SSEMessage | null {
 
 export function classifyHttpError(
   status: number,
-): 'AUTH' | 'RATE_LIMIT' | 'MODEL' | 'UNKNOWN' {
+): 'AUTH' | 'BILLING' | 'RATE_LIMIT' | 'MODEL' | 'UNKNOWN' {
   if (status === 401 || status === 403) return 'AUTH';
+  if (status === 402) return 'BILLING';
   if (status === 429) return 'RATE_LIMIT';
   if (status === 404) return 'MODEL';
   return 'UNKNOWN';
 }
 
 export async function extractErrorMessage(res: Response): Promise<string> {
+  const billingHint =
+    res.status === 402
+      ? '（账户余额不足或单次最大输出 Token 过高，可在设置或微调中调低最大输出）'
+      : '';
   const text = await res.text().catch(() => '');
-  if (!text) return `HTTP ${res.status} ${res.statusText}`;
+  if (!text) return `HTTP ${res.status} ${res.statusText}${billingHint}`;
   try {
     const json = JSON.parse(text);
     const msg =
       json?.error?.message ||
       json?.message ||
       (typeof json?.error === 'string' ? json.error : undefined);
-    if (msg) return `HTTP ${res.status}: ${msg}`;
+    if (msg) return `HTTP ${res.status}: ${msg}${billingHint}`;
   } catch {
     // ignore JSON parse failure
   }
-  return `HTTP ${res.status}: ${text.slice(0, 260)}`;
+  return `HTTP ${res.status}: ${text.slice(0, 260)}${billingHint}`;
 }

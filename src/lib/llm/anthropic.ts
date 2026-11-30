@@ -32,7 +32,13 @@ function buildHeaders(profile: ProviderProfile): Record<string, string> {
   };
 }
 
-function buildBody(payload: LLMRequestPayload, stream: boolean): Record<string, unknown> {
+const anthropicMandatoryThinkingCache = new Set<string>();
+
+function buildBody(
+  payload: LLMRequestPayload,
+  stream: boolean,
+  omitDisableThinking = false,
+): Record<string, unknown> {
   const { profile, systemPrompt, messages } = payload;
   const body: Record<string, unknown> = {
     model: profile.model,
@@ -51,11 +57,12 @@ function buildBody(payload: LLMRequestPayload, stream: boolean): Record<string, 
   } else {
     body.max_tokens = profile.maxTokens;
     body.temperature = Math.min(1, Math.max(0, profile.temperature));
-    // Explicitly disable thinking for DeepSeek Anthropic-compatible & Claude 3.7+/4+ endpoints
+    // Explicitly disable thinking for DeepSeek Anthropic-compatible & Claude 3.7+/4+/5+ endpoints
     if (
-      /deepseek/i.test(profile.baseUrl) ||
-      /deepseek/i.test(profile.model) ||
-      /claude-(3-7|sonnet-4|opus-4|haiku-4|4)/i.test(profile.model)
+      !omitDisableThinking &&
+      (/deepseek/i.test(profile.baseUrl) ||
+        /deepseek/i.test(profile.model) ||
+        /claude-(3-7|3\.7|(?:sonnet|opus|haiku|fable)-[4-9]|[4-9])/i.test(profile.model))
     ) {
       body.thinking = { type: 'disabled' };
     }
@@ -70,17 +77,43 @@ export async function streamAnthropic(
   signal: AbortSignal,
 ): Promise<void> {
   const endpoint = resolveEndpoint(payload.profile.baseUrl);
-  const res = await fetch(endpoint, {
+  const cacheKey = `${endpoint}::${payload.profile.model.trim()}`;
+  const initialOmit = !payload.profile.thinkingEnabled && anthropicMandatoryThinkingCache.has(cacheKey);
+  const firstBody = buildBody(payload, true, initialOmit);
+
+  let res = await fetch(endpoint, {
     method: 'POST',
     headers: buildHeaders(payload.profile),
-    body: JSON.stringify(buildBody(payload, true)),
+    body: JSON.stringify(firstBody),
     signal,
   });
 
   if (!res.ok) {
     const message = await extractErrorMessage(res);
-    onEvent({ type: 'error', code: classifyHttpError(res.status), message });
-    return;
+    // Fallback when a mandatory-thinking endpoint rejects thinking: { type: 'disabled' }
+    if (
+      res.status === 400 &&
+      !payload.profile.thinkingEnabled &&
+      !initialOmit &&
+      firstBody.thinking &&
+      /reasoning|thinking|mandatory|disabled/i.test(message)
+    ) {
+      anthropicMandatoryThinkingCache.add(cacheKey);
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: buildHeaders(payload.profile),
+        body: JSON.stringify(buildBody(payload, true, true)),
+        signal,
+      });
+      if (!res.ok) {
+        const retryMsg = await extractErrorMessage(res);
+        onEvent({ type: 'error', code: classifyHttpError(res.status), message: retryMsg });
+        return;
+      }
+    } else {
+      onEvent({ type: 'error', code: classifyHttpError(res.status), message });
+      return;
+    }
   }
 
   if (!res.body) {

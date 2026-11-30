@@ -21,8 +21,20 @@ function resolveModelsEndpoint(baseUrl: string): string {
   return `${trimmed}/models`;
 }
 
+function stripModelPrefix(model: string): string {
+  const trimmed = model.trim();
+  const slashIdx = trimmed.lastIndexOf('/');
+  return slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
+}
+
 function isReasoningSeries(model: string): boolean {
-  return /^(o1|o3|o4|gpt-5)($|-)/i.test(model.trim());
+  const base = stripModelPrefix(model);
+  return /^(o1|o3|o4|gpt-5|gpt-6)($|[-.])/i.test(base);
+}
+
+function isOSeries(model: string): boolean {
+  const base = stripModelPrefix(model);
+  return /^(o1|o3|o4)($|[-.])/i.test(base);
 }
 
 function isDeepSeekProfile(profile: ProviderProfile): boolean {
@@ -32,17 +44,40 @@ function isDeepSeekProfile(profile: ProviderProfile): boolean {
   );
 }
 
+function isOpenRouter(baseUrl: string): boolean {
+  return /^https?:\/\/([^/]+\.)?openrouter\.ai(\/|$)/i.test(baseUrl.trim());
+}
+
 function isOfficialOpenAI(baseUrl: string): boolean {
   return /^https?:\/\/api\.openai\.com(\/|$)/i.test(baseUrl.trim());
 }
 
-function buildBody(payload: LLMRequestPayload, stream: boolean): Record<string, unknown> {
+type OpenRouterOffMode = 'disabled' | 'minimal' | 'low' | 'exclude';
+const openRouterOffModeCache = new Map<string, OpenRouterOffMode>();
+
+function buildOpenRouterOffReasoning(mode: OpenRouterOffMode): Record<string, unknown> {
+  if (mode === 'disabled') return { enabled: false };
+  if (mode === 'minimal') return { effort: 'minimal', exclude: true };
+  if (mode === 'low') return { effort: 'low', exclude: true };
+  return { exclude: true };
+}
+
+function isReasoningRejection(status: number, message: string): boolean {
+  return status === 400 && /reasoning|thinking|mandatory|effort|disabled/i.test(message);
+}
+
+function buildBody(
+  payload: LLMRequestPayload,
+  stream: boolean,
+  openRouterOffMode: OpenRouterOffMode = 'disabled',
+): Record<string, unknown> {
   const { profile, systemPrompt, messages } = payload;
   const fullMessages = [
     ...(systemPrompt.trim() ? [{ role: 'system', content: systemPrompt }] : []),
     ...messages.map((m) => ({ role: m.role, content: m.content })),
   ];
 
+  const openRouter = isOpenRouter(profile.baseUrl);
   const reasoning = isReasoningSeries(profile.model);
   const deepseek = isDeepSeekProfile(profile);
   const body: Record<string, unknown> = {
@@ -55,11 +90,23 @@ function buildBody(payload: LLMRequestPayload, stream: boolean): Record<string, 
     body.stream_options = { include_usage: true };
   }
 
+  if (openRouter) {
+    body.max_tokens = profile.maxTokens;
+    if (!isOSeries(profile.model)) {
+      body.temperature = profile.temperature;
+    }
+    // OpenRouter unifies reasoning control across OpenAI, Anthropic, Gemini & DeepSeek
+    body.reasoning = profile.thinkingEnabled
+      ? { enabled: true }
+      : buildOpenRouterOffReasoning(openRouterOffMode);
+    return body;
+  }
+
   if (reasoning) {
     body.max_completion_tokens = profile.maxTokens;
     if (profile.thinkingEnabled) {
       body.reasoning_effort = 'medium';
-    } else if (/^gpt-5/i.test(profile.model.trim())) {
+    } else if (/^gpt-[56]($|[-.])/i.test(stripModelPrefix(profile.model))) {
       body.reasoning_effort = 'minimal';
     } else {
       body.reasoning_effort = 'low';
@@ -92,16 +139,48 @@ export async function streamOpenAI(
     headers.Authorization = `Bearer ${payload.profile.apiKey.trim()}`;
   }
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(buildBody(payload, true)),
-    signal,
-  });
+  const openRouter = isOpenRouter(payload.profile.baseUrl);
+  const cacheKey = `${endpoint}::${payload.profile.model.trim()}`;
+  const offModes: OpenRouterOffMode[] = ['disabled', 'minimal', 'low', 'exclude'];
+  const startMode =
+    openRouter && !payload.profile.thinkingEnabled
+      ? (openRouterOffModeCache.get(cacheKey) ?? 'disabled')
+      : 'disabled';
+  const startIdx = offModes.indexOf(startMode);
+  const attempts =
+    openRouter && !payload.profile.thinkingEnabled
+      ? offModes.slice(startIdx >= 0 ? startIdx : 0)
+      : (['disabled'] as OpenRouterOffMode[]);
 
-  if (!res.ok) {
-    const message = await extractErrorMessage(res);
-    onEvent({ type: 'error', code: classifyHttpError(res.status), message });
+  let res: Response | null = null;
+  let lastErrorMessage = '';
+
+  for (let i = 0; i < attempts.length; i++) {
+    const mode = attempts[i];
+    const current = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(buildBody(payload, true, mode)),
+      signal,
+    });
+    if (current.ok) {
+      if (openRouter && !payload.profile.thinkingEnabled && mode !== 'disabled') {
+        openRouterOffModeCache.set(cacheKey, mode);
+      }
+      res = current;
+      break;
+    }
+    const message = await extractErrorMessage(current);
+    lastErrorMessage = message;
+    if (i < attempts.length - 1 && isReasoningRejection(current.status, message)) {
+      continue;
+    }
+    onEvent({ type: 'error', code: classifyHttpError(current.status), message });
+    return;
+  }
+
+  if (!res) {
+    onEvent({ type: 'error', code: 'UNKNOWN', message: lastErrorMessage || '请求失败' });
     return;
   }
 
