@@ -32,6 +32,7 @@ import {
   formatWindowLabel,
 } from '../lib/contextUsage';
 import { POPOVER_VARIANTS } from '../lib/motion';
+import { localizePromptDisplay, useI18n } from '../lib/i18n';
 import { FineTunePopover } from './FineTunePopover';
 import { PromptIcon } from './PromptIcon';
 import { ModelIcon } from './ModelIcon';
@@ -90,7 +91,7 @@ export function PromptBar({
   thinkingEnabled,
   isStreaming,
   disabled = false,
-  placeholder = '针对当前网页继续提问，或输入 / 选择提示词...',
+  placeholder,
   refreshingProfileId = null,
   inputRef,
   onSelectModel,
@@ -105,6 +106,14 @@ export function PromptBar({
   onTriggerPromptTemplate,
   onAbort,
 }: PromptBarProps) {
+  const { locale, isZh, t } = useI18n();
+  const effectivePlaceholder =
+    placeholder ??
+    t(
+      '针对当前网页继续提问，或输入 / 选择提示词...',
+      'Ask about this page, or type / to choose a prompt...',
+    );
+  const activePromptDisplay = localizePromptDisplay(activePrompt, locale);
   const [value, setValue] = useState('');
   const [openMenu, setOpenMenu] = useState<'none' | 'model' | 'finetune' | 'slash' | 'context'>('none');
   const [slashIndex, setSlashIndex] = useState(0);
@@ -168,10 +177,11 @@ export function PromptBar({
     const q = slashQuery ?? '';
     if (!q) return allPrompts;
     return allPrompts.filter((p) => {
-      const hay = `${p.name} ${p.slashCommand || ''} ${p.description}`.toLowerCase();
+      const display = localizePromptDisplay(p, locale);
+      const hay = `${p.name} ${display.name} ${p.slashCommand || ''} ${p.description} ${display.description}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [allPrompts, slashQuery]);
+  }, [allPrompts, slashQuery, locale]);
 
   useEffect(() => {
     setSlashIndex(0);
@@ -368,8 +378,10 @@ export function PromptBar({
                 color: 'var(--text-muted)',
               }}
             >
-              <span>选择提示词模板</span>
-              <span className="font-mono-tabular">↑↓ 选择 · ⏎ 触发</span>
+              <span>{t('选择提示词模板', 'Prompt Templates')}</span>
+              <span className="font-mono-tabular">
+                {t('↑↓ 选择 · ⏎ 触发', '↑↓ Select · ⏎ Run')}
+              </span>
             </div>
 
             <div className="max-h-[220px] overflow-y-auto p-1">
@@ -378,11 +390,12 @@ export function PromptBar({
                   className="px-3 py-4 text-center text-[12px]"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  未找到匹配的提示词模板
+                  {t('未找到匹配的提示词模板', 'No matching prompt templates')}
                 </div>
               ) : (
                 filteredPrompts.map((tpl, idx) => {
                   const selected = idx === slashIndex;
+                  const tplDisplay = localizePromptDisplay(tpl, locale);
                   return (
                     <button
                       key={tpl.id}
@@ -401,7 +414,7 @@ export function PromptBar({
                             className="text-[13px] font-medium truncate"
                             style={{ color: 'var(--text-primary)' }}
                           >
-                            {tpl.name}
+                            {tplDisplay.name}
                           </span>
                           {!tpl.isBuiltin && (
                             <span
@@ -411,16 +424,16 @@ export function PromptBar({
                                 color: 'var(--text-secondary)',
                               }}
                             >
-                              自定义
+                              {t('自定义', 'Custom')}
                             </span>
                           )}
                         </div>
-                        {tpl.description && (
+                        {tplDisplay.description && (
                           <div
                             className="text-[11.5px] truncate mt-0.5 pl-[25px]"
                             style={{ color: 'var(--text-muted)' }}
                           >
-                            {tpl.description}
+                            {tplDisplay.description}
                           </div>
                         )}
                       </div>
@@ -467,7 +480,11 @@ export function PromptBar({
                   type="text"
                   value={modelSearch}
                   onChange={(e) => setModelSearch(e.target.value)}
-                  placeholder={`搜索 ${totalAvailableModels} 个模型...`}
+                  placeholder={
+                    isZh
+                      ? `搜索 ${totalAvailableModels} 个模型...`
+                      : `Search ${totalAvailableModels} models...`
+                  }
                   className="w-full bg-transparent text-[12.5px] outline-none placeholder:text-[var(--text-muted)]"
                 />
                 {modelSearch && (
@@ -489,7 +506,10 @@ export function PromptBar({
                   className="px-3 py-4 text-center text-[12px]"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  暂未配置模型，请前往右上角设置完成配置
+                  {t(
+                    '暂未配置模型，请前往右上角设置完成配置',
+                    'No models configured yet. Open Settings to add one.',
+                  )}
                 </div>
               ) : (
                 modelGroups.map(({ profile, models }) => {
@@ -529,7 +549,7 @@ export function PromptBar({
                               color: 'var(--text-muted)',
                             }}
                           >
-                            需新对话
+                            {t('需新对话', 'New chat')}
                           </span>
                         )}
                       </div>
@@ -542,7 +562,7 @@ export function PromptBar({
                             onRefreshModels(profile.id);
                           }}
                           disabled={isRefreshing}
-                          title="刷新该渠道模型列表"
+                          title={t('刷新该渠道模型列表', 'Refresh models for this provider')}
                           className="fm-pressable p-1 rounded-[6px] hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-50"
                           style={{ color: 'var(--text-muted)' }}
                         >
@@ -559,7 +579,7 @@ export function PromptBar({
                         className="px-2.5 py-2 text-[11.5px]"
                         style={{ color: 'var(--text-muted)' }}
                       >
-                        无匹配模型
+                        {t('无匹配模型', 'No matching models')}
                       </div>
                     ) : (
                       models.map((item) => {
@@ -647,7 +667,7 @@ export function PromptBar({
                   className="text-[12.5px] font-semibold"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  上下文占用
+                  {t('上下文占用', 'Context Usage')}
                 </span>
                 <span
                   className="text-[10px] px-1.5 py-[0.5px] rounded font-medium"
@@ -656,7 +676,9 @@ export function PromptBar({
                     color: 'var(--text-muted)',
                   }}
                 >
-                  {contextUsage.source === 'api' ? '接口统计' : '实时估算'}
+                  {contextUsage.source === 'api'
+                    ? t('接口统计', 'API usage')
+                    : t('实时估算', 'Estimated')}
                 </span>
               </div>
               <span
@@ -682,7 +704,9 @@ export function PromptBar({
 
             <div className="space-y-1.5 text-[11.5px]">
               <div className="flex items-center justify-between">
-                <span style={{ color: 'var(--text-secondary)' }}>已用 / 窗口上限</span>
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  {t('已用 / 窗口上限', 'Used / Context Window')}
+                </span>
                 <span
                   className="font-mono-tabular font-semibold"
                   style={{ color: 'var(--text-primary)' }}
@@ -694,7 +718,9 @@ export function PromptBar({
 
               {contextUsage.pageTokens > 0 && (
                 <div className="flex items-center justify-between">
-                  <span style={{ color: 'var(--text-muted)' }}>网页正文（估算）</span>
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    {t('网页正文（估算）', 'Page content (est.)')}
+                  </span>
                   <span
                     className="font-mono-tabular"
                     style={{ color: 'var(--text-secondary)' }}
@@ -707,7 +733,9 @@ export function PromptBar({
               {contextUsage.messageCount > 0 && (
                 <div className="flex items-center justify-between">
                   <span style={{ color: 'var(--text-muted)' }}>
-                    对话历史（{contextUsage.messageCount} 条）
+                    {isZh
+                      ? `对话历史（${contextUsage.messageCount} 条）`
+                      : `Chat history (${contextUsage.messageCount})`}
                   </span>
                   <span
                     className="font-mono-tabular"
@@ -720,7 +748,9 @@ export function PromptBar({
 
               {contextUsage.draftTokens > 0 && (
                 <div className="flex items-center justify-between">
-                  <span style={{ color: 'var(--text-muted)' }}>当前输入草稿</span>
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    {t('当前输入草稿', 'Current draft')}
+                  </span>
                   <span
                     className="font-mono-tabular"
                     style={{ color: 'var(--text-secondary)' }}
@@ -730,7 +760,9 @@ export function PromptBar({
                 </div>
               )}
               <div className="flex items-center justify-between">
-                <span style={{ color: 'var(--text-muted)' }}>单次最大输出</span>
+                <span style={{ color: 'var(--text-muted)' }}>
+                  {t('单次最大输出', 'Max output tokens')}
+                </span>
                 <span
                   className="font-mono-tabular"
                   style={{ color: 'var(--text-secondary)' }}
@@ -749,27 +781,30 @@ export function PromptBar({
             >
               {contextUsage.windowSource === 'custom' ? (
                 <>
-                  窗口上限已手动设为{' '}
+                  {t('窗口上限已手动设为 ', 'Context window manually set to ')}
                   <span className="font-mono-tabular">
                     {formatWindowLabel(contextUsage.contextWindow)}
                   </span>
                 </>
               ) : (
                 <>
-                  窗口上限按{' '}
+                  {t('窗口上限按 ', 'Window auto-inferred from ')}
                   <span className="font-mono-tabular">
                     {activeProfile.model.trim() || PROTOCOL_META[activeProfile.protocol].shortLabel}
-                  </span>{' '}
-                  自动推断为{' '}
+                  </span>
+                  {t(' 自动推断为 ', ' as ')}
                   <span className="font-mono-tabular">
                     {formatWindowLabel(contextUsage.contextWindow)}
                   </span>
-                  （可在模型设置中自定义）
+                  {t('（可在模型设置中自定义）', ' (customizable in model settings)')}
                 </>
               )}
               {contextUsage.ratio >= 0.75
-                ? '；当前占用较高，建议清空对话以保持回答质量。'
-                : '。'}
+                ? t(
+                    '；当前占用较高，建议清空对话以保持回答质量。',
+                    '. Context usage is high — consider clearing chat for best quality.',
+                  )
+                : t('。', '.')}
             </div>
           </motion.div>
         )}
@@ -792,15 +827,31 @@ export function PromptBar({
             }}
           >
             <div className="text-[12px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
-              当前对话使用{' '}
-              <span className="font-semibold font-mono-tabular">
-                {PROTOCOL_META[pendingProtocolSwitch.fromProtocol].shortLabel}
-              </span>
-              ，暂不支持中途切换为{' '}
-              <span className="font-semibold font-mono-tabular">
-                {PROTOCOL_META[pendingProtocolSwitch.toProtocol].shortLabel}
-              </span>
-              （<span className="font-mono-tabular">{pendingProtocolSwitch.modelId}</span>）。
+              {isZh ? (
+                <>
+                  当前对话使用{' '}
+                  <span className="font-semibold font-mono-tabular">
+                    {PROTOCOL_META[pendingProtocolSwitch.fromProtocol].shortLabel}
+                  </span>
+                  ，暂不支持中途切换为{' '}
+                  <span className="font-semibold font-mono-tabular">
+                    {PROTOCOL_META[pendingProtocolSwitch.toProtocol].shortLabel}
+                  </span>
+                  （<span className="font-mono-tabular">{pendingProtocolSwitch.modelId}</span>）。
+                </>
+              ) : (
+                <>
+                  This chat uses{' '}
+                  <span className="font-semibold font-mono-tabular">
+                    {PROTOCOL_META[pendingProtocolSwitch.fromProtocol].shortLabel}
+                  </span>{' '}
+                  and cannot switch mid-thread to{' '}
+                  <span className="font-semibold font-mono-tabular">
+                    {PROTOCOL_META[pendingProtocolSwitch.toProtocol].shortLabel}
+                  </span>{' '}
+                  (<span className="font-mono-tabular">{pendingProtocolSwitch.modelId}</span>).
+                </>
+              )}
             </div>
             <div className="flex items-center justify-end gap-1.5">
               <button
@@ -812,7 +863,7 @@ export function PromptBar({
                   color: 'var(--text-secondary)',
                 }}
               >
-                保持当前对话
+                {t('保持当前对话', 'Keep current chat')}
               </button>
               <button
                 type="button"
@@ -823,7 +874,7 @@ export function PromptBar({
                   color: 'var(--btn-primary-fg)',
                 }}
               >
-                从头开始并切换
+                {t('从头开始并切换', 'Start fresh & switch')}
               </button>
             </div>
           </motion.div>
@@ -861,7 +912,7 @@ export function PromptBar({
           disabled={disabled}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={placeholder}
+          placeholder={effectivePlaceholder}
           className="block w-full min-h-[64px] max-h-[184px] overflow-y-auto resize-none bg-transparent px-3.5 pt-3 pb-2 text-[13.5px] leading-relaxed outline-none placeholder:text-[var(--text-muted)]"
           style={{ color: 'var(--text-primary)' }}
         />
@@ -872,7 +923,11 @@ export function PromptBar({
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'slash' ? 'none' : 'slash'))}
-              title={`当前提示词：${activePrompt.name}（点击切换或输入 / 调用）`}
+              title={
+                isZh
+                  ? `当前提示词：${activePromptDisplay.name}（点击切换或输入 / 调用）`
+                  : `Active prompt: ${activePromptDisplay.name} (click or type /)`
+              }
               className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
               style={{
                 backgroundColor: openMenu === 'slash' ? 'var(--accent-soft)' : 'transparent',
@@ -895,7 +950,9 @@ export function PromptBar({
               title={
                 activeProfile.model.trim()
                   ? `${activeProfile.name} (${activeProfile.model})`
-                  : `${activeProfile.name}（未配置模型）`
+                  : isZh
+                    ? `${activeProfile.name}（未配置模型）`
+                    : `${activeProfile.name} (no model configured)`
               }
             >
               <ModelIcon
@@ -905,7 +962,7 @@ export function PromptBar({
                 className="w-[18px] h-[18px] shrink-0"
               />
               <span className="truncate font-medium">
-                {activeProfile.model.trim() || '未配置模型'}
+                {activeProfile.model.trim() || t('未配置模型', 'No model')}
               </span>
               <ChevronDown strokeWidth={1.85} className="w-4 h-4 shrink-0 opacity-65" />
             </button>
@@ -916,13 +973,17 @@ export function PromptBar({
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'context' ? 'none' : 'context'))}
-              title={`上下文占用 ${percentLabel}（${formatCompactTokens(contextUsage.usedTokens)} / ${formatWindowLabel(contextUsage.contextWindow)} tok），点击查看明细`}
+              title={
+                isZh
+                  ? `上下文占用 ${percentLabel}（${formatCompactTokens(contextUsage.usedTokens)} / ${formatWindowLabel(contextUsage.contextWindow)} tok），点击查看明细`
+                  : `Context usage ${percentLabel} (${formatCompactTokens(contextUsage.usedTokens)} / ${formatWindowLabel(contextUsage.contextWindow)} tok)`
+              }
               className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
               style={{
                 backgroundColor: openMenu === 'context' ? 'var(--accent-soft)' : 'transparent',
                 borderColor: openMenu === 'context' ? 'var(--accent-border)' : 'transparent',
               }}
-              aria-label={`上下文占用 ${percentLabel}`}
+              aria-label={isZh ? `上下文占用 ${percentLabel}` : `Context usage ${percentLabel}`}
             >
               <svg
                 viewBox="0 0 20 20"
@@ -962,8 +1023,8 @@ export function PromptBar({
               onClick={onToggleThinking}
               title={
                 thinkingEnabled
-                  ? '深度思考已开启，点击关闭'
-                  : '深度思考已关闭（默认），点击手动开启'
+                  ? t('深度思考已开启，点击关闭', 'Deep thinking ON — click to turn off')
+                  : t('深度思考已关闭（默认），点击手动开启', 'Deep thinking OFF (default) — click to enable')
               }
               className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
               style={{
@@ -981,8 +1042,14 @@ export function PromptBar({
               onClick={onToggleIntelligentUI}
               title={
                 intelligentUIEnabled
-                  ? '智能视图已开启（按需生成卡片/图表/对比表），点击切回纯文本'
-                  : '智能视图已关闭（纯文本模式），点击开启'
+                  ? t(
+                      '智能视图已开启（按需生成卡片/图表/对比表），点击切回纯文本',
+                      'Intelligent UI ON (cards, tables & charts) — click for plain text',
+                    )
+                  : t(
+                      '智能视图已关闭（纯文本模式），点击开启',
+                      'Intelligent UI OFF (plain Markdown) — click to enable',
+                    )
               }
               className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
               style={{
@@ -998,7 +1065,7 @@ export function PromptBar({
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'finetune' ? 'none' : 'finetune'))}
-              title="微调当前会话温度等参数"
+              title={t('微调当前会话温度等参数', 'Fine-tune session parameters')}
               className="fm-pressable relative inline-flex items-center gap-1.5 px-2.5 h-8 rounded-[8px] border text-[12.5px] font-mono-tabular hover:bg-[var(--bg-subtle)] cursor-pointer"
               style={{
                 color:
@@ -1024,7 +1091,7 @@ export function PromptBar({
               <button
                 type="button"
                 onClick={onAbort}
-                title="停止生成"
+                title={t('停止生成', 'Stop generating')}
                 className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[9px] cursor-pointer hover:opacity-90"
                 style={{
                   backgroundColor: 'var(--btn-primary-bg)',
@@ -1038,7 +1105,7 @@ export function PromptBar({
                 type="button"
                 onClick={handleSend}
                 disabled={!value.trim() || disabled}
-                title="发送 (Enter)"
+                title={t('发送 (Enter)', 'Send (Enter)')}
                 className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[9px] cursor-pointer disabled:cursor-not-allowed hover:opacity-90 disabled:hover:opacity-100"
                 style={
                   !value.trim() || disabled

@@ -1,0 +1,14 @@
+{
+  "extDescription": {
+    "message": "清风伴读 · 优雅的 AI 网页精读与随行对话侧边栏，支持 OpenAI、Anthropic、Gemini 多协议与自定义提示词"
+  },
+  "actionTitle": {
+    "message": "打开 Zephyr 侧边栏"
+  },
+  "cmdToggleDesc": {
+    "message": "打开或关闭 Zephyr 网页精读侧边栏"
+  },
+  "cmdSummarizeDesc": {
+    "message": "打开 Zephyr 并立即总结当前网页"
+  }
+}

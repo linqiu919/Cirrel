@@ -23,6 +23,7 @@ import type {
   PageParagraph,
 } from '../../types';
 import { EASE_FUNCTIONAL, LIST_ITEM_VARIANTS, SPRING_SNAPPY } from '../../lib/motion';
+import { useI18n } from '../../lib/i18n';
 
 interface SharedWidgetCallbacks {
   paragraphMap: Map<number, PageParagraph>;
@@ -39,6 +40,7 @@ function CitePill({
   paragraphMap: Map<number, PageParagraph>;
   onCiteClick: (index: number, snippet?: string) => void;
 }) {
+  const { isZh } = useI18n();
   if (!index) return null;
   const para = paragraphMap.get(index);
   return (
@@ -48,7 +50,15 @@ function CitePill({
         e.stopPropagation();
         onCiteClick(index, para?.text);
       }}
-      title={para ? `定位到原网页第 ${index} 段：${para.text.slice(0, 80)}` : `定位到第 ${index} 段`}
+      title={
+        para
+          ? isZh
+            ? `定位到原网页第 ${index} 段：${para.text.slice(0, 80)}`
+            : `Jump to paragraph ${index}: ${para.text.slice(0, 80)}`
+          : isZh
+            ? `定位到第 ${index} 段`
+            : `Jump to paragraph ${index}`
+      }
       className="fm-pressable inline-flex items-center justify-center px-[5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-semibold leading-tight cursor-pointer shrink-0"
       style={{
         backgroundColor: 'var(--cite-bg)',
@@ -91,6 +101,7 @@ function MetricsCard({
   onCiteClick,
   onAsk,
 }: { widget: IUIMetricsWidget } & SharedWidgetCallbacks) {
+  const { isZh, t } = useI18n();
   return (
     <div
       className="rounded-[11px] border overflow-hidden"
@@ -143,8 +154,14 @@ function MetricsCard({
                   />
                   <button
                     type="button"
-                    onClick={() => onAsk(`请进一步解释「${item.label}（${item.value}）」的背景与依据`)}
-                    title="针对此指标追问"
+                    onClick={() =>
+                      onAsk(
+                        isZh
+                          ? `请进一步解释「${item.label}（${item.value}）」的背景与依据`
+                          : `Please explain the context and evidence behind "${item.label} (${item.value})"`,
+                      )
+                    }
+                    title={t('针对此指标追问', 'Ask about this metric')}
                     className="opacity-0 group-hover/metric:opacity-100 transition-opacity p-0.5 rounded hover:bg-[var(--bg-subtle)] cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
                   >
@@ -200,6 +217,7 @@ function TabsCard({
   onCiteClick,
   onAsk,
 }: { widget: IUITabsWidget } & SharedWidgetCallbacks) {
+  const { isZh, t } = useI18n();
   const [activeIdx, setActiveIdx] = useState(0);
   const scopeId = useId();
   const current = widget.items[activeIdx] || widget.items[0];
@@ -274,12 +292,18 @@ function TabsCard({
             </div>
             <button
               type="button"
-              onClick={() => onAsk(`请围绕「${current.label}」这部分展开更详细的分析`)}
+              onClick={() =>
+                onAsk(
+                  isZh
+                    ? `请围绕「${current.label}」这部分展开更详细的分析`
+                    : `Please elaborate further on "${current.label}"`,
+                )
+              }
               className="fm-pressable inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-[5px] hover:bg-[var(--bg-subtle)] cursor-pointer"
               style={{ color: 'var(--text-muted)' }}
             >
               <MessageSquarePlus strokeWidth={1.85} className="w-3.5 h-3.5" />
-              <span>深挖此视角</span>
+              <span>{t('深挖此视角', 'Explore deeper')}</span>
             </button>
           </div>
         </motion.div>
@@ -290,6 +314,7 @@ function TabsCard({
 
 /* ---------- 3. Filterable Comparison Table ---------- */
 function CompareTableCard({ widget }: { widget: IUITableWidget }) {
+  const { isZh, t } = useI18n();
   const [query, setQuery] = useState('');
 
   const filteredRows = useMemo(() => {
@@ -312,7 +337,7 @@ function CompareTableCard({ widget }: { widget: IUITableWidget }) {
         title={widget.title}
         right={
           <span className="font-mono-tabular text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-            {filteredRows.length} 行
+            {isZh ? `${filteredRows.length} 行` : `${filteredRows.length} rows`}
           </span>
         }
       />
@@ -330,7 +355,7 @@ function CompareTableCard({ widget }: { widget: IUITableWidget }) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="筛选表格内容..."
+            placeholder={t('筛选表格内容...', 'Filter table rows...')}
             className="w-full bg-transparent text-[11.5px] outline-none placeholder:text-[var(--text-muted)]"
           />
           {query && (
@@ -375,7 +400,7 @@ function CompareTableCard({ widget }: { widget: IUITableWidget }) {
                   className="px-3 py-3 text-center text-[11.5px]"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  无匹配记录
+                  {t('无匹配记录', 'No matching rows')}
                 </td>
               </tr>
             ) : (
@@ -423,6 +448,7 @@ function TimelineCard({
   onCiteClick,
   onAsk,
 }: { widget: IUITimelineWidget } & SharedWidgetCallbacks) {
+  const { isZh, t } = useI18n();
   return (
     <div
       className="rounded-[11px] border overflow-hidden"
@@ -474,8 +500,14 @@ function TimelineCard({
                     />
                     <button
                       type="button"
-                      onClick={() => onAsk(`请详细说明步骤「${item.title}」的具体细节`)}
-                      title="追问此步骤"
+                      onClick={() =>
+                        onAsk(
+                          isZh
+                            ? `请详细说明步骤「${item.title}」的具体细节`
+                            : `Please explain the details of step "${item.title}"`,
+                        )
+                      }
+                      title={t('追问此步骤', 'Ask about this step')}
                       className="opacity-0 group-hover/step:opacity-100 transition-opacity p-0.5 rounded hover:bg-[var(--bg-subtle)] cursor-pointer"
                       style={{ color: 'var(--text-muted)' }}
                     >
@@ -502,6 +534,7 @@ function TimelineCard({
 
 /* ---------- 5. Pros & Cons Card ---------- */
 function ProsConsCard({ widget }: { widget: IUIProsConsWidget }) {
+  const { t } = useI18n();
   return (
     <div
       className="rounded-[11px] border overflow-hidden"
@@ -525,7 +558,7 @@ function ProsConsCard({ widget }: { widget: IUIProsConsWidget }) {
               style={{ color: 'var(--success)' }}
             >
               <ThumbsUp strokeWidth={1.85} className="w-3.5 h-3.5" />
-              <span>{widget.prosTitle || '优势 / 支持点'}</span>
+              <span>{widget.prosTitle || t('优势 / 支持点', 'Pros')}</span>
             </div>
             <ul className="space-y-1 text-[12px] leading-snug list-disc pl-4">
               {widget.pros.map((item, idx) => (
@@ -550,7 +583,7 @@ function ProsConsCard({ widget }: { widget: IUIProsConsWidget }) {
               style={{ color: 'var(--danger)' }}
             >
               <ThumbsDown strokeWidth={1.85} className="w-3.5 h-3.5" />
-              <span>{widget.consTitle || '局限 / 风险点'}</span>
+              <span>{widget.consTitle || t('局限 / 风险点', 'Cons')}</span>
             </div>
             <ul className="space-y-1 text-[12px] leading-snug list-disc pl-4">
               {widget.cons.map((item, idx) => (
@@ -746,6 +779,7 @@ function ChecklistCard({
   paragraphMap,
   onCiteClick,
 }: { widget: IUIChecklistWidget } & Omit<SharedWidgetCallbacks, 'onAsk'>) {
+  const { t } = useI18n();
   const [checkedMap, setCheckedMap] = useState<Record<number, boolean>>(() => {
     const init: Record<number, boolean> = {};
     widget.items.forEach((it, i) => {
@@ -766,7 +800,7 @@ function ChecklistCard({
       }}
     >
       <CardHeader
-        title={widget.title || '行动清单'}
+        title={widget.title || t('行动清单', 'Checklist')}
         right={
           <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
             {doneCount}/{widget.items.length}
@@ -851,6 +885,7 @@ export function IntelligentUIBlock({
   onCiteClick,
   onAsk,
 }: IntelligentUIBlockProps) {
+  const { t } = useI18n();
   if (isClosed && widgets.length === 0) return null;
 
   return (
@@ -911,7 +946,9 @@ export function IntelligentUIBlock({
             className="w-2 h-2 rounded-full animate-pulse shrink-0"
             style={{ backgroundColor: 'var(--accent)' }}
           />
-          <span className="zephyr-shimmer-text font-medium">正在构建智能视图组件...</span>
+          <span className="zephyr-shimmer-text font-medium">
+            {t('正在构建智能视图组件...', 'Building visual component...')}
+          </span>
         </div>
       )}
     </div>

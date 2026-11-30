@@ -20,6 +20,7 @@ import {
   parseMessageSegments,
 } from '../lib/iui';
 import { LIST_ITEM_VARIANTS } from '../lib/motion';
+import { localizePromptNameById, useI18n } from '../lib/i18n';
 import { PixelLoader } from './PixelLoader';
 import { PromptIcon } from './PromptIcon';
 import { ThinkingTrace } from './ThinkingTrace';
@@ -40,6 +41,7 @@ function renderTextWithCitations(
   text: string,
   paragraphMap: Map<number, PageParagraph>,
   onCiteClick: (index: number, snippet?: string) => void,
+  isZh: boolean,
 ): React.ReactNode {
   const parts = text.split(/(\[\d{1,3}\])/g);
   if (parts.length === 1) return text;
@@ -56,7 +58,11 @@ function renderTextWithCitations(
         key={`${idx}-${i}`}
         type="button"
         onClick={() => onCiteClick(idx, para.text)}
-        title={`定位到原网页第 ${idx} 段：${para.text.slice(0, 80)}`}
+        title={
+          isZh
+            ? `定位到原网页第 ${idx} 段：${para.text.slice(0, 80)}`
+            : `Jump to paragraph ${idx}: ${para.text.slice(0, 80)}`
+        }
         className="fm-pressable inline-flex items-center justify-center align-baseline mx-[1.5px] px-[5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer hover:brightness-95"
         style={{
           backgroundColor: 'var(--cite-bg)',
@@ -73,10 +79,11 @@ function injectCitations(
   children: React.ReactNode,
   paragraphMap: Map<number, PageParagraph>,
   onCiteClick: (index: number, snippet?: string) => void,
+  isZh: boolean,
 ): React.ReactNode {
   return React.Children.map(children, (child) => {
     if (typeof child === 'string') {
-      return renderTextWithCitations(child, paragraphMap, onCiteClick);
+      return renderTextWithCitations(child, paragraphMap, onCiteClick, isZh);
     }
     if (React.isValidElement<{ children?: React.ReactNode }>(child)) {
       if (child.type === 'code' || child.type === 'pre') {
@@ -84,7 +91,7 @@ function injectCitations(
       }
       if (child.props.children) {
         return React.cloneElement(child, {
-          children: injectCitations(child.props.children, paragraphMap, onCiteClick),
+          children: injectCitations(child.props.children, paragraphMap, onCiteClick, isZh),
         });
       }
     }
@@ -117,6 +124,7 @@ function CodeBlock({
   children?: React.ReactNode;
   onCopy: (text: string) => void;
 }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const language = extractCodeLanguage(children);
 
@@ -154,14 +162,14 @@ function CodeBlock({
           onClick={handleCopyCode}
           className="fm-pressable inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[11.5px] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
           style={{ color: copied ? 'var(--success)' : 'var(--text-secondary)' }}
-          title="复制代码"
+          title={t('复制代码', 'Copy code')}
         >
           {copied ? (
             <Check strokeWidth={2} className="w-3.5 h-3.5" />
           ) : (
             <Copy strokeWidth={1.85} className="w-3.5 h-3.5" />
           )}
-          <span>{copied ? '已复制' : '复制'}</span>
+          <span>{copied ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
         </button>
       </div>
       <pre>{children}</pre>
@@ -190,6 +198,7 @@ export function StreamingMessage({
   onRegenerate,
   onCopy,
 }: StreamingMessageProps) {
+  const { locale, isZh, t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [showPlainText, setShowPlainText] = useState(false);
 
@@ -233,6 +242,10 @@ export function StreamingMessage({
     const isBuiltin =
       message.displayPromptBuiltin ?? inferredBuiltinId.startsWith('builtin-');
 
+    const displayDividerName = message.displayPromptName
+      ? localizePromptNameById(inferredBuiltinId, message.displayPromptName, locale)
+      : undefined;
+
     return (
       <motion.div
         variants={LIST_ITEM_VARIANTS}
@@ -245,7 +258,7 @@ export function StreamingMessage({
           className="h-px flex-1"
           style={{ backgroundColor: 'var(--border-strong)' }}
         />
-        {message.displayPromptName ? (
+        {displayDividerName ? (
           <span
             className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11.5px] font-medium shrink-0"
             style={{
@@ -258,7 +271,7 @@ export function StreamingMessage({
               template={{ id: inferredBuiltinId, isBuiltin }}
               className="w-3.5 h-3.5 shrink-0"
             />
-            <span>{message.displayPromptName}</span>
+            <span>{displayDividerName}</span>
           </span>
         ) : (
           <span
@@ -330,10 +343,10 @@ export function StreamingMessage({
         rehypePlugins={REHYPE_PLUGINS}
         components={{
           pre: ({ children }) => <CodeBlock onCopy={onCopy}>{children}</CodeBlock>,
-          p: ({ children }) => <p>{injectCitations(children, paragraphMap, onCiteClick)}</p>,
-          li: ({ children }) => <li>{injectCitations(children, paragraphMap, onCiteClick)}</li>,
+          p: ({ children }) => <p>{injectCitations(children, paragraphMap, onCiteClick, isZh)}</p>,
+          li: ({ children }) => <li>{injectCitations(children, paragraphMap, onCiteClick, isZh)}</li>,
           blockquote: ({ children }) => (
-            <blockquote>{injectCitations(children, paragraphMap, onCiteClick)}</blockquote>
+            <blockquote>{injectCitations(children, paragraphMap, onCiteClick, isZh)}</blockquote>
           ),
           a: ({ href, children }) => (
             <a
@@ -372,7 +385,7 @@ export function StreamingMessage({
         isStreaming &&
         !cleanText && (
           <div className="mb-2 py-0.5">
-            <PixelLoader label="生成中" startedAt={message.createdAt} compact />
+            <PixelLoader label={t('生成中', 'Generating')} startedAt={message.createdAt} compact />
           </div>
         )
       )}
@@ -419,7 +432,7 @@ export function StreamingMessage({
           className="mt-1.5 text-[11.5px]"
           style={{ color: 'var(--text-muted)' }}
         >
-          已中止生成
+          {t('已中止生成', 'Generation stopped')}
         </div>
       )}
 
@@ -442,7 +455,7 @@ export function StreamingMessage({
                 ) : (
                   <Copy strokeWidth={1.85} className="w-3.5 h-3.5" />
                 )}
-                <span>{copied ? '已复制' : '复制'}</span>
+                <span>{copied ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
               </button>
             )}
             <button
@@ -452,7 +465,7 @@ export function StreamingMessage({
               style={{ color: 'var(--text-secondary)' }}
             >
               <RotateCcw strokeWidth={1.85} className="w-3.5 h-3.5" />
-              <span>重试</span>
+              <span>{t('重试', 'Retry')}</span>
             </button>
             {hasIUI && (
               <button
@@ -460,14 +473,18 @@ export function StreamingMessage({
                 onClick={() => setShowPlainText((v) => !v)}
                 className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
-                title={showPlainText ? '切回智能视图' : '切换为纯文本 Markdown'}
+                title={
+                  showPlainText
+                    ? t('切回智能视图', 'Switch to Intelligent UI')
+                    : t('切换为纯文本 Markdown', 'Switch to plain Markdown')
+                }
               >
                 {showPlainText ? (
                   <LayoutGrid strokeWidth={1.85} className="w-3.5 h-3.5" />
                 ) : (
                   <FileText strokeWidth={1.85} className="w-3.5 h-3.5" />
                 )}
-                <span>{showPlainText ? '视图' : '纯文本'}</span>
+                <span>{showPlainText ? t('视图', 'View') : t('纯文本', 'Text')}</span>
               </button>
             )}
           </div>

@@ -1,6 +1,8 @@
 export type LLMProtocol = 'openai' | 'anthropic' | 'gemini';
 export type FontSizePreset = 'sm' | 'md' | 'lg' | 'xl';
 export type ThemeMode = 'system' | 'light' | 'dark';
+export type UILanguageMode = 'system' | 'zh-CN' | 'en';
+export type ResolvedLocale = 'zh-CN' | 'en';
 
 export interface ProviderProfile {
   id: string;
@@ -36,6 +38,7 @@ export interface AppSettings {
   customPrompts: PromptTemplate[];
   defaultSummaryPromptId: string;
   globalSystemPrompt: string;
+  uiLanguage: UILanguageMode;
   summaryLanguage: string;
   fontSize: FontSizePreset;
   themeMode: ThemeMode;

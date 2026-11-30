@@ -1,0 +1,14 @@
+{
+  "extDescription": {
+    "message": "A gentle AI reading companion for Chrome Side Panel — distill webpages, locate citations, and converse effortlessly with OpenAI, Anthropic & Gemini."
+  },
+  "actionTitle": {
+    "message": "Open Zephyr Side Panel"
+  },
+  "cmdToggleDesc": {
+    "message": "Open or close Zephyr Side Panel"
+  },
+  "cmdSummarizeDesc": {
+    "message": "Open Zephyr and summarize the current page"
+  }
+}

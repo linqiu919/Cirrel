@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
 import type { ToastItem } from '../types';
+import { useI18n } from '../lib/i18n';
 import { EASE_FUNCTIONAL, SPRING_SNAPPY } from '../lib/motion';
 
 interface ToastStackProps {
@@ -16,6 +17,7 @@ interface ToastStackProps {
  * - Dragging upward dismisses a toast with spatial consistency.
  */
 export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
+  const { t } = useI18n();
   const [hovered, setHovered] = useState(false);
 
   useEffect(() => {
@@ -120,7 +122,7 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
                   onClick={() => onDismiss(toast.id)}
                   className="p-1 rounded-[6px] hover:bg-[var(--bg-subtle)] cursor-pointer"
                   style={{ color: 'var(--text-muted)' }}
-                  aria-label="关闭提示"
+                  aria-label={t('关闭提示', 'Dismiss notification')}
                 >
                   <X strokeWidth={1.85} className="w-4 h-4" />
                 </button>

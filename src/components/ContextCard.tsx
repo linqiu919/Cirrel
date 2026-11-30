@@ -13,6 +13,7 @@ import {
   Settings,
 } from 'lucide-react';
 import type { PageContext } from '../types';
+import { useI18n } from '../lib/i18n';
 import { EASE_FUNCTIONAL, SPRING_SNAPPY } from '../lib/motion';
 
 interface PendingTabNotice {
@@ -35,9 +36,13 @@ interface ContextCardProps {
   onDismissPendingTab: () => void;
 }
 
-function formatCharCount(n: number): string {
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k 字`;
-  return `${n} 字`;
+function formatCharCount(n: number, isZh: boolean): string {
+  if (isZh) {
+    if (n >= 1000) return `${(n / 1000).toFixed(1)}k 字`;
+    return `${n} 字`;
+  }
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k chars`;
+  return `${n} chars`;
 }
 
 function safeHostname(url: string): string {
@@ -60,6 +65,7 @@ export function ContextCard({
   onSwitchToPendingTab,
   onDismissPendingTab,
 }: ContextCardProps) {
+  const { isZh, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
 
   const host = page?.url ? safeHostname(page.url) : '';
@@ -83,7 +89,10 @@ export function ContextCard({
             disabled={!canExpand}
             title={
               page?.restricted
-                ? '浏览器受限页面，无法自动读取正文，可直接粘贴文本提问'
+                ? t(
+                    '浏览器受限页面，无法自动读取正文，可直接粘贴文本提问',
+                    'Restricted browser page — paste text directly to ask',
+                  )
                 : page?.title
             }
             className={`flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-[8px] px-1.5 py-1 -mx-1.5 transition-colors ${
@@ -119,8 +128,8 @@ export function ContextCard({
                   style={{ color: 'var(--text-primary)' }}
                 >
                   {extracting
-                    ? '正在提取网页正文...'
-                    : page?.title || '未绑定网页'}
+                    ? t('正在提取网页正文...', 'Extracting page content...')
+                    : page?.title || t('未绑定网页', 'No active page')}
                 </span>
                 {canExpand && (
                   <motion.span
@@ -142,9 +151,11 @@ export function ContextCard({
                 {page && !page.restricted && page.charCount > 0 && (
                   <>
                     <span>·</span>
-                    <span>{formatCharCount(page.charCount)}</span>
+                    <span>{formatCharCount(page.charCount, isZh)}</span>
                     <span>·</span>
-                    <span>{page.paragraphs.length} 段</span>
+                    <span>
+                      {isZh ? `${page.paragraphs.length} 段` : `${page.paragraphs.length} ¶`}
+                    </span>
                     {page.truncated && (
                       <span
                         className="px-1 py-[0.5px] rounded text-[10px]"
@@ -153,7 +164,7 @@ export function ContextCard({
                           color: 'var(--text-secondary)',
                         }}
                       >
-                        已截断
+                        {t('已截断', 'Trimmed')}
                       </span>
                     )}
                   </>
@@ -165,7 +176,7 @@ export function ContextCard({
                   >
                     <span>·</span>
                     <Lock strokeWidth={1.85} className="w-3 h-3 shrink-0" />
-                    <span>受限页面</span>
+                    <span>{t('受限页面', 'Restricted')}</span>
                   </span>
                 )}
               </div>
@@ -178,7 +189,7 @@ export function ContextCard({
               type="button"
               onClick={onRefresh}
               disabled={extracting}
-              title="重新提取当前网页正文"
+              title={t('重新提取当前网页正文', 'Re-extract page content')}
               className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-45"
               style={{ color: 'var(--text-secondary)' }}
             >
@@ -192,7 +203,7 @@ export function ContextCard({
               <button
                 type="button"
                 onClick={onClearChat}
-                title="清空并开始新对话"
+                title={t('清空并开始新对话', 'Clear & start new chat')}
                 className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
@@ -203,7 +214,7 @@ export function ContextCard({
             <button
               type="button"
               onClick={onOpenPrompts}
-              title="提示词管理"
+              title={t('提示词管理', 'Manage prompts')}
               className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
@@ -213,7 +224,7 @@ export function ContextCard({
             <button
               type="button"
               onClick={onOpenSettings}
-              title="模型与参数设置"
+              title={t('模型与参数设置', 'Models & settings')}
               className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
@@ -256,9 +267,15 @@ export function ContextCard({
                 >
                   <span className="inline-flex items-center gap-1.5">
                     <FileText strokeWidth={1.85} className="w-3.5 h-3.5" />
-                    已提取正文切片 ({page.paragraphs.length})
+                    {isZh
+                      ? `已提取正文切片 (${page.paragraphs.length})`
+                      : `Extracted paragraphs (${page.paragraphs.length})`}
                   </span>
-                  <span>约 {estimatedTokens.toLocaleString()} tok</span>
+                  <span>
+                    {isZh
+                      ? `约 ${estimatedTokens.toLocaleString()} tok`
+                      : `~${estimatedTokens.toLocaleString()} tok`}
+                  </span>
                 </div>
                 <div className="space-y-1.5">
                   {page.paragraphs.slice(0, 8).map((p) => (
@@ -285,7 +302,9 @@ export function ContextCard({
                       className="text-center text-[11px] py-0.5"
                       style={{ color: 'var(--text-muted)' }}
                     >
-                      其余 {page.paragraphs.length - 8} 段已同步至上下文
+                      {isZh
+                        ? `其余 ${page.paragraphs.length - 8} 段已同步至上下文`
+                        : `${page.paragraphs.length - 8} more paragraphs synced to context`}
                     </div>
                   )}
                 </div>
@@ -327,7 +346,8 @@ export function ContextCard({
                 style={{ color: 'var(--text-primary)' }}
                 title={pendingTab.title}
               >
-                新页面：{pendingTab.title || safeHostname(pendingTab.url)}
+                {t('新页面：', 'New page: ')}
+                {pendingTab.title || safeHostname(pendingTab.url)}
               </span>
               <button
                 type="button"
@@ -338,7 +358,7 @@ export function ContextCard({
                   color: 'var(--btn-primary-fg)',
                 }}
               >
-                切换总结
+                {t('切换总结', 'Switch')}
                 <ArrowRight strokeWidth={2} className="w-3.5 h-3.5" />
               </button>
               <button
@@ -346,7 +366,7 @@ export function ContextCard({
                 onClick={onDismissPendingTab}
                 className="p-1 rounded-[6px] hover:bg-[var(--bg-hover)] shrink-0 cursor-pointer"
                 style={{ color: 'var(--text-muted)' }}
-                title="继续留在当前对话"
+                title={t('继续留在当前对话', 'Stay in current chat')}
               >
                 <X strokeWidth={1.85} className="w-4 h-4" />
               </button>

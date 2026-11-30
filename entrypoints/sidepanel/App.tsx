@@ -28,6 +28,11 @@ import {
   isProfileConfigured,
 } from '../../src/lib/defaults';
 import { formatWindowLabel, inferModelContextWindow } from '../../src/lib/contextUsage';
+import {
+  I18nProvider,
+  localizePromptDisplay,
+  resolveUILocale,
+} from '../../src/lib/i18n';
 import { INTELLIGENT_UI_TURN_REMINDER } from '../../src/lib/iui';
 import {
   buildSystemPromptWithContext,
@@ -185,6 +190,23 @@ export default function App() {
       FONT_SIZE_OPTIONS.find((opt) => opt.id === settings.fontSize) || FONT_SIZE_OPTIONS[1];
     document.documentElement.style.setProperty('--zephyr-content-font-size', `${matched.px}px`);
   }, [settings.fontSize]);
+
+  const resolvedLocale = useMemo(
+    () => resolveUILocale(settings.uiLanguage),
+    [settings.uiLanguage],
+  );
+  const isZh = resolvedLocale === 'zh-CN';
+  const localeRef = useRef(resolvedLocale);
+  localeRef.current = resolvedLocale;
+  const t = useCallback(
+    (zh: string, en: string) => (localeRef.current === 'zh-CN' ? zh : en),
+    [],
+  );
+
+  // Sync <html lang> to resolved UI locale
+  useEffect(() => {
+    document.documentElement.lang = resolvedLocale;
+  }, [resolvedLocale]);
 
   // Follow Chrome / OS dark-light mode live (or apply manual light/dark override)
   useEffect(() => {
@@ -357,7 +379,14 @@ export default function App() {
       if (!isProfileConfigured(profileBase)) {
         setSettingsTab('providers');
         setSettingsOpen(true);
-        pushToast('info', '请先配置模型与 API Key', '支持 OpenAI、Anthropic 与 Gemini 协议');
+        pushToast(
+          'info',
+          t('请先配置模型与 API Key', 'Configure a model & API Key first'),
+          t(
+            '支持 OpenAI、Anthropic 与 Gemini 协议',
+            'Supports OpenAI, Anthropic & Gemini protocols',
+          ),
+        );
         return;
       }
 
@@ -399,15 +428,21 @@ export default function App() {
           ? [
               {
                 id: 'step-context',
-                label: '已加载网页正文',
-                detail: `${page.paragraphs.length} 段 · ${page.charCount} 字`,
+                label: t('已加载网页正文', 'Page content loaded'),
+                detail:
+                  localeRef.current === 'zh-CN'
+                    ? `${page.paragraphs.length} 段 · ${page.charCount} 字`
+                    : `${page.paragraphs.length} ¶ · ${page.charCount} chars`,
                 status: 'done' as const,
               },
             ]
           : []),
         {
           id: 'step-llm',
-          label: `请求 ${PROTOCOL_META[effectiveProfile.protocol].shortLabel}`,
+          label:
+            localeRef.current === 'zh-CN'
+              ? `请求 ${PROTOCOL_META[effectiveProfile.protocol].shortLabel}`
+              : `Calling ${PROTOCOL_META[effectiveProfile.protocol].shortLabel}`,
           detail: effectiveProfile.model,
           status: 'running' as const,
         },
@@ -504,7 +539,12 @@ export default function App() {
         })) as PageContext | undefined;
 
         if (!extracted || typeof extracted.tabId !== 'number') {
-          throw new Error('后台服务暂未响应，请在扩展管理页刷新 Zephyr 后重试');
+          throw new Error(
+            t(
+              '后台服务暂未响应，请在扩展管理页刷新 Zephyr 后重试',
+              'Background service did not respond. Reload Zephyr in chrome://extensions and retry.',
+            ),
+          );
         }
 
         setPageContext(extracted);
@@ -553,7 +593,7 @@ export default function App() {
       } catch (err) {
         pushToast(
           'error',
-          '提取网页失败',
+          t('提取网页失败', 'Failed to extract page'),
           err instanceof Error ? err.message : String(err),
         );
       } finally {
@@ -667,7 +707,13 @@ export default function App() {
         })
         .catch(() => ({ ok: false }))) as { ok?: boolean };
       if (!res?.ok) {
-        pushToast('info', `未能定位到第 [${index}] 段`, '原网页标签可能已切换或刷新');
+        pushToast(
+          'info',
+          localeRef.current === 'zh-CN'
+            ? `未能定位到第 [${index}] 段`
+            : `Could not locate paragraph [${index}]`,
+          t('原网页标签可能已切换或刷新', 'The original tab may have navigated or reloaded'),
+        );
       }
     },
     [pushToast],
@@ -701,7 +747,7 @@ export default function App() {
     if (activeSessionKeyRef.current) {
       deleteSession(activeSessionKeyRef.current).catch(() => {});
     }
-    pushToast('info', '已开启新对话');
+    pushToast('info', t('已开启新对话', 'Started a new chat'));
   };
 
   const resetModelScopedOverrides = useCallback((curOverride: SessionParamsOverride): SessionParamsOverride => {
@@ -757,8 +803,12 @@ export default function App() {
             inferModelContextWindow(modelId, targetProfile.protocol);
           pushToast(
             'info',
-            `已切换至 ${modelId}`,
-            `单次输出 ${formatTokenPreset(targetProfile.maxTokens)} · 上下文窗口 ${formatWindowLabel(win)}`,
+            localeRef.current === 'zh-CN'
+              ? `已切换至 ${modelId}`
+              : `Switched to ${modelId}`,
+            localeRef.current === 'zh-CN'
+              ? `单次输出 ${formatTokenPreset(targetProfile.maxTokens)} · 上下文窗口 ${formatWindowLabel(win)}`
+              : `Max output ${formatTokenPreset(targetProfile.maxTokens)} · Context ${formatWindowLabel(win)}`,
           );
         }
       }
@@ -796,7 +846,12 @@ export default function App() {
       profiles: nextProfiles,
     });
     setPendingProtocolSwitch(null);
-    pushToast('success', `已开启新对话并切换至 ${modelId}`);
+    pushToast(
+      'success',
+      localeRef.current === 'zh-CN'
+        ? `已开启新对话并切换至 ${modelId}`
+        : `Started new chat with ${modelId}`,
+    );
   }, [
     abortActiveStream,
     handleUpdateSettings,
@@ -885,15 +940,20 @@ export default function App() {
           );
           handleUpdateSettings({ ...latest, profiles: nextProfiles });
           if (models.length > 0) {
-            pushToast('success', `已更新 ${target.name} 模型列表 (${models.length})`);
+            pushToast(
+              'success',
+              localeRef.current === 'zh-CN'
+                ? `已更新 ${target.name} 模型列表 (${models.length})`
+                : `Updated ${target.name} models (${models.length})`,
+            );
           }
         } else {
-          pushToast('error', '获取模型列表失败', result.message);
+          pushToast('error', t('获取模型列表失败', 'Failed to fetch models'), result.message);
         }
       } catch (err) {
         pushToast(
           'error',
-          '获取模型列表失败',
+          t('获取模型列表失败', 'Failed to fetch models'),
           err instanceof Error ? err.message : String(err),
         );
       } finally {
@@ -915,19 +975,21 @@ export default function App() {
     });
     handleUpdateSettings({ ...settings, profiles: nextProfiles });
     setParamsOverride({});
-    pushToast('success', '已保存为当前模型默认参数');
+    pushToast('success', t('已保存为当前模型默认参数', 'Saved as model defaults'));
   };
 
   const handleCopyText = (text: string) => {
     navigator.clipboard
       .writeText(text)
-      .then(() => pushToast('success', '已复制到剪贴板'))
-      .catch(() => pushToast('error', '复制失败'));
+      .then(() => pushToast('success', t('已复制到剪贴板', 'Copied to clipboard')))
+      .catch(() => pushToast('error', t('复制失败', 'Copy failed')));
   };
 
   const profileConfigured = isProfileConfigured(activeProfile);
+  const defaultSummaryDisplay = localizePromptDisplay(defaultSummaryPrompt, resolvedLocale);
 
   return (
+    <I18nProvider locale={resolvedLocale}>
     <div
       className="h-full w-full flex flex-col relative select-text"
       style={{ backgroundColor: 'var(--bg-canvas)' }}
@@ -981,13 +1043,18 @@ export default function App() {
               >
                 <div className="flex items-center gap-2">
                   <KeyRound strokeWidth={1.85} className="w-[18px] h-[18px]" style={{ color: 'var(--text-primary)' }} />
-                  <span className="text-[13.5px] font-semibold">配置你的 AI 模型</span>
+                  <span className="text-[13.5px] font-semibold">
+                    {t('配置你的 AI 模型', 'Configure Your AI Model')}
+                  </span>
                 </div>
                 <p
                   className="text-[12px] leading-relaxed"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  支持 OpenAI（及兼容网关/Ollama）、Anthropic 与 Google Gemini 协议，API Key 仅保存在本地浏览器。
+                  {t(
+                    '支持 OpenAI（及兼容网关/Ollama）、Anthropic 与 Google Gemini 协议，API Key 仅保存在本地浏览器。',
+                    'Supports OpenAI (and compatible gateways / Ollama), Anthropic & Google Gemini. API keys stay locally in your browser.',
+                  )}
                 </p>
                 <button
                   type="button"
@@ -1001,7 +1068,7 @@ export default function App() {
                     color: 'var(--btn-primary-fg)',
                   }}
                 >
-                  前往配置协议与 API Key
+                  {t('前往配置协议与 API Key', 'Configure Provider & API Key')}
                 </button>
               </div>
             ) : !pageContext?.restricted && pageContext && pageContext.charCount > 0 ? (
@@ -1017,10 +1084,18 @@ export default function App() {
                   }}
                 >
                   <Sparkles strokeWidth={1.85} className="w-4 h-4" />
-                  <span>{defaultSummaryPrompt.name}</span>
+                  <span>{defaultSummaryDisplay.name}</span>
                 </button>
                 <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                  或直接提问，输入 <span className="font-mono-tabular">/</span> 调用自定义提示词
+                  {isZh ? (
+                    <>
+                      或直接提问，输入 <span className="font-mono-tabular">/</span> 调用自定义提示词
+                    </>
+                  ) : (
+                    <>
+                      Or ask directly, type <span className="font-mono-tabular">/</span> for prompt templates
+                    </>
+                  )}
                 </span>
               </div>
             ) : (
@@ -1028,7 +1103,15 @@ export default function App() {
                 className="text-center text-[12px] px-4"
                 style={{ color: 'var(--text-muted)' }}
               >
-                可直接粘贴文本提问，或输入 <span className="font-mono-tabular">/</span> 选择提示词模板
+                {isZh ? (
+                  <>
+                    可直接粘贴文本提问，或输入 <span className="font-mono-tabular">/</span> 选择提示词模板
+                  </>
+                ) : (
+                  <>
+                    Paste text directly to ask, or type <span className="font-mono-tabular">/</span> for prompts
+                  </>
+                )}
               </div>
             )}
           </motion.div>
@@ -1070,8 +1153,14 @@ export default function App() {
         refreshingProfileId={refreshingProfileId}
         placeholder={
           pageContext?.restricted
-            ? '当前为受限页面，可直接粘贴文本提问，或输入 / 选择提示词...'
-            : '针对当前网页继续提问，或输入 / 选择提示词...'
+            ? t(
+                '当前为受限页面，可直接粘贴文本提问，或输入 / 选择提示词...',
+                'Restricted page — paste text to ask, or type / for prompts...',
+              )
+            : t(
+                '针对当前网页继续提问，或输入 / 选择提示词...',
+                'Ask about this page, or type / to choose a prompt...',
+              )
         }
         inputRef={inputRef}
         onSelectModel={handleSelectModel}
@@ -1086,7 +1175,9 @@ export default function App() {
           persistCurrentSession(messagesRef.current, undefined, nextOverride);
           pushToast(
             'info',
-            nextVal ? '已开启智能视图（Intelligent UI）' : '已切换为纯文本模式',
+            nextVal
+              ? t('已开启智能视图（Intelligent UI）', 'Intelligent UI enabled')
+              : t('已切换为纯文本模式', 'Switched to plain Markdown mode'),
           );
         }}
         onToggleThinking={() => {
@@ -1097,7 +1188,9 @@ export default function App() {
           persistCurrentSession(messagesRef.current, undefined, nextOverride);
           pushToast(
             'info',
-            nextVal ? '已开启深度思考（Thinking）' : '已关闭深度思考',
+            nextVal
+              ? t('已开启深度思考（Thinking）', 'Deep thinking enabled')
+              : t('已关闭深度思考', 'Deep thinking disabled'),
           );
         }}
         onChangeParamsOverride={(next) => {
@@ -1120,5 +1213,6 @@ export default function App() {
         onNotify={pushToast}
       />
     </div>
+    </I18nProvider>
   );
 }

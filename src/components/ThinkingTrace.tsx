@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronRight, CheckCircle2, AlertCircle, Brain } from 'lucide-react';
 import type { TraceStep } from '../types';
+import { useI18n } from '../lib/i18n';
 import { EASE_FUNCTIONAL } from '../lib/motion';
 import { PixelLoader } from './PixelLoader';
 
@@ -20,6 +21,7 @@ export function ThinkingTrace({
   startedAt,
   durationMs,
 }: ThinkingTraceProps) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
 
   const hasThinking = thinking.trim().length > 0;
@@ -31,11 +33,11 @@ export function ThinkingTrace({
   const isReasoningActive = isStreaming && thinking.trim().length > 0;
   const headerLabel = isStreaming
     ? isReasoningActive
-      ? '深度思考中'
-      : '处理网页与生成中'
+      ? t('深度思考中', 'Reasoning...')
+      : t('处理网页与生成中', 'Reading & generating...')
     : thinking.trim()
-      ? '思考轨迹'
-      : '处理步骤';
+      ? t('思考轨迹', 'Thought Process')
+      : t('处理步骤', 'Steps');
 
   return (
     <div

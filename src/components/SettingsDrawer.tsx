@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   ExternalLink,
+  Globe,
   KeyRound,
   Monitor,
   Moon,
@@ -56,10 +57,16 @@ import {
   PROMPT_VARIABLES,
   PROTOCOL_META,
   THEME_MODE_OPTIONS,
+  UI_LANGUAGE_OPTIONS,
   formatCharPreset,
   formatTokenPreset,
 } from '../lib/defaults';
 import { formatWindowLabel, inferModelContextWindow } from '../lib/contextUsage';
+import {
+  getBrowserLanguageBadge,
+  localizePromptDisplay,
+  useI18n,
+} from '../lib/i18n';
 import {
   exportCustomPromptsJson,
   getAllPrompts,
@@ -102,6 +109,7 @@ export function SettingsDrawer({
   onUpdateSettings,
   onNotify,
 }: SettingsDrawerProps) {
+  const { locale, isZh, t } = useI18n();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
 
   // Inline expanded provider card state
@@ -199,7 +207,9 @@ export function SettingsDrawer({
   const handleCreateProfile = () => {
     const newProfile: ProviderProfile = {
       id: `profile-${Date.now()}`,
-      name: `新模型配置 ${settings.profiles.length + 1}`,
+      name: isZh
+        ? `新模型配置 ${settings.profiles.length + 1}`
+        : `New Profile ${settings.profiles.length + 1}`,
       protocol: 'openai',
       baseUrl: PROTOCOL_META.openai.defaultBaseUrl,
       apiKey: '',
@@ -245,10 +255,10 @@ export function SettingsDrawer({
 
   const handleSaveDraftProfile = () => {
     if (!draftProfile) return;
-    const trimmedName = draftProfile.name.trim() || '未命名配置';
+    const trimmedName = draftProfile.name.trim() || t('未命名配置', 'Untitled Profile');
     const trimmedModel = draftProfile.model.trim();
     if (!trimmedModel) {
-      onNotify('error', '请填写或选择模型名称');
+      onNotify('error', t('请填写或选择模型名称', 'Please enter or select a model ID'));
       return;
     }
 
@@ -286,12 +296,12 @@ export function SettingsDrawer({
       activeProfileId: saved.id,
     });
     setDraftProfile(saved);
-    onNotify('success', '模型配置已保存', `${saved.name} · ${saved.model}`);
+    onNotify('success', t('模型配置已保存', 'Profile saved'), `${saved.name} · ${saved.model}`);
   };
 
   const handleDeleteProfile = (id: string) => {
     if (settings.profiles.length <= 1) {
-      onNotify('error', '至少需要保留一个模型配置');
+      onNotify('error', t('至少需要保留一个模型配置', 'At least one profile is required'));
       return;
     }
     const profiles = settings.profiles.filter((p) => p.id !== id);
@@ -303,7 +313,7 @@ export function SettingsDrawer({
       resetInlineProfileAux();
     }
     onUpdateSettings({ ...settings, profiles, activeProfileId });
-    onNotify('info', '已删除模型配置');
+    onNotify('info', t('已删除模型配置', 'Profile deleted'));
   };
 
   const handleFetchModels = async () => {
@@ -339,12 +349,17 @@ export function SettingsDrawer({
         );
         onUpdateSettings({ ...settings, profiles: updatedProfiles });
         if (models.length === 0) {
-          setFetchModelsError('接口连接成功，但未返回可用模型');
+          setFetchModelsError(
+            t('接口连接成功，但未返回可用模型', 'Connected, but no models were returned'),
+          );
         } else {
-          onNotify('success', `已获取 ${models.length} 个可用模型`);
+          onNotify(
+            'success',
+            isZh ? `已获取 ${models.length} 个可用模型` : `Fetched ${models.length} models`,
+          );
         }
       } else {
-        setFetchModelsError(result.message || '获取模型列表失败');
+        setFetchModelsError(result.message || t('获取模型列表失败', 'Failed to fetch models'));
       }
     } catch (err) {
       setFetchModelsError(err instanceof Error ? err.message : String(err));
@@ -360,7 +375,10 @@ export function SettingsDrawer({
         ok: false,
         latencyMs: 0,
         code: 'UNKNOWN',
-        message: '请先填写或获取并选择模型后再测试连接',
+        message: t(
+          '请先填写或获取并选择模型后再测试连接',
+          'Enter or select a model before testing connection',
+        ),
       });
       return;
     }
@@ -410,10 +428,12 @@ export function SettingsDrawer({
   };
 
   const cloneBuiltinPrompt = (builtin: PromptTemplate) => {
+    const display = localizePromptDisplay(builtin, locale);
     setEditingPrompt({
       ...builtin,
       id: `custom-${Date.now()}`,
-      name: `${builtin.name}（自定义）`,
+      name: isZh ? `${display.name}（自定义）` : `${display.name} (Custom)`,
+      description: display.description,
       slashCommand: builtin.slashCommand ? `${builtin.slashCommand}-custom` : '',
       isBuiltin: false,
       pinned: true,
@@ -444,11 +464,11 @@ export function SettingsDrawer({
     const name = editingPrompt.name.trim();
     const content = editingPrompt.content.trim();
     if (!name) {
-      onNotify('error', '请填写提示词名称');
+      onNotify('error', t('请填写提示词名称', 'Please enter a prompt name'));
       return;
     }
     if (!content) {
-      onNotify('error', '请填写提示词正文内容');
+      onNotify('error', t('请填写提示词正文内容', 'Please enter the prompt content'));
       return;
     }
 
@@ -458,7 +478,12 @@ export function SettingsDrawer({
         (p) => p.id !== editingPrompt.id && p.slashCommand?.toLowerCase() === slashCommand,
       );
       if (conflict) {
-        onNotify('error', `指令 /${slashCommand} 已被「${conflict.name}」占用`);
+        onNotify(
+          'error',
+          isZh
+            ? `指令 /${slashCommand} 已被「${conflict.name}」占用`
+            : `Command /${slashCommand} is already used by "${conflict.name}"`,
+        );
         return;
       }
     }
@@ -480,7 +505,7 @@ export function SettingsDrawer({
 
     onUpdateSettings({ ...settings, customPrompts });
     setEditingPrompt(null);
-    onNotify('success', '自定义提示词已保存', saved.name);
+    onNotify('success', t('自定义提示词已保存', 'Custom prompt saved'), saved.name);
   };
 
   const handleDeletePrompt = (id: string) => {
@@ -492,7 +517,7 @@ export function SettingsDrawer({
         ? BUILTIN_PROMPTS[0].id
         : settings.defaultSummaryPromptId;
     onUpdateSettings({ ...settings, customPrompts, defaultSummaryPromptId });
-    onNotify('info', '已删除自定义提示词');
+    onNotify('info', t('已删除自定义提示词', 'Custom prompt deleted'));
   };
 
   const handleTogglePin = (id: string) => {
@@ -521,7 +546,7 @@ export function SettingsDrawer({
     a.download = `zephyr-prompts-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    onNotify('success', '已导出自定义提示词 JSON');
+    onNotify('success', t('已导出自定义提示词 JSON', 'Exported custom prompts JSON'));
   };
 
   const handleImportPrompts = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -532,7 +557,7 @@ export function SettingsDrawer({
       try {
         const imported = parseImportedPromptsJson(String(reader.result || ''));
         if (imported.length === 0) {
-          onNotify('error', '未在文件中发现有效提示词');
+          onNotify('error', t('未在文件中发现有效提示词', 'No valid prompts found in file'));
           return;
         }
         const existingMap = new Map(settings.customPrompts.map((p) => [p.id, p]));
@@ -541,12 +566,17 @@ export function SettingsDrawer({
         }
         const merged = Array.from(existingMap.values()).map((p, i) => ({ ...p, order: i }));
         onUpdateSettings({ ...settings, customPrompts: merged });
-        onNotify('success', `已导入 ${imported.length} 条自定义提示词`);
+        onNotify(
+          'success',
+          isZh
+            ? `已导入 ${imported.length} 条自定义提示词`
+            : `Imported ${imported.length} custom prompts`,
+        );
       } catch (err) {
         onNotify(
           'error',
-          '导入失败',
-          err instanceof Error ? err.message : 'JSON 解析错误',
+          t('导入失败', 'Import failed'),
+          err instanceof Error ? err.message : t('JSON 解析错误', 'Invalid JSON format'),
         );
       } finally {
         e.target.value = '';
@@ -557,7 +587,13 @@ export function SettingsDrawer({
 
   const openChromeShortcuts = () => {
     chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }).catch(() => {
-      onNotify('info', '请在地址栏访问 chrome://extensions/shortcuts 自定义快捷键');
+      onNotify(
+        'info',
+        t(
+          '请在地址栏访问 chrome://extensions/shortcuts 自定义快捷键',
+          'Open chrome://extensions/shortcuts in your address bar to customize shortcuts',
+        ),
+      );
     });
   };
 
@@ -605,15 +641,15 @@ export function SettingsDrawer({
               >
                 <div className="flex items-center gap-2">
                   <Settings2 strokeWidth={1.85} className="w-[18px] h-[18px]" style={{ color: 'var(--text-primary)' }} />
-                  <span className="text-[13.5px] font-semibold">设置</span>
+                  <span className="text-[13.5px] font-semibold">{t('设置', 'Settings')}</span>
                 </div>
                 <button
                   type="button"
                   onClick={onClose}
-                  title="收起设置并返回对话"
+                  title={t('收起设置并返回对话', 'Close settings')}
                   className="group/close fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
                   style={{ color: 'var(--text-secondary)' }}
-                  aria-label="收起设置并返回对话"
+                  aria-label={t('收起设置并返回对话', 'Close settings')}
                 >
                   <ChevronsRight
                     strokeWidth={1.85}
@@ -633,9 +669,9 @@ export function SettingsDrawer({
                 >
                   {(
                     [
-                      { id: 'providers', label: '模型与协议' },
-                      { id: 'prompts', label: '提示词' },
-                      { id: 'general', label: '偏好' },
+                      { id: 'providers', label: t('模型与协议', 'Models') },
+                      { id: 'prompts', label: t('提示词', 'Prompts') },
+                      { id: 'general', label: t('偏好', 'Preferences') },
                     ] as const
                   ).map((item) => {
                     const active = tab === item.id;
@@ -676,7 +712,9 @@ export function SettingsDrawer({
                         className="text-[12px] font-medium"
                         style={{ color: 'var(--text-secondary)' }}
                       >
-                        已保存配置 ({settings.profiles.length})
+                        {isZh
+                          ? `已保存配置 (${settings.profiles.length})`
+                          : `Saved Profiles (${settings.profiles.length})`}
                       </span>
                       <button
                         type="button"
@@ -688,7 +726,7 @@ export function SettingsDrawer({
                         }}
                       >
                         <Plus strokeWidth={2} className="w-4 h-4" />
-                        新建配置
+                        {t('新建配置', 'Add Profile')}
                       </button>
                     </div>
 
@@ -761,7 +799,7 @@ export function SettingsDrawer({
                                           className="w-1.5 h-1.5 rounded-full shrink-0"
                                           style={{ backgroundColor: '#4ade80' }}
                                         />
-                                        使用中
+                                        {t('使用中', 'Active')}
                                       </span>
                                     )}
                                   </div>
@@ -770,12 +808,16 @@ export function SettingsDrawer({
                                       className="mt-1 text-[11.5px] font-mono-tabular truncate pl-[26px]"
                                       style={{ color: 'var(--text-muted)' }}
                                     >
-                                      {p.model} · 输出 {formatTokenPreset(p.maxTokens)} · 窗口{' '}
+                                      {p.model} · {t('输出', 'Out')} {formatTokenPreset(p.maxTokens)} ·{' '}
+                                      {t('窗口', 'Ctx')}{' '}
                                       {formatWindowLabel(
                                         p.contextWindow ||
                                           inferModelContextWindow(p.model, p.protocol),
                                       )}{' '}
-                                      · {hasKey ? 'Key 已填' : '未填 Key'}
+                                      ·{' '}
+                                      {hasKey
+                                        ? t('Key 已填', 'Key set')
+                                        : t('未填 Key', 'No key')}
                                     </div>
                                   )}
                                 </button>
@@ -795,7 +837,9 @@ export function SettingsDrawer({
                                         : 'transparent',
                                     }}
                                   >
-                                    <span>{isExpanded ? '收起' : '配置'}</span>
+                                    <span>
+                                      {isExpanded ? t('收起', 'Done') : t('配置', 'Edit')}
+                                    </span>
                                     <motion.span
                                       animate={{ rotate: isExpanded ? 180 : 0 }}
                                       transition={{ duration: 0.16, ease: EASE_FUNCTIONAL }}
@@ -810,7 +854,7 @@ export function SettingsDrawer({
                                       onClick={() => handleDeleteProfile(p.id)}
                                       className="fm-pressable p-1.5 rounded-[7px] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
                                       style={{ color: 'var(--text-muted)' }}
-                                      title="删除配置"
+                                      title={t('删除配置', 'Delete profile')}
                                     >
                                       <Trash2 strokeWidth={1.85} className="w-4 h-4" />
                                     </button>
@@ -857,7 +901,7 @@ export function SettingsDrawer({
                                           className="text-[11.5px] font-medium"
                                           style={{ color: 'var(--text-secondary)' }}
                                         >
-                                          配置名称
+                                          {t('配置名称', 'Profile Name')}
                                         </label>
                                         <input
                                           type="text"
@@ -868,7 +912,10 @@ export function SettingsDrawer({
                                               name: e.target.value,
                                             })
                                           }
-                                          placeholder="如：主力 Gemini / 深读 Claude"
+                                          placeholder={t(
+                                            '如：主力 Gemini / 深读 Claude',
+                                            'e.g. Primary OpenRouter / Claude',
+                                          )}
                                           className="w-full rounded-[8px] border px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[var(--accent)]"
                                           style={{
                                             backgroundColor: 'var(--bg-surface)',
@@ -883,7 +930,7 @@ export function SettingsDrawer({
                                           className="text-[11.5px] font-medium"
                                           style={{ color: 'var(--text-secondary)' }}
                                         >
-                                          接口协议
+                                          {t('接口协议', 'Protocol')}
                                         </label>
                                         <div className="grid grid-cols-3 gap-1.5">
                                           {(['openai', 'anthropic', 'gemini'] as const).map(
@@ -951,7 +998,10 @@ export function SettingsDrawer({
                                           style={{ color: 'var(--text-secondary)' }}
                                         >
                                           <KeyRound strokeWidth={1.85} className="w-3.5 h-3.5" />
-                                          API Key（仅保存在本机浏览器）
+                                          {t(
+                                            'API Key（仅保存在本机浏览器）',
+                                            'API Key (stored locally in browser only)',
+                                          )}
                                         </label>
                                         <div className="relative">
                                           <input
@@ -994,7 +1044,7 @@ export function SettingsDrawer({
                                             className="text-[11.5px] font-medium"
                                             style={{ color: 'var(--text-secondary)' }}
                                           >
-                                            模型（Model ID）
+                                            {t('模型（Model ID）', 'Model ID')}
                                           </label>
                                           {fetchedModels.length > 0 && (
                                             <button
@@ -1004,8 +1054,10 @@ export function SettingsDrawer({
                                               style={{ color: 'var(--text-primary)' }}
                                             >
                                               {showModelList
-                                                ? '收起列表'
-                                                : `展开列表 (${fetchedModels.length})`}
+                                                ? t('收起列表', 'Hide list')
+                                                : isZh
+                                                  ? `展开列表 (${fetchedModels.length})`
+                                                  : `Show list (${fetchedModels.length})`}
                                             </button>
                                           )}
                                         </div>
@@ -1020,7 +1072,10 @@ export function SettingsDrawer({
                                                 model: e.target.value,
                                               })
                                             }
-                                            placeholder="输入模型 ID 或点击右侧「获取模型」"
+                                            placeholder={t(
+                                              '输入模型 ID 或点击右侧「获取模型」',
+                                              'Enter Model ID or click Fetch Models',
+                                            )}
                                             className="min-w-0 flex-1 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-mono-tabular outline-none focus:border-[var(--accent-border)]"
                                             style={{
                                               backgroundColor: 'var(--bg-surface)',
@@ -1044,7 +1099,11 @@ export function SettingsDrawer({
                                                 fetchingModels ? 'animate-spin' : ''
                                               }`}
                                             />
-                                            <span>{fetchingModels ? '获取中' : '获取模型'}</span>
+                                            <span>
+                                              {fetchingModels
+                                                ? t('获取中', 'Fetching')
+                                                : t('获取模型', 'Fetch Models')}
+                                            </span>
                                           </button>
                                         </div>
 
@@ -1100,7 +1159,11 @@ export function SettingsDrawer({
                                                     type="text"
                                                     value={modelSearch}
                                                     onChange={(e) => setModelSearch(e.target.value)}
-                                                    placeholder={`搜索 ${fetchedModels.length} 个模型...`}
+                                                    placeholder={
+                                                      isZh
+                                                        ? `搜索 ${fetchedModels.length} 个模型...`
+                                                        : `Search ${fetchedModels.length} models...`
+                                                    }
                                                     className="w-full bg-transparent text-[12px] outline-none placeholder:text-[var(--text-muted)]"
                                                   />
                                                   {modelSearch && (
@@ -1122,7 +1185,7 @@ export function SettingsDrawer({
                                                     className="py-3 text-center text-[11.5px]"
                                                     style={{ color: 'var(--text-muted)' }}
                                                   >
-                                                    无匹配模型
+                                                    {t('无匹配模型', 'No matching models')}
                                                   </div>
                                                 ) : (
                                                   filteredFetchedModels.map((item) => {
@@ -1200,7 +1263,7 @@ export function SettingsDrawer({
                                         }}
                                       >
                                         <div className="text-[11.5px] font-semibold">
-                                          默认生成参数
+                                          {t('默认生成参数', 'Default Parameters')}
                                         </div>
 
                                         <div>
@@ -1233,7 +1296,7 @@ export function SettingsDrawer({
                                           <div className="flex items-center justify-between gap-2 text-[11.5px]">
                                             <div className="flex items-center gap-1.5 min-w-0">
                                               <span style={{ color: 'var(--text-secondary)' }}>
-                                                上下文窗口
+                                                {t('上下文窗口', 'Context Window')}
                                               </span>
                                               {draftProfile.contextWindow ? (
                                                 <button
@@ -1246,9 +1309,9 @@ export function SettingsDrawer({
                                                   }
                                                   className="text-[10.5px] px-1.5 py-[0.5px] rounded hover:bg-[var(--bg-subtle)] cursor-pointer"
                                                   style={{ color: 'var(--text-muted)' }}
-                                                  title="恢复按模型自动推断"
+                                                  title={t('恢复按模型自动推断', 'Reset to auto-inferred')}
                                                 >
-                                                  恢复自动
+                                                  {t('恢复自动', 'Auto')}
                                                 </button>
                                               ) : (
                                                 <span
@@ -1258,7 +1321,7 @@ export function SettingsDrawer({
                                                     color: 'var(--text-muted)',
                                                   }}
                                                 >
-                                                  自动{' '}
+                                                  {t('自动', 'Auto')}{' '}
                                                   {formatWindowLabel(
                                                     inferModelContextWindow(
                                                       draftProfile.model,
@@ -1274,7 +1337,7 @@ export function SettingsDrawer({
                                               max={CONTEXT_WINDOW_MAX}
                                               step={8192}
                                               value={draftProfile.contextWindow ?? ''}
-                                              placeholder={`自动 (${formatWindowLabel(
+                                              placeholder={`${t('自动', 'Auto')} (${formatWindowLabel(
                                                 inferModelContextWindow(
                                                   draftProfile.model,
                                                   draftProfile.protocol,
@@ -1354,7 +1417,7 @@ export function SettingsDrawer({
                                         <div className="space-y-1.5">
                                           <div className="flex items-center justify-between text-[11.5px]">
                                             <span style={{ color: 'var(--text-secondary)' }}>
-                                              Max Output Tokens（单次输出）
+                                              {t('Max Output Tokens（单次输出）', 'Max Output Tokens')}
                                             </span>
                                             <input
                                               type="number"
@@ -1434,13 +1497,16 @@ export function SettingsDrawer({
                                           <div className="flex items-center justify-between">
                                             <div>
                                               <div className="text-[11.5px] font-medium">
-                                                启用深度思考（Thinking）
+                                                {t('启用深度思考（Thinking）', 'Enable Deep Thinking')}
                                               </div>
                                               <div
                                                 className="text-[10.5px]"
                                                 style={{ color: 'var(--text-muted)' }}
                                               >
-                                                默认关闭，支持 DeepSeek、Claude 与 Gemini 思考模型
+                                                {t(
+                                                  '默认关闭，支持 DeepSeek、Claude 与 Gemini 思考模型',
+                                                  'Off by default; supports reasoning models across providers',
+                                                )}
                                               </div>
                                             </div>
                                             <button
@@ -1557,7 +1623,9 @@ export function SettingsDrawer({
                                               testing ? 'animate-pulse' : ''
                                             }`}
                                           />
-                                          {testing ? '测试中...' : '测试连通性'}
+                                          {testing
+                                            ? t('测试中...', 'Testing...')
+                                            : t('测试连通性', 'Test Connection')}
                                         </button>
 
                                         <button
@@ -1570,7 +1638,7 @@ export function SettingsDrawer({
                                           }}
                                         >
                                           <Check strokeWidth={2.2} className="w-4 h-4" />
-                                          保存配置
+                                          {t('保存配置', 'Save Profile')}
                                         </button>
                                       </div>
                                     </div>
@@ -1601,16 +1669,21 @@ export function SettingsDrawer({
                         className="w-full flex items-center justify-between px-3 py-2 text-left cursor-pointer"
                       >
                         <div>
-                          <div className="text-[12.5px] font-semibold">全局 System Prompt</div>
+                          <div className="text-[12.5px] font-semibold">
+                            {t('全局 System Prompt', 'Global System Prompt')}
+                          </div>
                           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                            定义角色约束与引用角标规范，对所有总结与追问生效
+                            {t(
+                              '定义角色约束与引用角标规范，对所有总结与追问生效',
+                              'Defines persona and citation rules for all summaries and chats',
+                            )}
                           </div>
                         </div>
                         <span
                           className="text-[11.5px] font-medium"
                           style={{ color: 'var(--text-primary)' }}
                         >
-                          {showSystemEditor ? '收起' : '编辑'}
+                          {showSystemEditor ? t('收起', 'Hide') : t('编辑', 'Edit')}
                         </span>
                       </button>
 
@@ -1649,13 +1722,19 @@ export function SettingsDrawer({
                                       ...settings,
                                       globalSystemPrompt: DEFAULT_GLOBAL_SYSTEM_PROMPT,
                                     });
-                                    onNotify('info', '已恢复默认全局 System Prompt');
+                                    onNotify(
+                                      'info',
+                                      t(
+                                        '已恢复默认全局 System Prompt',
+                                        'Restored default global System Prompt',
+                                      ),
+                                    );
                                   }}
                                   className="fm-pressable inline-flex items-center gap-1 px-2 py-1 rounded-[6px] text-[11.5px] hover:bg-[var(--bg-subtle)] cursor-pointer"
                                   style={{ color: 'var(--text-secondary)' }}
                                 >
                                   <RotateCcw strokeWidth={1.85} className="w-3.5 h-3.5" />
-                                  恢复默认
+                                  {t('恢复默认', 'Reset default')}
                                 </button>
                               </div>
                             </div>
@@ -1671,7 +1750,9 @@ export function SettingsDrawer({
                           className="text-[12px] font-medium"
                           style={{ color: 'var(--text-secondary)' }}
                         >
-                          自定义提示词 ({settings.customPrompts.length})
+                          {isZh
+                            ? `自定义提示词 (${settings.customPrompts.length})`
+                            : `Custom Prompts (${settings.customPrompts.length})`}
                         </span>
                         <div className="flex items-center gap-1">
                           <input
@@ -1684,7 +1765,7 @@ export function SettingsDrawer({
                           <button
                             type="button"
                             onClick={() => importInputRef.current?.click()}
-                            title="导入 JSON"
+                            title={t('导入 JSON', 'Import JSON')}
                             className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] border hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
                             style={{
                               borderColor: 'var(--border-subtle)',
@@ -1697,7 +1778,7 @@ export function SettingsDrawer({
                             type="button"
                             onClick={handleExportPrompts}
                             disabled={settings.customPrompts.length === 0}
-                            title="导出 JSON"
+                            title={t('导出 JSON', 'Export JSON')}
                             className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] border hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
                             style={{
                               borderColor: 'var(--border-subtle)',
@@ -1716,7 +1797,7 @@ export function SettingsDrawer({
                             }}
                           >
                             <Plus strokeWidth={2} className="w-4 h-4" />
-                            新建
+                            {t('新建', 'New')}
                           </button>
                         </div>
                       </div>
@@ -1729,8 +1810,17 @@ export function SettingsDrawer({
                             color: 'var(--text-muted)',
                           }}
                         >
-                          暂无自定义提示词。点击右上角「新建」或克隆下方内置模板即可创建，支持通过{' '}
-                          <code className="font-mono-tabular">/指令</code> 随时触发或设为默认总结。
+                          {isZh ? (
+                            <>
+                              暂无自定义提示词。点击右上角「新建」或克隆下方内置模板即可创建，支持通过{' '}
+                              <code className="font-mono-tabular">/指令</code> 随时触发或设为默认总结。
+                            </>
+                          ) : (
+                            <>
+                              No custom prompts yet. Click New or clone a built-in template below, then trigger anytime via{' '}
+                              <code className="font-mono-tabular">/command</code>.
+                            </>
+                          )}
                         </div>
                       ) : (
                         <div className="space-y-2.5">
@@ -1781,7 +1871,7 @@ export function SettingsDrawer({
                                                 color: 'var(--btn-primary-fg)',
                                               }}
                                             >
-                                              默认总结
+                                              {t('默认总结', 'Default')}
                                             </span>
                                           )}
                                         </div>
@@ -1800,7 +1890,7 @@ export function SettingsDrawer({
                                           type="button"
                                           onClick={() => handleMoveCustomPrompt(tpl.id, -1)}
                                           disabled={idx === 0}
-                                          title="上移"
+                                          title={t('上移', 'Move up')}
                                           className="p-1.5 rounded-[6px] hover:bg-[var(--bg-subtle)] disabled:opacity-30 cursor-pointer"
                                           style={{ color: 'var(--text-muted)' }}
                                         >
@@ -1810,7 +1900,7 @@ export function SettingsDrawer({
                                           type="button"
                                           onClick={() => handleMoveCustomPrompt(tpl.id, 1)}
                                           disabled={idx === arr.length - 1}
-                                          title="下移"
+                                          title={t('下移', 'Move down')}
                                           className="p-1.5 rounded-[6px] hover:bg-[var(--bg-subtle)] disabled:opacity-30 cursor-pointer"
                                           style={{ color: 'var(--text-muted)' }}
                                         >
@@ -1819,7 +1909,11 @@ export function SettingsDrawer({
                                         <button
                                           type="button"
                                           onClick={() => handleTogglePin(tpl.id)}
-                                          title={tpl.pinned ? '取消快捷置顶' : '置顶到快捷区'}
+                                          title={
+                                            tpl.pinned
+                                              ? t('取消快捷置顶', 'Unpin')
+                                              : t('置顶到快捷区', 'Pin to top')
+                                          }
                                           className="p-1.5 rounded-[6px] hover:bg-[var(--bg-subtle)] cursor-pointer"
                                           style={{
                                             color: tpl.pinned
@@ -1837,7 +1931,7 @@ export function SettingsDrawer({
                                               defaultSummaryPromptId: tpl.id,
                                             })
                                           }
-                                          title="设为默认总结提示词"
+                                          title={t('设为默认总结提示词', 'Set as default summary prompt')}
                                           className="p-1.5 rounded-[6px] hover:bg-[var(--bg-subtle)] cursor-pointer"
                                           style={{
                                             color: isDefault
@@ -1859,12 +1953,12 @@ export function SettingsDrawer({
                                             color: 'var(--text-primary)',
                                           }}
                                         >
-                                          编辑
+                                          {t('编辑', 'Edit')}
                                         </button>
                                         <button
                                           type="button"
                                           onClick={() => handleDeletePrompt(tpl.id)}
-                                          title="删除"
+                                          title={t('删除', 'Delete')}
                                           className="p-1.5 rounded-[6px] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
                                           style={{ color: 'var(--text-muted)' }}
                                         >
@@ -1886,11 +1980,12 @@ export function SettingsDrawer({
                         className="text-[12px] font-medium block"
                         style={{ color: 'var(--text-secondary)' }}
                       >
-                        内置提示词（只读，可克隆微调）
+                        {t('内置提示词（只读，可克隆微调）', 'Built-in Prompts (read-only, clone to edit)')}
                       </span>
                       <div className="space-y-2.5">
                         {BUILTIN_PROMPTS.map((tpl) => {
                           const isDefault = settings.defaultSummaryPromptId === tpl.id;
+                          const display = localizePromptDisplay(tpl, locale);
                           return (
                             <div
                               key={tpl.id}
@@ -1906,7 +2001,7 @@ export function SettingsDrawer({
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <PromptIcon template={tpl} className="w-[17px] h-[17px] shrink-0" />
-                                  <span className="text-[12.5px] font-semibold">{tpl.name}</span>
+                                  <span className="text-[12.5px] font-semibold">{display.name}</span>
                                   {tpl.slashCommand && (
                                     <span
                                       className="font-mono-tabular text-[10.5px] px-1.5 py-[1px] rounded"
@@ -1926,7 +2021,7 @@ export function SettingsDrawer({
                                         color: 'var(--btn-primary-fg)',
                                       }}
                                     >
-                                      默认总结
+                                      {t('默认总结', 'Default')}
                                     </span>
                                   )}
                                 </div>
@@ -1934,7 +2029,7 @@ export function SettingsDrawer({
                                   className="mt-0.5 text-[11.5px]"
                                   style={{ color: 'var(--text-muted)' }}
                                 >
-                                  {tpl.description}
+                                  {display.description}
                                 </div>
                               </div>
 
@@ -1948,7 +2043,7 @@ export function SettingsDrawer({
                                         defaultSummaryPromptId: tpl.id,
                                       })
                                     }
-                                    title="设为默认总结"
+                                    title={t('设为默认总结', 'Set as default')}
                                     className="fm-pressable p-1.5 rounded-[7px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
                                     style={{ color: 'var(--text-muted)' }}
                                   >
@@ -1958,7 +2053,7 @@ export function SettingsDrawer({
                                 <button
                                   type="button"
                                   onClick={() => cloneBuiltinPrompt(tpl)}
-                                  title="克隆为自定义提示词"
+                                  title={t('克隆为自定义提示词', 'Clone to custom prompt')}
                                   className="fm-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] text-[11.5px] border hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
                                   style={{
                                     borderColor: 'var(--border-subtle)',
@@ -1966,7 +2061,7 @@ export function SettingsDrawer({
                                   }}
                                 >
                                   <Copy strokeWidth={1.85} className="w-3.5 h-3.5" />
-                                  克隆
+                                  {t('克隆', 'Clone')}
                                 </button>
                               </div>
                             </div>
@@ -1979,6 +2074,57 @@ export function SettingsDrawer({
 
                 {tab === 'general' && (
                   <div className="space-y-3">
+                    {/* Interface Language (Follow Browser by default) */}
+                    <div
+                      className="rounded-[10px] border p-3 space-y-2"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-semibold">
+                          {t('界面语言', 'Interface Language')}
+                        </span>
+                        <span
+                          className="text-[11px] truncate"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {isZh
+                            ? `浏览器默认：${getBrowserLanguageBadge()}`
+                            : `Browser: ${getBrowserLanguageBadge()}`}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {UI_LANGUAGE_OPTIONS.map((opt) => {
+                          const active = (settings.uiLanguage || 'system') === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                onUpdateSettings({ ...settings, uiLanguage: opt.id })
+                              }
+                              className="fm-pressable inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[7px] text-[12px] border cursor-pointer"
+                              style={{
+                                backgroundColor: active
+                                  ? 'var(--accent-soft)'
+                                  : 'var(--bg-subtle)',
+                                borderColor: active ? 'var(--accent-border)' : 'transparent',
+                                color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                                fontWeight: active ? 600 : 500,
+                              }}
+                            >
+                              {opt.id === 'system' && (
+                                <Globe strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span className="truncate">{isZh ? opt.label : opt.labelEn}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     {/* Appearance / Theme Mode */}
                     <div
                       className="rounded-[10px] border p-3 space-y-2"
@@ -1988,12 +2134,14 @@ export function SettingsDrawer({
                       }}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-[12.5px] font-semibold">外观主题</span>
+                        <span className="text-[12.5px] font-semibold">
+                          {t('外观主题', 'Appearance')}
+                        </span>
                         <span
                           className="text-[11px]"
                           style={{ color: 'var(--text-muted)' }}
                         >
-                          默认跟随浏览器明暗模式
+                          {t('默认跟随浏览器明暗模式', 'Follows browser theme by default')}
                         </span>
                       </div>
                       <div className="grid grid-cols-3 gap-1.5">
@@ -2023,7 +2171,7 @@ export function SettingsDrawer({
                               ) : (
                                 <Moon strokeWidth={1.85} className="w-3.5 h-3.5" />
                               )}
-                              <span>{opt.label}</span>
+                              <span>{isZh ? opt.label : opt.labelEn}</span>
                             </button>
                           );
                         })}
@@ -2038,7 +2186,9 @@ export function SettingsDrawer({
                         borderColor: 'var(--border-subtle)',
                       }}
                     >
-                      <div className="text-[12.5px] font-semibold">默认输出语言</div>
+                      <div className="text-[12.5px] font-semibold">
+                        {t('默认输出语言', 'Default Summary Language')}
+                      </div>
                       <div className="flex flex-wrap gap-1.5">
                         {LANGUAGE_OPTIONS.map((lang) => {
                           const active = settings.summaryLanguage === lang;
@@ -2075,7 +2225,9 @@ export function SettingsDrawer({
                       }}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-[12.5px] font-semibold">阅读字体大小</span>
+                        <span className="text-[12.5px] font-semibold">
+                          {t('阅读字体大小', 'Reading Font Size')}
+                        </span>
                         <span
                           className="font-mono-tabular text-[11.5px]"
                           style={{ color: 'var(--text-muted)' }}
@@ -2107,7 +2259,7 @@ export function SettingsDrawer({
                                 fontWeight: active ? 600 : 500,
                               }}
                             >
-                              {opt.label}
+                              {isZh ? opt.label : opt.labelEn}
                             </button>
                           );
                         })}
@@ -2121,7 +2273,10 @@ export function SettingsDrawer({
                           color: 'var(--text-secondary)',
                         }}
                       >
-                        预览：这是一段网页总结正文效果，点击上方档位即可实时调整字号。
+                        {t(
+                          '预览：这是一段网页总结正文效果，点击上方档位即可实时调整字号。',
+                          'Preview: Sample summary body text. Pick a preset above to resize.',
+                        )}
                       </div>
                     </div>
 
@@ -2135,10 +2290,13 @@ export function SettingsDrawer({
                     >
                       <div>
                         <div className="text-[12.5px] font-semibold">
-                          智能视图（Intelligent UI）
+                          {t('智能视图（Intelligent UI）', 'Intelligent UI')}
                         </div>
                         <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                          总结时按内容自动穿插指标卡、对比表、时间线、图表与清单
+                          {t(
+                            '总结时按内容自动穿插指标卡、对比表、时间线、图表与清单',
+                            'Mixes metric cards, tables, timelines, charts & checklists into summaries',
+                          )}
                         </div>
                       </div>
                       <button
@@ -2181,9 +2339,14 @@ export function SettingsDrawer({
                       }}
                     >
                       <div>
-                        <div className="text-[12.5px] font-semibold">展示思考轨迹</div>
+                        <div className="text-[12.5px] font-semibold">
+                          {t('展示思考轨迹', 'Show Thought Process')}
+                        </div>
                         <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                          默认隐藏，开启后在回复上方显示可折叠的推理过程
+                          {t(
+                            '默认隐藏，开启后在回复上方显示可折叠的推理过程',
+                            'Hidden by default; shows collapsible reasoning trace above replies',
+                          )}
                         </div>
                       </div>
                       <button
@@ -2226,9 +2389,14 @@ export function SettingsDrawer({
                       }}
                     >
                       <div>
-                        <div className="text-[12.5px] font-semibold">打开侧边栏自动总结</div>
+                        <div className="text-[12.5px] font-semibold">
+                          {t('打开侧边栏自动总结', 'Auto-Summarize on Open')}
+                        </div>
                         <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                          唤起空白会话时自动调用默认总结提示词
+                          {t(
+                            '唤起空白会话时自动调用默认总结提示词',
+                            'Automatically runs the default summary prompt on fresh pages',
+                          )}
                         </div>
                       </div>
                       <button
@@ -2271,12 +2439,14 @@ export function SettingsDrawer({
                       }}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-[12.5px] font-semibold">网页正文提取上限</span>
+                        <span className="text-[12.5px] font-semibold">
+                          {t('网页正文提取上限', 'Page Extraction Limit')}
+                        </span>
                         <span
                           className="font-mono-tabular text-[12px] font-semibold"
                           style={{ color: 'var(--text-primary)' }}
                         >
-                          {formatCharPreset(settings.contextMaxChars)} 字
+                          {formatCharPreset(settings.contextMaxChars)} {t('字', 'chars')}
                         </span>
                       </div>
                       <input
@@ -2319,7 +2489,10 @@ export function SettingsDrawer({
                         })}
                       </div>
                       <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        支持最高 1M 字符提取以适配超长上下文模型，超出上限将在段落边界平滑截断。
+                        {t(
+                          '支持最高 1M 字符提取以适配超长上下文模型，超出上限将在段落边界平滑截断。',
+                          'Supports up to 1M chars for long-context models; trims cleanly at paragraph boundaries.',
+                        )}
                       </div>
                     </div>
 
@@ -2333,7 +2506,9 @@ export function SettingsDrawer({
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-[12.5px] font-semibold">快捷键唤起</span>
+                          <span className="text-[12.5px] font-semibold">
+                            {t('快捷键唤起', 'Keyboard Shortcuts')}
+                          </span>
                           <span
                             className="text-[10.5px] font-mono-tabular px-1.5 py-[1px] rounded"
                             style={{
@@ -2350,7 +2525,7 @@ export function SettingsDrawer({
                           className="fm-pressable inline-flex items-center gap-1 text-[12px] font-medium cursor-pointer hover:underline"
                           style={{ color: 'var(--text-primary)' }}
                         >
-                          自定义快捷键
+                          {t('自定义快捷键', 'Customize')}
                           <ExternalLink strokeWidth={1.85} className="w-3.5 h-3.5" />
                         </button>
                       </div>
@@ -2360,8 +2535,14 @@ export function SettingsDrawer({
                       >
                         {(
                           [
-                            { label: '打开 / 关闭侧边栏', keys: shortcuts.togglePanel },
-                            { label: '唤起并立即总结当前页', keys: shortcuts.summarizePage },
+                            {
+                              label: t('打开 / 关闭侧边栏', 'Toggle side panel'),
+                              keys: shortcuts.togglePanel,
+                            },
+                            {
+                              label: t('唤起并立即总结当前页', 'Open & summarize page'),
+                              keys: shortcuts.summarizePage,
+                            },
                           ] as const
                         ).map((row) => (
                           <div key={row.label} className="flex items-center justify-between gap-2">
@@ -2395,21 +2576,27 @@ export function SettingsDrawer({
                               <button
                                 type="button"
                                 onClick={openChromeShortcuts}
-                                title="默认快捷键可能与其他扩展冲突，点击前往 Chrome 快捷方式设置"
+                                title={t(
+                                  '默认快捷键可能与其他扩展冲突，点击前往 Chrome 快捷方式设置',
+                                  'Default shortcut may conflict with another extension; click to assign in Chrome',
+                                )}
                                 className="fm-pressable inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] border text-[11px] hover:bg-[var(--bg-subtle)] cursor-pointer"
                                 style={{
                                   borderColor: 'var(--border-strong)',
                                   color: 'var(--text-secondary)',
                                 }}
                               >
-                                <span>未绑定 · 去设置</span>
+                                <span>{t('未绑定 · 去设置', 'Unbound · Set')}</span>
                               </button>
                             )}
                           </div>
                         ))}
                         {(!shortcuts.togglePanel || !shortcuts.summarizePage) && (
                           <div className="text-[11px] pt-0.5" style={{ color: 'var(--text-muted)' }}>
-                            若默认快捷键已被其他扩展占用，Chrome 会自动跳过绑定，点击右侧即可手动指定。
+                            {t(
+                              '若默认快捷键已被其他扩展占用，Chrome 会自动跳过绑定，点击右侧即可手动指定。',
+                              'Chrome skips default shortcuts if another extension already uses them. Click to assign manually.',
+                            )}
                           </div>
                         )}
                       </div>
@@ -2444,7 +2631,7 @@ export function SettingsDrawer({
                       className="fm-pressable inline-flex items-center gap-1.5 text-[13px] font-semibold cursor-pointer"
                     >
                       <ArrowLeft strokeWidth={1.85} className="w-[18px] h-[18px]" />
-                      编辑自定义提示词
+                      {t('编辑自定义提示词', 'Edit Custom Prompt')}
                     </button>
                     <button
                       type="button"
@@ -2456,7 +2643,7 @@ export function SettingsDrawer({
                       }}
                     >
                       <Check strokeWidth={2.2} className="w-4 h-4" />
-                      保存
+                      {t('保存', 'Save')}
                     </button>
                   </div>
 
@@ -2467,7 +2654,7 @@ export function SettingsDrawer({
                           className="text-[11.5px] font-medium"
                           style={{ color: 'var(--text-secondary)' }}
                         >
-                          提示词名称
+                          {t('提示词名称', 'Prompt Name')}
                         </label>
                         <input
                           type="text"
@@ -2475,7 +2662,7 @@ export function SettingsDrawer({
                           onChange={(e) =>
                             setEditingPrompt({ ...editingPrompt, name: e.target.value })
                           }
-                          placeholder="如：论文精读"
+                          placeholder={t('如：论文精读', 'e.g. Paper Digest')}
                           className="w-full rounded-[8px] border px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[var(--accent)]"
                           style={{
                             backgroundColor: 'var(--bg-surface)',
@@ -2489,7 +2676,7 @@ export function SettingsDrawer({
                           className="text-[11.5px] font-medium"
                           style={{ color: 'var(--text-secondary)' }}
                         >
-                          / 快捷指令（可选）
+                          {t('/ 快捷指令（可选）', '/ Slash Command (optional)')}
                         </label>
                         <div className="relative">
                           <span
@@ -2520,7 +2707,7 @@ export function SettingsDrawer({
                         className="text-[11.5px] font-medium"
                         style={{ color: 'var(--text-secondary)' }}
                       >
-                        简短说明（用于指令面板预览）
+                        {t('简短说明（用于指令面板预览）', 'Short Description')}
                       </label>
                       <input
                         type="text"
@@ -2528,7 +2715,10 @@ export function SettingsDrawer({
                         onChange={(e) =>
                           setEditingPrompt({ ...editingPrompt, description: e.target.value })
                         }
-                        placeholder="提炼研究问题、实验方法与核心结论"
+                        placeholder={t(
+                          '提炼研究问题、实验方法与核心结论',
+                          'Extract research question, methodology & key findings',
+                        )}
                         className="w-full rounded-[8px] border px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[var(--accent)]"
                         style={{
                           backgroundColor: 'var(--bg-surface)',
@@ -2543,10 +2733,10 @@ export function SettingsDrawer({
                           className="text-[11.5px] font-medium"
                           style={{ color: 'var(--text-secondary)' }}
                         >
-                          提示词正文
+                          {t('提示词正文', 'Prompt Content')}
                         </label>
                         <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                          点击变量插入光标处
+                          {t('点击变量插入光标处', 'Click variable to insert')}
                         </span>
                       </div>
                       <div className="flex flex-wrap gap-1">
@@ -2565,7 +2755,7 @@ export function SettingsDrawer({
                             <Sparkles strokeWidth={1.85} className="w-3 h-3" style={{ color: 'var(--text-primary)' }} />
                             <span className="font-mono-tabular">{v.token}</span>
                             <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                              {v.label}
+                              {isZh ? v.label : v.labelEn}
                             </span>
                           </button>
                         ))}
@@ -2577,7 +2767,10 @@ export function SettingsDrawer({
                         onChange={(e) =>
                           setEditingPrompt({ ...editingPrompt, content: e.target.value })
                         }
-                        placeholder="直接写自然语言提示词即可。若未包含 {{content}}，系统会自动附带当前网页正文作为上下文。"
+                        placeholder={t(
+                          '直接写自然语言提示词即可。若未包含 {{content}}，系统会自动附带当前网页正文作为上下文。',
+                          'Write your prompt in plain language. If {{content}} is omitted, the current webpage content is attached automatically.',
+                        )}
                         className="w-full rounded-[8px] border p-2.5 text-[12.5px] leading-relaxed outline-none focus:border-[var(--accent)]"
                         style={{
                           backgroundColor: 'var(--bg-surface)',
@@ -2591,7 +2784,10 @@ export function SettingsDrawer({
                         className="text-[11.5px] font-medium"
                         style={{ color: 'var(--text-secondary)' }}
                       >
-                        覆盖全局 System Prompt（可选，留空沿用全局）
+                        {t(
+                          '覆盖全局 System Prompt（可选，留空沿用全局）',
+                          'Override Global System Prompt (optional)',
+                        )}
                       </label>
                       <textarea
                         rows={3}
@@ -2599,7 +2795,10 @@ export function SettingsDrawer({
                         onChange={(e) =>
                           setEditingPrompt({ ...editingPrompt, overrideSystem: e.target.value })
                         }
-                        placeholder="仅当该提示词需要特殊角色设定时填写..."
+                        placeholder={t(
+                          '仅当该提示词需要特殊角色设定时填写...',
+                          'Leave blank to inherit the global System Prompt...',
+                        )}
                         className="w-full rounded-[8px] border p-2 text-[12px] leading-relaxed outline-none focus:border-[var(--accent)]"
                         style={{
                           backgroundColor: 'var(--bg-surface)',
@@ -2616,9 +2815,11 @@ export function SettingsDrawer({
                       }}
                     >
                       <div>
-                        <div className="text-[12px] font-medium">置顶到快捷提示词</div>
+                        <div className="text-[12px] font-medium">
+                          {t('置顶到快捷提示词', 'Pin Prompt')}
+                        </div>
                         <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          优先展示在 / 指令列表顶部
+                          {t('优先展示在 / 指令列表顶部', 'Shown first in the / command menu')}
                         </div>
                       </div>
                       <button

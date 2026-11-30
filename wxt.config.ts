@@ -8,12 +8,13 @@ export default defineConfig({
   }),
   manifest: {
     name: 'Zephyr',
-    description: '伴随式 AI 网页总结与持续提问侧边栏，支持 OpenAI、Anthropic、Gemini 协议与自定义提示词',
+    default_locale: 'en',
+    description: '__MSG_extDescription__',
     version: '0.1.0',
     permissions: ['sidePanel', 'activeTab', 'scripting', 'storage', 'tabs'],
     host_permissions: ['<all_urls>'],
     action: {
-      default_title: '打开 Zephyr 侧边栏',
+      default_title: '__MSG_actionTitle__',
     },
     commands: {
       _execute_action: {
@@ -21,14 +22,14 @@ export default defineConfig({
           default: 'Alt+Z',
           mac: 'Alt+Z',
         },
-        description: '打开或关闭 Zephyr 网页总结侧边栏',
+        description: '__MSG_cmdToggleDesc__',
       },
       'summarize-current-page': {
         suggested_key: {
           default: 'Alt+Shift+Z',
           mac: 'Alt+Shift+Z',
         },
-        description: '打开 Zephyr 并立即总结当前网页',
+        description: '__MSG_cmdSummarizeDesc__',
       },
     },
     icons: {

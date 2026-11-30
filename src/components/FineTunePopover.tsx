@@ -9,6 +9,7 @@ import {
   formatTokenPreset,
 } from '../lib/defaults';
 import { POPOVER_VARIANTS } from '../lib/motion';
+import { useI18n } from '../lib/i18n';
 
 interface FineTunePopoverProps {
   profile: ProviderProfile;
@@ -17,11 +18,11 @@ interface FineTunePopoverProps {
   onSaveToProfile: () => void;
 }
 
-function getTempHint(temp: number): string {
-  if (temp <= 0.3) return '精准克制';
-  if (temp <= 0.8) return '均衡自然';
-  if (temp <= 1.3) return '发散创意';
-  return '高随机性';
+function getTempHint(temp: number, isZh: boolean): string {
+  if (temp <= 0.3) return isZh ? '精准克制' : 'Precise';
+  if (temp <= 0.8) return isZh ? '均衡自然' : 'Balanced';
+  if (temp <= 1.3) return isZh ? '发散创意' : 'Creative';
+  return isZh ? '高随机性' : 'Exploratory';
 }
 
 export function FineTunePopover({
@@ -30,6 +31,7 @@ export function FineTunePopover({
   onChangeOverride,
   onSaveToProfile,
 }: FineTunePopoverProps) {
+  const { isZh, t } = useI18n();
   const temperature = override.temperature ?? profile.temperature;
   const maxTokens = override.maxTokens ?? profile.maxTokens;
   const thinkingEnabled = override.thinkingEnabled ?? profile.thinkingEnabled;
@@ -59,17 +61,17 @@ export function FineTunePopover({
             className="text-[12.5px] font-semibold"
             style={{ color: 'var(--text-primary)' }}
           >
-            当前会话参数微调
+            {t('当前会话参数微调', 'Session Fine-Tune')}
           </div>
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            仅影响当前对话，不污染全局配置
+            {t('仅影响当前对话，不污染全局配置', 'Applies to this conversation only')}
           </div>
         </div>
         {hasOverride && (
           <button
             type="button"
             onClick={() => onChangeOverride({})}
-            title="重置为配置默认"
+            title={t('重置为配置默认', 'Reset to profile defaults')}
             className="fm-pressable p-1.5 rounded-[7px] hover:bg-[var(--bg-subtle)] cursor-pointer"
             style={{ color: 'var(--text-secondary)' }}
           >
@@ -85,7 +87,7 @@ export function FineTunePopover({
             <span style={{ color: 'var(--text-secondary)' }}>Temperature</span>
             <span className="font-mono-tabular flex items-center gap-1.5">
               <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                {getTempHint(temperature)}
+                {getTempHint(temperature, isZh)}
               </span>
               <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
                 {temperature.toFixed(1)}
@@ -174,10 +176,10 @@ export function FineTunePopover({
         >
           <div>
             <div className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
-              深度思考（Thinking）
+              {t('深度思考（Thinking）', 'Deep Thinking')}
             </div>
             <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-              默认关闭，手动开启后展示推理链
+              {t('默认关闭，手动开启后展示推理链', 'Off by default; enable for reasoning trace')}
             </div>
           </div>
           <button
@@ -217,7 +219,7 @@ export function FineTunePopover({
             style={{ color: 'var(--text-primary)' }}
           >
             <Save strokeWidth={1.85} className="w-3.5 h-3.5" />
-            存为当前模型默认值
+            {t('存为当前模型默认值', 'Save as model default')}
           </button>
         </div>
       )}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useI18n } from '../lib/i18n';
 
 interface PixelLoaderProps {
   label?: string;
@@ -10,10 +11,12 @@ interface PixelLoaderProps {
 const GRID_DELAYS_MS = [0, 120, 240, 720, 360, 360, 600, 480, 480];
 
 export function PixelLoader({
-  label = '思考中',
+  label,
   startedAt,
   compact = false,
 }: PixelLoaderProps) {
+  const { t } = useI18n();
+  const displayLabel = label ?? t('思考中', 'Thinking');
   const [elapsedSec, setElapsedSec] = useState(() =>
     Math.max(0, (Date.now() - startedAt) / 1000),
   );
@@ -46,7 +49,7 @@ export function PixelLoader({
           />
         ))}
       </span>
-      <span className="zephyr-shimmer-text font-medium">{label}</span>
+      <span className="zephyr-shimmer-text font-medium">{displayLabel}</span>
       <span
         className="font-mono-tabular text-[11.5px]"
         style={{ color: 'var(--text-muted)' }}

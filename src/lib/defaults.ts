@@ -5,12 +5,15 @@ import type {
   PromptTemplate,
   ProviderProfile,
   ThemeMode,
+  UILanguageMode,
 } from '../types';
+import { detectDefaultSummaryLanguage } from './i18n';
 
 export const PROTOCOL_META: Record<
   LLMProtocol,
   {
     label: string;
+    labelEn: string;
     shortLabel: string;
     defaultBaseUrl: string;
     placeholderKey: string;
@@ -18,18 +21,21 @@ export const PROTOCOL_META: Record<
 > = {
   openai: {
     label: 'OpenAI 兼容协议',
+    labelEn: 'OpenAI Compatible',
     shortLabel: 'OpenAI',
     defaultBaseUrl: 'https://api.openai.com/v1',
     placeholderKey: 'sk-...',
   },
   anthropic: {
     label: 'Anthropic Messages',
+    labelEn: 'Anthropic Messages',
     shortLabel: 'Anthropic',
     defaultBaseUrl: 'https://api.anthropic.com',
     placeholderKey: 'sk-ant-...',
   },
   gemini: {
     label: 'Google Gemini API',
+    labelEn: 'Google Gemini API',
     shortLabel: 'Gemini',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com',
     placeholderKey: 'AIza...',
@@ -131,7 +137,7 @@ export const DEFAULT_MAX_OUTPUT_TOKENS = 16384; // 16k (avoids 402 pre-hold fail
 export const DEFAULT_PROFILES: ProviderProfile[] = [
   {
     id: 'profile-openai-default',
-    name: 'OpenAI 默认',
+    name: 'OpenAI',
     protocol: 'openai',
     baseUrl: PROTOCOL_META.openai.defaultBaseUrl,
     apiKey: '',
@@ -172,7 +178,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customPrompts: [],
   defaultSummaryPromptId: BUILTIN_PROMPTS[0].id,
   globalSystemPrompt: DEFAULT_GLOBAL_SYSTEM_PROMPT,
-  summaryLanguage: '简体中文',
+  uiLanguage: 'system',
+  summaryLanguage: detectDefaultSummaryLanguage(),
   fontSize: 'md',
   themeMode: 'system',
   autoSummarizeOnOpen: true,
@@ -182,10 +189,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export const PROMPT_VARIABLES = [
-  { token: '{{title}}', label: '网页标题' },
-  { token: '{{url}}', label: '网页链接' },
-  { token: '{{language}}', label: '输出语言' },
-  { token: '{{content}}', label: '网页正文' },
+  { token: '{{title}}', label: '网页标题', labelEn: 'Page Title' },
+  { token: '{{url}}', label: '网页链接', labelEn: 'Page URL' },
+  { token: '{{language}}', label: '输出语言', labelEn: 'Output Language' },
+  { token: '{{content}}', label: '网页正文', labelEn: 'Page Content' },
 ] as const;
 
 export const LANGUAGE_OPTIONS = [
@@ -196,24 +203,36 @@ export const LANGUAGE_OPTIONS = [
   '한국어',
 ] as const;
 
+export const UI_LANGUAGE_OPTIONS: ReadonlyArray<{
+  id: UILanguageMode;
+  label: string;
+  labelEn: string;
+}> = [
+  { id: 'system', label: '跟随浏览器', labelEn: 'Follow Browser' },
+  { id: 'zh-CN', label: '简体中文', labelEn: '简体中文' },
+  { id: 'en', label: 'English', labelEn: 'English' },
+];
+
 export const THEME_MODE_OPTIONS: ReadonlyArray<{
   id: ThemeMode;
   label: string;
+  labelEn: string;
 }> = [
-  { id: 'system', label: '跟随浏览器' },
-  { id: 'light', label: '浅色' },
-  { id: 'dark', label: '深色' },
+  { id: 'system', label: '跟随浏览器', labelEn: 'Follow Browser' },
+  { id: 'light', label: '浅色', labelEn: 'Light' },
+  { id: 'dark', label: '深色', labelEn: 'Dark' },
 ];
 
 export const FONT_SIZE_OPTIONS: ReadonlyArray<{
   id: FontSizePreset;
   label: string;
+  labelEn: string;
   px: number;
 }> = [
-  { id: 'sm', label: '小', px: 12.5 },
-  { id: 'md', label: '标准', px: 13.5 },
-  { id: 'lg', label: '大', px: 15 },
-  { id: 'xl', label: '特大', px: 16.5 },
+  { id: 'sm', label: '小', labelEn: 'S', px: 12.5 },
+  { id: 'md', label: '标准', labelEn: 'M', px: 13.5 },
+  { id: 'lg', label: '大', labelEn: 'L', px: 15 },
+  { id: 'xl', label: '特大', labelEn: 'XL', px: 16.5 },
 ];
 
 export const MAX_OUTPUT_TOKENS_MIN = 256;

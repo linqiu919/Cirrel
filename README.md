@@ -1,146 +1,151 @@
 <div align="center">
   <img src="./public/icon/128.png" alt="Zephyr" width="76" height="76" />
   <h1>Zephyr</h1>
-  <p><strong>伴随式 AI 网页总结与多轮追问 Chrome 侧边栏扩展（Manifest V3）</strong></p>
+  <p><strong>A gentle AI reading companion for Chrome Side Panel — distill webpages and converse effortlessly (Manifest V3)</strong></p>
   <p>
-    支持 OpenAI / Anthropic / Gemini 多协议 · Intelligent UI 智能视图 · 原文段落角标定位 · 自定义提示词与 <code>/</code> 指令
+    OpenAI / Anthropic / Gemini Multi-Protocol · Intelligent UI · Clickable Citation Jump · Custom Prompts &amp; <code>/</code> Commands
+  </p>
+  <p>
+    <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
   </p>
 </div>
 
 ---
 
-## 核心特性
+## Highlights
 
-- **伴随式网页阅读与原文定位**
-  - 通过工具栏图标或快捷键即时唤起 Chrome Side Panel，基于 `@mozilla/readability` 自动提取去噪正文。
-  - 摘要与回答支持可点击的 `[n]` 原文段落角标，点击后自动在原网页平滑滚动并脉冲高亮对应段落。
-  - 按标签页与 URL 缓存近期会话，切换网页时以轻量提示条告知而不打断当前阅读与追问。
+- **Effortless Side-by-Side Reading & Citation Jump**
+  - Summon the Chrome Side Panel anytime via toolbar icon or OS-aware shortcuts; clean article content is extracted automatically via `@mozilla/readability`.
+  - Inline `[n]` citation badges scroll smoothly to the exact source paragraph on the page and highlight it with a subtle pulse.
+  - Per-tab/URL LRU session caching with a non-intrusive tab-switch banner so switching pages never interrupts an active conversation.
 
-- **Intelligent UI 智能视图**
-  - 在流式 Markdown 中按需混排 7 类窄屏声明式交互组件：**核心指标卡 (`metrics`)**、**分视角标签卡 (`tabs`)**、**可筛选对比表 (`table`)**、**时间线 (`timeline`)**、**正反观点卡 (`proscons`)**、**轻量图表 (`chart`)**、**交互行动清单 (`checklist`)**。
-  - 支持全局/单会话一键切换智能视图或纯文本模式；复制时自动降级为干净可读的纯 Markdown。
+- **Intelligent UI (Declarative Visual Widgets)**
+  - Mixes 7 narrow-width declarative components inline with streaming Markdown: **Metrics (`metrics`)**, **Tabs (`tabs`)**, **Filterable Table (`table`)**, **Timeline (`timeline`)**, **Pros & Cons (`proscons`)**, **Mini Chart (`chart`)**, and **Interactive Checklist (`checklist`)**.
+  - One-click toggle between Intelligent UI and plain Markdown globally or per message; copying automatically exports clean, readable Markdown.
 
-- **多协议与灵活模型配置**
-  - 原生支持 **OpenAI 兼容协议**（含 DeepSeek、OpenRouter 及 Ollama / vLLM 等本地无 Key 接口）、**Anthropic Messages API**、**Google Gemini API**。
-  - 内置一键拉取远程模型列表、关键词检索、连通性测试，并支持深度思考（Thinking）按需手动开启。
-  - 独立配置 **上下文窗口（Context Window）**（默认按模型自动推断，支持 128k / 200k / 512k / 1M 快捷档位与手动覆盖）与 **单次最大输出（Max Output Tokens）**（8k / 16k / 32k / 64k）。
-  - 支持对话中同协议无缝切换模型，并在跨协议切换时提供「从头开始并切换」安全入口。
+- **Multi-Protocol & Modern Model Compatibility**
+  - Native support for **OpenAI-compatible APIs** (including OpenRouter, DeepSeek, and keyless local Ollama / vLLM endpoints), **Anthropic Messages API**, and **Google Gemini API**.
+  - Built-in remote model list fetching, search, connection testing, manual **Deep Thinking** opt-in (off by default, with automatic fallback for mandatory-reasoning gateways), and clear HTTP 402 billing hints.
+  - Independent **Context Window** (auto-inferred up to 1M+ for 2026 models, or manual `128k / 200k / 512k / 1M` override) and **Max Output Tokens** (`8k / 16k / 32k / 64k`, default `16k`).
+  - Seamless mid-chat model switching within the same protocol, plus a safe reset confirmation when switching across protocols.
 
-- **提示词与 `/slash` 工作流**
-  - 内置 4 套高频模板：**默认总结**、**精简速览**、**深度拆解**、**技术拆解**（支持只读克隆微调）。
-  - 支持自定义提示词的新增、编辑、排序、置顶、`/` 斜杠模糊检索、动态变量（`{{title}}`、`{{url}}`、`{{language}}`、`{{content}}`）以及 JSON 导入导出。
+- **Prompt Templates & `/slash` Workflow**
+  - Includes 4 built-in templates (**Default Summary**, **Quick TL;DR**, **Deep Dive**, **Tech Breakdown**) that can be cloned and customized.
+  - Full CRUD, ordering, pinning, `/` fuzzy command palette, template variables (`{{title}}`, `{{url}}`, `{{language}}`, `{{content}}`), and JSON import/export.
 
-- **克制耐看的阅读与交互体验**
-  - 底部实时显示 **上下文占比圆环** 与明细浮层（优先锚定接口返回 Token，兼顾中英文实时估算）。
-  - 流式 Markdown 代码块支持语法高亮（`rehype-highlight`）与一键复制；多轮模板总结间采用居中胶囊分割条清晰区隔。
-  - 实时跟随浏览器/系统浅色与深色模式（支持在设置中手动锁定浅色/深色），并提供 4 档阅读字号调节。
+- **Browser-Native Localization, Theme & Typography**
+  - **Follows Browser Language**: Automatically detects Chrome's default UI language for both the extension interface (`Follow Browser / 简体中文 / English`) and initial summary output language (`简体中文`, `繁體中文`, `English`, `日本語`, `한국어`).
+  - **Follows Browser Dark/Light Mode**: Syncs live with system/browser color scheme (or manual lock) with 4 reading font sizes, `rehype-highlight` syntax-highlighted code blocks with 1-click copy, and a live **Context Usage Ring**.
 
-- **本地优先与隐私安全**
-  - 所有 API Key、模型配置与会话历史仅保存在本机浏览器的 `chrome.storage.local`，直接由扩展请求目标接口，无第三方中转。
-  - 导出的提示词 JSON 文件不包含任何密钥信息。
+- **Local-First & Private**
+  - All API keys, model profiles, and chat sessions stay strictly inside your browser's `chrome.storage.local`. Requests go directly from the extension to your configured endpoints with no intermediary server.
+  - Exported prompt JSON files never contain API keys.
 
 ---
 
-## 快捷键
+## Keyboard Shortcuts
 
-Zephyr 会按操作系统自动适配显示键帽，默认快捷键如下：
+Zephyr adapts keycap labels to your OS automatically:
 
-| 功能 | macOS | Windows / Linux |
+| Action | macOS | Windows / Linux |
 | --- | --- | --- |
-| 打开 / 关闭侧边栏 | `⌥ Z` | `Alt + Z` |
-| 打开侧边栏并立即总结当前页 | `⌥ ⇧ Z` | `Alt + Shift + Z` |
+| Open / Close Side Panel | `⌥ Z` | `Alt + Z` |
+| Open Side Panel & Summarize Page | `⌥ ⇧ Z` | `Alt + Shift + Z` |
 
-> 如与其它扩展快捷键冲突，可在 `chrome://extensions/shortcuts` 中自由修改，设置页会实时同步最新绑定状态。
+> If a shortcut conflicts with another extension, customize it anytime at `chrome://extensions/shortcuts` — Zephyr syncs live bindings automatically.
 
 ---
 
-## 快速开始
+## Getting Started
 
-### 环境要求
+### Prerequisites
 
 - Node.js `v22+` / npm `10+`
-- Chrome `116+`（支持 Side Panel API）
+- Chrome `116+` (Side Panel API)
 
-### 本地构建与安装
+### Build & Load Locally
 
 ```bash
-# 1. 克隆仓库
+# 1. Clone the repository
 git clone https://github.com/linqiu919/Zephyr.git
 cd Zephyr
 
-# 2. 安装依赖
+# 2. Install dependencies
 npm install
 
-# 3. 生产构建
+# 3. Build for production
 npm run build
 ```
 
-构建完成后，在 Chrome 中加载扩展：
+Load the extension in Chrome:
 
-1. 地址栏打开 `chrome://extensions`
-2. 开启右上角「**开发者模式**」
-3. 点击「**加载已解压的扩展程序**」，选择项目下的 `.output/chrome-mv3` 目录即可。
+1. Navigate to `chrome://extensions`
+2. Enable **Developer mode** in the top-right corner
+3. Click **Load unpacked** and select `.output/chrome-mv3` inside this repository
 
-### 首次配置模型
+### First-Time Model Setup
 
-1. 点击工具栏中的 Zephyr 图标（或按 `Alt+Z` / `⌥ Z`）打开侧边栏，进入右上角 **设置 → 模型与协议**。
-2. 展开任一协议卡片（或点击「新建配置」），填写 Base URL 与 API Key（本地 Ollama 等接口可留空 Key）。
-3. 点击「**获取模型**」拉取并选择模型（或手动填写 Model ID），点击「**测试连接**」确认可用后保存。
+1. Click the Zephyr icon in Chrome's toolbar (or press `Alt+Z` / `⌥ Z`) and open **Settings → Models**.
+2. Expand any protocol card (or click **Add Profile**), enter your Base URL and API Key (leave Key blank for local Ollama / vLLM).
+3. Click **Fetch Models** to pick a model (or type a Model ID manually), click **Test Connection**, and **Save Profile**.
 
 ---
 
-## 开发脚本
+## Development Scripts
 
-| 命令 | 说明 |
+| Script | Description |
 | --- | --- |
-| `npm run dev` | 启动 WXT 开发模式（热重载） |
-| `npm run typecheck` | 运行 `wxt prepare && tsc --noEmit` 严格类型检查 |
-| `npm run build` | 构建 Chrome MV3 生产产物至 `.output/chrome-mv3/` |
-| `npm run zip` | 打包可分发 `.zip` 安装包 |
+| `npm run dev` | Start WXT development mode with hot reload |
+| `npm run typecheck` | Run strict TypeScript checking (`wxt prepare && tsc --noEmit`) |
+| `npm run build` | Build production Chrome MV3 bundle into `.output/chrome-mv3/` |
+| `npm run zip` | Package a distributable `.zip` archive for Chrome Web Store |
 
 ---
 
-## 技术栈
+## Tech Stack
 
-- **扩展框架**：WXT 0.20（Manifest V3）
-- **前端界面**：React 19 + TypeScript 5.8 + Tailwind CSS v4 + Motion (`motion/react`)
-- **正文与渲染**：`@mozilla/readability`、`react-markdown`、`remark-gfm`、`rehype-highlight`
-- **图标体系**：`lucide-react` + `@lobehub/icons-static-svg`（离线打包主流 AI 品牌标准图标）
+- **Extension Framework**: WXT 0.20 (Manifest V3)
+- **Frontend**: React 19 + TypeScript 5.8 + Tailwind CSS v4 + Motion (`motion/react`)
+- **Extraction & Rendering**: `@mozilla/readability`, `react-markdown`, `remark-gfm`, `rehype-highlight`
+- **Icons**: `lucide-react` + `@lobehub/icons-static-svg` (offline bundled AI brand SVGs)
 
 ---
 
-## 项目结构
+## Project Structure
 
 ```text
 Zephyr/
-├── wxt.config.ts                     # WXT 配置、MV3 权限与快捷键声明
-├── public/icon/                      # 16 / 32 / 48 / 128 多尺寸扩展图标
+├── wxt.config.ts                      # WXT config, MV3 permissions, i18n manifest & shortcuts
+├── public/
+│   ├── _locales/{en,zh_CN}/           # Chrome native manifest locale bundles
+│   └── icon/                          # 16 / 32 / 48 / 128 extension icons
 ├── entrypoints/
-│   ├── background.ts                 # Service Worker：Side Panel、Port 流式代理与正文提取调度
-│   ├── content.ts                    # Content Script：Readability 正文提取与原文段落定位高亮
+│   ├── background.ts                  # Service Worker: Side Panel, Port streaming & extraction dispatch
+│   ├── content.ts                     # Content Script: Readability extraction & citation highlight
 │   └── sidepanel/
-│       ├── index.html                # 侧边栏入口（内置浅/深色防闪白配置）
-│       ├── style.css                 # 视觉令牌、浅/深色自适应、Markdown 与代码高亮样式
-│       └── App.tsx                   # 侧边栏主应用与会话/流式状态管理
+│       ├── index.html                 # Side Panel entry with dark-mode flash prevention
+│       ├── style.css                  # Design tokens, light/dark themes, Markdown & code highlight
+│       └── App.tsx                    # Main Side Panel app, i18n provider & session/stream state
 └── src/
-    ├── types/index.ts                # 核心领域类型定义
+    ├── types/index.ts                 # Core domain types
     ├── lib/
-    │   ├── defaults.ts               # 协议元信息、内置提示词、预设档位与配置校验
-    │   ├── contextUsage.ts           # 上下文窗口推断与中英文 Token 占用计算
-    │   ├── iui.ts                    # Intelligent UI 规范提示词、容错解析与纯文本降级
-    │   ├── prompts.ts                # 提示词变量插值、System Prompt 组装与 JSON 导入导出
-    │   ├── shortcuts.ts              # 跨平台快捷键识别与 chrome.commands 实时读取
-    │   ├── storage.ts                # chrome.storage.local 持久化与 LRU 会话缓存
-    │   ├── motion.ts                 # Functional Motion 弹簧与抽屉/浮层动效配置
-    │   └── llm/                      # OpenAI / Anthropic / Gemini 统一 SSE 流式适配
+    │   ├── i18n.ts                    # Browser language detection, UI locale provider & prompt localization
+    │   ├── defaults.ts                # Protocol metadata, built-in prompts, presets & validation
+    │   ├── contextUsage.ts            # Context window inference & CJK-aware token estimation
+    │   ├── iui.ts                     # Intelligent UI prompt spec, resilient JSONL parser & fallback
+    │   ├── prompts.ts                 # Template interpolation, system prompt builder & JSON I/O
+    │   ├── shortcuts.ts               # Cross-platform shortcut formatting & chrome.commands reader
+    │   ├── storage.ts                 # chrome.storage.local persistence & LRU session cache
+    │   ├── motion.ts                  # Functional Motion springs & drawer/popover variants
+    │   └── llm/                       # Unified OpenAI / Anthropic / Gemini SSE adapters
     └── components/
-        ├── ContextCard.tsx           # 顶栏网页上下文卡片、正文预览与切页提示条
-        ├── StreamingMessage.tsx      # 流式 Markdown + 代码高亮 + Intelligent UI 混排渲染
-        ├── PromptBar.tsx             # 复合输入栏、/ 指令面板、模型切换器与上下文占比环
-        ├── SettingsDrawer.tsx        # 设置抽屉（模型配置、提示词管理、外观与偏好）
-        ├── FineTunePopover.tsx       # 当前会话临时参数微调浮层
-        ├── ThinkingTrace.tsx         # 可折叠思考链与步骤轨迹面板
-        ├── ModelIcon.tsx             # 官方 AI 品牌矢量图标（深浅色自适应）
-        ├── PromptIcon.tsx            # 提示词模板专属语义图标
-        └── iui/IntelligentUIBlock.tsx # 7 类声明式智能视图原语组件
+        ├── ContextCard.tsx            # Top webpage context bar, paragraph preview & tab-switch banner
+        ├── StreamingMessage.tsx       # Streaming Markdown + code highlight + Intelligent UI renderer
+        ├── PromptBar.tsx              # Composer, / command menu, model switcher & context usage ring
+        ├── SettingsDrawer.tsx         # Settings drawer (models, prompts, language, theme & preferences)
+        ├── FineTunePopover.tsx        # Per-session parameter fine-tuning popover
+        ├── ThinkingTrace.tsx          # Collapsible thought process & step trace panel
+        ├── ModelIcon.tsx              # Theme-adaptive official AI brand SVG icons
+        ├── PromptIcon.tsx             # Semantic icons for prompt templates
+        └── iui/IntelligentUIBlock.tsx # 7 narrow-width declarative Intelligent UI primitives
 ```
