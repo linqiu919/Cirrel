@@ -1,0 +1,1125 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
+import {
+  KeyRound,
+  Sparkles,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  ChatMessage,
+  FetchModelsResult,
+  LLMChatMessage,
+  LLMProtocol,
+  PageContext,
+  PromptTemplate,
+  ProviderProfile,
+  RuntimePortClientMessage,
+  RuntimePortServerMessage,
+  SessionParamsOverride,
+  ToastItem,
+  ToastType,
+} from '../../src/types';
+import {
+  BUILTIN_PROMPTS,
+  DEFAULT_SETTINGS,
+  FONT_SIZE_OPTIONS,
+  PROTOCOL_META,
+  formatTokenPreset,
+} from '../../src/lib/defaults';
+import { formatWindowLabel, inferModelContextWindow } from '../../src/lib/contextUsage';
+import {
+  buildSystemPromptWithContext,
+  extractFollowUps,
+  getAllPrompts,
+  renderPromptTemplate,
+} from '../../src/lib/prompts';
+import {
+  deleteSession,
+  loadSessions,
+  loadSettings,
+  makeSessionKey,
+  saveSession,
+  saveSettings,
+  subscribeSettings,
+} from '../../src/lib/storage';
+import { SPRING_SNAPPY } from '../../src/lib/motion';
+import { fetchProviderModels } from '../../src/lib/llm';
+import { ContextCard } from '../../src/components/ContextCard';
+import { StreamingMessage } from '../../src/components/StreamingMessage';
+import { PromptBar, type PendingProtocolSwitch } from '../../src/components/PromptBar';
+import { SettingsDrawer } from '../../src/components/SettingsDrawer';
+import { ToastStack } from '../../src/components/ToastStack';
+
+interface PendingTabNotice {
+  tabId: number;
+  url: string;
+  title: string;
+  favIconUrl?: string;
+}
+
+function isProfileReady(profile: ProviderProfile): boolean {
+  if (profile.apiKey.trim()) return true;
+  // Allow keyless local endpoints such as Ollama / vLLM / LM Studio
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?/i.test(profile.baseUrl.trim());
+}
+
+export default function App() {
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'providers' | 'prompts' | 'general'>('providers');
+
+  const [pageContext, setPageContext] = useState<PageContext | null>(null);
+  const [extracting, setExtracting] = useState(false);
+  const [pendingTab, setPendingTab] = useState<PendingTabNotice | null>(null);
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [paramsOverride, setParamsOverride] = useState<SessionParamsOverride>({});
+  const [sessionProtocol, setSessionProtocol] = useState<LLMProtocol | null>(null);
+  const [pendingProtocolSwitch, setPendingProtocolSwitch] =
+    useState<PendingProtocolSwitch | null>(null);
+  const [activePromptId, setActivePromptId] = useState<string>(DEFAULT_SETTINGS.defaultSummaryPromptId);
+  const [refreshingProfileId, setRefreshingProfileId] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const portRef = useRef<chrome.runtime.Port | null>(null);
+  const activeRequestIdRef = useRef<string | null>(null);
+  const activeAssistantIdRef = useRef<string | null>(null);
+  const activeSessionKeyRef = useRef<string>('');
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Refs synced to latest state for async callbacks / port handlers
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const pageRef = useRef(pageContext);
+  pageRef.current = pageContext;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const paramsOverrideRef = useRef(paramsOverride);
+  paramsOverrideRef.current = paramsOverride;
+  const sessionProtocolRef = useRef(sessionProtocol);
+  sessionProtocolRef.current = sessionProtocol;
+
+  const activeProfile = useMemo(
+    () =>
+      settings.profiles.find((p) => p.id === settings.activeProfileId) ||
+      settings.profiles[0],
+    [settings.profiles, settings.activeProfileId],
+  );
+
+  const allPrompts = useMemo(
+    () => getAllPrompts(settings.customPrompts),
+    [settings.customPrompts],
+  );
+
+  const defaultSummaryPrompt = useMemo(
+    () =>
+      allPrompts.find((p) => p.id === settings.defaultSummaryPromptId) ||
+      BUILTIN_PROMPTS[0],
+    [allPrompts, settings.defaultSummaryPromptId],
+  );
+
+  const activePrompt = useMemo(
+    () => allPrompts.find((p) => p.id === activePromptId) || defaultSummaryPrompt,
+    [allPrompts, activePromptId, defaultSummaryPrompt],
+  );
+
+  useEffect(() => {
+    setActivePromptId(settings.defaultSummaryPromptId);
+  }, [settings.defaultSummaryPromptId]);
+
+  const isStreaming = useMemo(
+    () => messages.some((m) => m.status === 'streaming'),
+    [messages],
+  );
+
+  const conversationProtocol: LLMProtocol | null = useMemo(
+    () => (messages.length > 0 ? sessionProtocol ?? activeProfile.protocol : null),
+    [messages.length, sessionProtocol, activeProfile.protocol],
+  );
+
+  const pushToast = useCallback((type: ToastType, title: string, description?: string) => {
+    const item: ToastItem = {
+      id: `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      type,
+      title,
+      description,
+      createdAt: Date.now(),
+    };
+    setToasts((prev) => [...prev.slice(-4), item]);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const persistCurrentSession = useCallback(
+    (
+      nextMessages: ChatMessage[],
+      nextPage?: PageContext | null,
+      nextOverride?: SessionParamsOverride,
+      nextProtocol?: LLMProtocol | null,
+    ) => {
+      const page = nextPage !== undefined ? nextPage : pageRef.current;
+      if (!page || !page.url) return;
+      const key = makeSessionKey(page.tabId, page.url);
+      activeSessionKeyRef.current = key;
+      const resolvedProtocol =
+        nextProtocol !== undefined ? nextProtocol : sessionProtocolRef.current;
+      saveSession({
+        key,
+        tabId: page.tabId,
+        url: page.url,
+        title: page.title,
+        favIconUrl: page.favIconUrl,
+        pageContext: page,
+        messages: nextMessages,
+        paramsOverride: nextOverride ?? paramsOverrideRef.current,
+        sessionProtocol: resolvedProtocol ?? undefined,
+        updatedAt: Date.now(),
+      }).catch(() => {});
+    },
+    [],
+  );
+
+  // Apply reading font size CSS token live
+  useEffect(() => {
+    const matched =
+      FONT_SIZE_OPTIONS.find((opt) => opt.id === settings.fontSize) || FONT_SIZE_OPTIONS[1];
+    document.documentElement.style.setProperty('--zephyr-content-font-size', `${matched.px}px`);
+  }, [settings.fontSize]);
+
+  // Follow Chrome / OS dark-light mode live (or apply manual light/dark override)
+  useEffect(() => {
+    const mode = settings.themeMode || 'system';
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+
+    const applyTheme = () => {
+      const resolved = mode === 'system' ? (mq.matches ? 'dark' : 'light') : mode;
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.style.colorScheme = resolved;
+    };
+
+    applyTheme();
+    if (mode !== 'system') return;
+
+    mq.addEventListener('change', applyTheme);
+    return () => mq.removeEventListener('change', applyTheme);
+  }, [settings.themeMode]);
+
+  // Scroll to bottom smoothly when streaming/adding messages
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 140 || isStreaming) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages, isStreaming]);
+
+  // Connect persistent streaming port to background service worker
+  const ensurePort = useCallback((): chrome.runtime.Port => {
+    if (portRef.current) return portRef.current;
+    const port = chrome.runtime.connect({ name: 'zephyr-llm-stream' });
+
+    port.onMessage.addListener((msg: RuntimePortServerMessage) => {
+      if (msg.type !== 'STREAM_EVENT') return;
+      if (msg.requestId !== activeRequestIdRef.current) return;
+
+      const assistantId = activeAssistantIdRef.current;
+      if (!assistantId) return;
+
+      const { event } = msg;
+
+      if (event.type === 'thinking') {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? { ...m, thinking: (m.thinking || '') + event.delta }
+              : m,
+          ),
+        );
+      } else if (event.type === 'text') {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? { ...m, content: m.content + event.delta }
+              : m,
+          ),
+        );
+      } else if (event.type === 'usage') {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  usage: {
+                    inputTokens: event.usage.inputTokens ?? m.usage?.inputTokens,
+                    outputTokens: event.usage.outputTokens ?? m.usage?.outputTokens,
+                  },
+                }
+              : m,
+          ),
+        );
+      } else if (event.type === 'done') {
+        activeRequestIdRef.current = null;
+        activeAssistantIdRef.current = null;
+        setMessages((prev) => {
+          const updated = prev.map((m) => {
+            if (m.id !== assistantId) return m;
+            const { cleanText, followUps } = extractFollowUps(m.content);
+            const durationMs = Date.now() - m.createdAt;
+            return {
+              ...m,
+              content: cleanText,
+              followUps,
+              status: 'done' as const,
+              durationMs,
+              steps: m.steps?.map((s) =>
+                s.status === 'running' ? { ...s, status: 'done' as const, durationMs } : s,
+              ),
+            };
+          });
+          persistCurrentSession(updated);
+          return updated;
+        });
+      } else if (event.type === 'error') {
+        activeRequestIdRef.current = null;
+        activeAssistantIdRef.current = null;
+        const isAborted = event.code === 'ABORTED';
+        setMessages((prev) => {
+          const updated = prev.map((m) => {
+            if (m.id !== assistantId) return m;
+            const durationMs = Date.now() - m.createdAt;
+            return {
+              ...m,
+              status: isAborted ? ('aborted' as const) : ('error' as const),
+              error: isAborted ? undefined : event.message,
+              durationMs,
+              steps: m.steps?.map((s) =>
+                s.status === 'running'
+                  ? { ...s, status: isAborted ? ('done' as const) : ('error' as const), durationMs }
+                  : s,
+              ),
+            };
+          });
+          persistCurrentSession(updated);
+          return updated;
+        });
+      }
+    });
+
+    port.onDisconnect.addListener(() => {
+      portRef.current = null;
+    });
+
+    portRef.current = port;
+    return port;
+  }, [persistCurrentSession]);
+
+  useEffect(() => {
+    return () => {
+      portRef.current?.disconnect();
+      portRef.current = null;
+    };
+  }, []);
+
+  const abortActiveStream = useCallback(() => {
+    const reqId = activeRequestIdRef.current;
+    if (!reqId) return;
+    try {
+      const msg: RuntimePortClientMessage = { type: 'ABORT_STREAM', requestId: reqId };
+      portRef.current?.postMessage(msg);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleUpdateSettings = useCallback((next: AppSettings) => {
+    setSettings(next);
+    saveSettings(next).catch(() => {});
+  }, []);
+
+  const runChatTurn = useCallback(
+    async (opts: {
+      userContent: string;
+      hiddenUser?: boolean;
+      displayPromptId?: string;
+      displayPromptName?: string;
+      displayPromptBuiltin?: boolean;
+      overrideSystem?: string;
+      embeddedContent?: boolean;
+      baseHistory?: ChatMessage[];
+      explicitPage?: PageContext | null;
+    }) => {
+      const curSettings = settingsRef.current;
+      const profileBase =
+        curSettings.profiles.find((p) => p.id === curSettings.activeProfileId) ||
+        curSettings.profiles[0];
+
+      if (!isProfileReady(profileBase)) {
+        setSettingsTab('providers');
+        setSettingsOpen(true);
+        pushToast('info', '请先配置模型 API Key', '支持 OpenAI、Anthropic 与 Gemini 协议');
+        return;
+      }
+
+      abortActiveStream();
+
+      const page = opts.explicitPage !== undefined ? opts.explicitPage : pageRef.current;
+      const override = paramsOverrideRef.current;
+      const effectiveProfile: ProviderProfile = {
+        ...profileBase,
+        temperature: override.temperature ?? profileBase.temperature,
+        maxTokens: override.maxTokens ?? profileBase.maxTokens,
+        thinkingEnabled: override.thinkingEnabled ?? profileBase.thinkingEnabled,
+      };
+
+      const history = opts.baseHistory ?? messagesRef.current;
+      setPendingProtocolSwitch(null);
+      if (history.length === 0 || !sessionProtocolRef.current) {
+        setSessionProtocol(effectiveProfile.protocol);
+        sessionProtocolRef.current = effectiveProfile.protocol;
+      }
+      const now = Date.now();
+      const userMsg: ChatMessage = {
+        id: `user-${now}`,
+        role: 'user',
+        content: opts.userContent,
+        hidden: opts.hiddenUser,
+        displayPromptId: opts.displayPromptId,
+        displayPromptName: opts.displayPromptName,
+        displayPromptBuiltin: opts.displayPromptBuiltin,
+        status: 'done',
+        createdAt: now,
+      };
+
+      const assistantId = `assistant-${now + 1}`;
+      const requestId = `req-${now}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const steps = [
+        ...(page && !page.restricted && page.charCount > 0
+          ? [
+              {
+                id: 'step-context',
+                label: '已加载网页正文',
+                detail: `${page.paragraphs.length} 段 · ${page.charCount} 字`,
+                status: 'done' as const,
+              },
+            ]
+          : []),
+        {
+          id: 'step-llm',
+          label: `请求 ${PROTOCOL_META[effectiveProfile.protocol].shortLabel}`,
+          detail: effectiveProfile.model,
+          status: 'running' as const,
+        },
+      ];
+
+      const assistantMsg: ChatMessage = {
+        id: assistantId,
+        role: 'assistant',
+        content: '',
+        thinking: '',
+        steps,
+        status: 'streaming',
+        createdAt: Date.now(),
+        modelLabel: effectiveProfile.model,
+      };
+
+      const nextMessages = [...history, userMsg, assistantMsg];
+      setMessages(nextMessages);
+      activeRequestIdRef.current = requestId;
+      activeAssistantIdRef.current = assistantId;
+
+      const llmMessages: LLMChatMessage[] = [...history, userMsg]
+        .filter((m) => m.status === 'done' || m.role === 'user')
+        .filter((m) => m.content.trim().length > 0)
+        .map((m) => ({
+          role: m.role,
+          content: m.content,
+        }));
+
+      const effectiveIntelligentUI =
+        override.intelligentUIEnabled ?? curSettings.intelligentUIEnabled;
+
+      const systemPrompt = buildSystemPromptWithContext(
+        opts.overrideSystem || curSettings.globalSystemPrompt,
+        page,
+        curSettings.summaryLanguage,
+        !opts.embeddedContent,
+        effectiveIntelligentUI,
+      );
+
+      const port = ensurePort();
+      const portMsg: RuntimePortClientMessage = {
+        type: 'STREAM_CHAT',
+        payload: {
+          requestId,
+          profile: effectiveProfile,
+          systemPrompt,
+          messages: llmMessages,
+        },
+      };
+      port.postMessage(portMsg);
+    },
+    [abortActiveStream, ensurePort, pushToast],
+  );
+
+  const runPromptTemplate = useCallback(
+    (template: PromptTemplate, explicitPage?: PageContext | null, replaceHistory = false) => {
+      setActivePromptId(template.id);
+      const page = explicitPage !== undefined ? explicitPage : pageRef.current;
+      const curSettings = settingsRef.current;
+      const { prompt, embeddedContent } = renderPromptTemplate(
+        template,
+        page,
+        curSettings.summaryLanguage,
+      );
+      runChatTurn({
+        userContent: prompt,
+        hiddenUser: true,
+        displayPromptId: template.id,
+        displayPromptName: template.name,
+        displayPromptBuiltin: template.isBuiltin,
+        overrideSystem: template.overrideSystem,
+        embeddedContent,
+        baseHistory: replaceHistory ? [] : messagesRef.current,
+        explicitPage: page,
+      });
+    },
+    [runChatTurn],
+  );
+
+  const extractAndSyncTab = useCallback(
+    async (opts?: { tabId?: number; forceSummarize?: boolean; ignoreCache?: boolean }) => {
+      setExtracting(true);
+      setPendingTab(null);
+      try {
+        const curSettings = settingsRef.current;
+        const extracted = (await chrome.runtime.sendMessage({
+          type: 'ZEPHYR_EXTRACT_ACTIVE_TAB',
+          tabId: opts?.tabId,
+          maxChars: curSettings.contextMaxChars,
+        })) as PageContext | undefined;
+
+        if (!extracted || typeof extracted.tabId !== 'number') {
+          throw new Error('后台服务暂未响应，请在扩展管理页刷新 Zephyr 后重试');
+        }
+
+        setPageContext(extracted);
+        pageRef.current = extracted;
+
+        const key = makeSessionKey(extracted.tabId, extracted.url);
+        activeSessionKeyRef.current = key;
+
+        if (!opts?.ignoreCache) {
+          const sessions = await loadSessions();
+          const cached = sessions[key];
+          if (cached && cached.messages.length > 0 && !opts?.forceSummarize) {
+            setMessages(cached.messages);
+            setParamsOverride(cached.paramsOverride || {});
+            const cachedProto = cached.sessionProtocol ?? null;
+            setSessionProtocol(cachedProto);
+            sessionProtocolRef.current = cachedProto;
+            setPendingProtocolSwitch(null);
+            return;
+          }
+        }
+
+        setMessages([]);
+        setParamsOverride({});
+        setSessionProtocol(null);
+        sessionProtocolRef.current = null;
+        setPendingProtocolSwitch(null);
+
+        const profile =
+          curSettings.profiles.find((p) => p.id === curSettings.activeProfileId) ||
+          curSettings.profiles[0];
+
+        const shouldAutoSummarize =
+          !extracted.restricted &&
+          extracted.charCount > 0 &&
+          isProfileReady(profile) &&
+          (opts?.forceSummarize || curSettings.autoSummarizeOnOpen);
+
+        if (shouldAutoSummarize) {
+          const prompts = getAllPrompts(curSettings.customPrompts);
+          const summaryTpl =
+            prompts.find((p) => p.id === curSettings.defaultSummaryPromptId) ||
+            BUILTIN_PROMPTS[0];
+          runPromptTemplate(summaryTpl, extracted, true);
+        }
+      } catch (err) {
+        pushToast(
+          'error',
+          '提取网页失败',
+          err instanceof Error ? err.message : String(err),
+        );
+      } finally {
+        setExtracting(false);
+      }
+    },
+    [pushToast, runPromptTemplate],
+  );
+
+  // Initial load: settings + pending shortcut command + active tab context
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const loaded = await loadSettings();
+      if (!mounted) return;
+      setSettings(loaded);
+      settingsRef.current = loaded;
+      setSettingsLoaded(true);
+
+      let forceSummarize = false;
+      let targetTabId: number | undefined;
+      try {
+        const sessionData = await chrome.storage.session?.get('zephyr:pendingCommand');
+        const pending = sessionData?.['zephyr:pendingCommand'] as
+          | { type?: string; tabId?: number; timestamp?: number }
+          | undefined;
+        if (pending && pending.type === 'SUMMARIZE' && Date.now() - (pending.timestamp || 0) < 6000) {
+          forceSummarize = true;
+          targetTabId = pending.tabId;
+          await chrome.storage.session?.remove('zephyr:pendingCommand');
+        }
+      } catch {
+        // ignore
+      }
+
+      await extractAndSyncTab({ tabId: targetTabId, forceSummarize });
+    })();
+
+    const unsub = subscribeSettings((next) => {
+      setSettings(next);
+    });
+
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, [extractAndSyncTab]);
+
+  // Listen to shortcut command while side panel is already open
+  useEffect(() => {
+    const onMessage = (message: { type?: string; tabId?: number }) => {
+      if (message?.type === 'ZEPHYR_COMMAND_SUMMARIZE') {
+        extractAndSyncTab({ tabId: message.tabId, forceSummarize: true, ignoreCache: true });
+      }
+    };
+    chrome.runtime.onMessage.addListener(onMessage);
+    return () => chrome.runtime.onMessage.removeListener(onMessage);
+  }, [extractAndSyncTab]);
+
+  // Tab switch / navigation awareness (non-disruptive if user has active chat)
+  useEffect(() => {
+    const handleTabChange = async (tabId: number) => {
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      if (!tab?.active || !tab.url) return;
+      const curPage = pageRef.current;
+      if (curPage && curPage.tabId === tab.id && curPage.url === tab.url) {
+        setPendingTab(null);
+        return;
+      }
+
+      if (messagesRef.current.length === 0) {
+        extractAndSyncTab({ tabId: tab.id });
+      } else {
+        setPendingTab({
+          tabId: tab.id!,
+          url: tab.url,
+          title: tab.title || tab.url,
+          favIconUrl: tab.favIconUrl,
+        });
+      }
+    };
+
+    const onActivated = (info: chrome.tabs.OnActivatedInfo) => {
+      handleTabChange(info.tabId);
+    };
+
+    const onUpdated = (tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => {
+      if (tab.active && changeInfo.status === 'complete' && tab.url) {
+        handleTabChange(tabId);
+      }
+    };
+
+    chrome.tabs.onActivated.addListener(onActivated);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    return () => {
+      chrome.tabs.onActivated.removeListener(onActivated);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+    };
+  }, [extractAndSyncTab]);
+
+  const handleCiteClick = useCallback(
+    async (index: number, snippet?: string) => {
+      const page = pageRef.current;
+      if (!page || page.tabId < 0) return;
+      const res = (await chrome.runtime
+        .sendMessage({
+          type: 'ZEPHYR_HIGHLIGHT_PARAGRAPH',
+          tabId: page.tabId,
+          index,
+          snippet,
+        })
+        .catch(() => ({ ok: false }))) as { ok?: boolean };
+      if (!res?.ok) {
+        pushToast('info', `未能定位到第 [${index}] 段`, '原网页标签可能已切换或刷新');
+      }
+    },
+    [pushToast],
+  );
+
+  const handleRegenerate = useCallback(
+    (assistantMessageId: string) => {
+      const idx = messagesRef.current.findIndex((m) => m.id === assistantMessageId);
+      if (idx <= 0) return;
+      const prevUser = messagesRef.current[idx - 1];
+      if (!prevUser || prevUser.role !== 'user') return;
+      const baseHistory = messagesRef.current.slice(0, idx - 1);
+      runChatTurn({
+        userContent: prevUser.content,
+        hiddenUser: prevUser.hidden,
+        displayPromptId: prevUser.displayPromptId,
+        displayPromptName: prevUser.displayPromptName,
+        displayPromptBuiltin: prevUser.displayPromptBuiltin,
+        baseHistory,
+      });
+    },
+    [runChatTurn],
+  );
+
+  const handleClearChat = () => {
+    abortActiveStream();
+    setMessages([]);
+    setSessionProtocol(null);
+    sessionProtocolRef.current = null;
+    setPendingProtocolSwitch(null);
+    if (activeSessionKeyRef.current) {
+      deleteSession(activeSessionKeyRef.current).catch(() => {});
+    }
+    pushToast('info', '已开启新对话');
+  };
+
+  const resetModelScopedOverrides = useCallback((curOverride: SessionParamsOverride): SessionParamsOverride => {
+    // Keep UI-only preference (intelligentUIEnabled), clear model-specific params so the newly selected model's config applies cleanly
+    return curOverride.intelligentUIEnabled !== undefined
+      ? { intelligentUIEnabled: curOverride.intelligentUIEnabled }
+      : {};
+  }, []);
+
+  const handleSelectModel = useCallback(
+    (profileId: string, modelId: string) => {
+      const cur = settingsRef.current;
+      const targetProfile = cur.profiles.find((p) => p.id === profileId);
+      if (!targetProfile) return;
+
+      const currentActive =
+        cur.profiles.find((p) => p.id === cur.activeProfileId) || cur.profiles[0];
+      const activeProto =
+        messagesRef.current.length > 0
+          ? sessionProtocolRef.current ?? currentActive.protocol
+          : null;
+
+      // Cross-protocol switching during an active conversation requires starting fresh
+      if (activeProto && targetProfile.protocol !== activeProto) {
+        setPendingProtocolSwitch({
+          profileId,
+          modelId,
+          profileName: targetProfile.name,
+          fromProtocol: activeProto,
+          toProtocol: targetProfile.protocol,
+        });
+        return;
+      }
+
+      setPendingProtocolSwitch(null);
+      const changed = profileId !== currentActive.id || modelId !== currentActive.model;
+      const nextProfiles = cur.profiles.map((p) =>
+        p.id === profileId ? { ...p, model: modelId } : p,
+      );
+      handleUpdateSettings({
+        ...cur,
+        activeProfileId: profileId,
+        profiles: nextProfiles,
+      });
+
+      if (changed) {
+        const cleanedOverride = resetModelScopedOverrides(paramsOverrideRef.current);
+        setParamsOverride(cleanedOverride);
+        if (messagesRef.current.length > 0) {
+          persistCurrentSession(messagesRef.current, undefined, cleanedOverride);
+          const win =
+            targetProfile.contextWindow ||
+            inferModelContextWindow(modelId, targetProfile.protocol);
+          pushToast(
+            'info',
+            `已切换至 ${modelId}`,
+            `单次输出 ${formatTokenPreset(targetProfile.maxTokens)} · 上下文窗口 ${formatWindowLabel(win)}`,
+          );
+        }
+      }
+    },
+    [handleUpdateSettings, persistCurrentSession, pushToast, resetModelScopedOverrides],
+  );
+
+  const handleConfirmProtocolSwitch = useCallback(() => {
+    if (!pendingProtocolSwitch) return;
+    const { profileId, modelId } = pendingProtocolSwitch;
+    const cur = settingsRef.current;
+    const target = cur.profiles.find((p) => p.id === profileId);
+    if (!target) {
+      setPendingProtocolSwitch(null);
+      return;
+    }
+
+    abortActiveStream();
+    setMessages([]);
+    setSessionProtocol(null);
+    sessionProtocolRef.current = null;
+    if (activeSessionKeyRef.current) {
+      deleteSession(activeSessionKeyRef.current).catch(() => {});
+    }
+
+    const cleanedOverride = resetModelScopedOverrides(paramsOverrideRef.current);
+    setParamsOverride(cleanedOverride);
+
+    const nextProfiles = cur.profiles.map((p) =>
+      p.id === profileId ? { ...p, model: modelId } : p,
+    );
+    handleUpdateSettings({
+      ...cur,
+      activeProfileId: profileId,
+      profiles: nextProfiles,
+    });
+    setPendingProtocolSwitch(null);
+    pushToast('success', `已开启新对话并切换至 ${modelId}`);
+  }, [
+    abortActiveStream,
+    handleUpdateSettings,
+    pendingProtocolSwitch,
+    pushToast,
+    resetModelScopedOverrides,
+  ]);
+
+  const handleSettingsDrawerUpdate = useCallback(
+    (next: AppSettings) => {
+      const cur = settingsRef.current;
+      const prevActive =
+        cur.profiles.find((p) => p.id === cur.activeProfileId) || cur.profiles[0];
+      const nextActive =
+        next.profiles.find((p) => p.id === next.activeProfileId) || next.profiles[0];
+
+      const activeProto =
+        messagesRef.current.length > 0
+          ? sessionProtocolRef.current ?? prevActive.protocol
+          : null;
+
+      // Guard cross-protocol profile switch triggered from Settings Drawer during an active chat
+      if (
+        activeProto &&
+        next.activeProfileId !== cur.activeProfileId &&
+        nextActive.protocol !== activeProto
+      ) {
+        // Persist any other edits (keys, models, contextWindow, etc.), but keep activeProfileId until user confirms reset
+        const safeSettings: AppSettings = {
+          ...next,
+          activeProfileId: cur.activeProfileId,
+        };
+        handleUpdateSettings(safeSettings);
+        setSettingsOpen(false);
+        setPendingProtocolSwitch({
+          profileId: nextActive.id,
+          modelId: nextActive.model,
+          profileName: nextActive.name,
+          fromProtocol: activeProto,
+          toProtocol: nextActive.protocol,
+        });
+        return;
+      }
+
+      handleUpdateSettings(next);
+
+      // Same-protocol profile/model switch: clear stale model-scoped overrides
+      if (
+        nextActive.id !== prevActive.id ||
+        nextActive.model !== prevActive.model
+      ) {
+        const cleanedOverride = resetModelScopedOverrides(paramsOverrideRef.current);
+        setParamsOverride(cleanedOverride);
+        if (messagesRef.current.length > 0) {
+          persistCurrentSession(messagesRef.current, undefined, cleanedOverride);
+        }
+      }
+    },
+    [handleUpdateSettings, persistCurrentSession, resetModelScopedOverrides],
+  );
+
+  const handleRefreshProfileModels = useCallback(
+    async (profileId: string) => {
+      const cur = settingsRef.current;
+      const target = cur.profiles.find((p) => p.id === profileId);
+      if (!target) return;
+      setRefreshingProfileId(profileId);
+      try {
+        let result: FetchModelsResult | undefined;
+        try {
+          result = (await chrome.runtime.sendMessage({
+            type: 'ZEPHYR_FETCH_MODELS',
+            profile: target,
+          })) as FetchModelsResult | undefined;
+        } catch {
+          result = undefined;
+        }
+        if (!result || typeof result.ok !== 'boolean') {
+          result = await fetchProviderModels(target);
+        }
+        if (result.ok) {
+          const models = Array.isArray(result.models) ? result.models : [];
+          const latest = settingsRef.current;
+          const nextProfiles = latest.profiles.map((p) =>
+            p.id === profileId ? { ...p, availableModels: models } : p,
+          );
+          handleUpdateSettings({ ...latest, profiles: nextProfiles });
+          if (models.length > 0) {
+            pushToast('success', `已更新 ${target.name} 模型列表 (${models.length})`);
+          }
+        } else {
+          pushToast('error', '获取模型列表失败', result.message);
+        }
+      } catch (err) {
+        pushToast(
+          'error',
+          '获取模型列表失败',
+          err instanceof Error ? err.message : String(err),
+        );
+      } finally {
+        setRefreshingProfileId(null);
+      }
+    },
+    [handleUpdateSettings, pushToast],
+  );
+
+  const handleSaveOverrideToProfile = () => {
+    const nextProfiles = settings.profiles.map((p) => {
+      if (p.id !== activeProfile.id) return p;
+      return {
+        ...p,
+        temperature: paramsOverride.temperature ?? p.temperature,
+        maxTokens: paramsOverride.maxTokens ?? p.maxTokens,
+        thinkingEnabled: paramsOverride.thinkingEnabled ?? p.thinkingEnabled,
+      };
+    });
+    handleUpdateSettings({ ...settings, profiles: nextProfiles });
+    setParamsOverride({});
+    pushToast('success', '已保存为当前模型默认参数');
+  };
+
+  const handleCopyText = (text: string) => {
+    navigator.clipboard
+      .writeText(text)
+      .then(() => pushToast('success', '已复制到剪贴板'))
+      .catch(() => pushToast('error', '复制失败'));
+  };
+
+  const profileConfigured = isProfileReady(activeProfile);
+
+  return (
+    <div
+      className="h-full w-full flex flex-col relative select-text"
+      style={{ backgroundColor: 'var(--bg-canvas)' }}
+    >
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
+
+      {/* Unified Top Bar (Webpage Context + Utility Actions) */}
+      <ContextCard
+        page={pageContext}
+        extracting={extracting}
+        hasMessages={messages.length > 0}
+        pendingTab={pendingTab}
+        onRefresh={() => extractAndSyncTab({ ignoreCache: true, forceSummarize: false })}
+        onClearChat={handleClearChat}
+        onOpenPrompts={() => {
+          setSettingsTab('prompts');
+          setSettingsOpen(true);
+        }}
+        onOpenSettings={() => {
+          setSettingsTab('providers');
+          setSettingsOpen(true);
+        }}
+        onSwitchToPendingTab={(autoSum) =>
+          pendingTab &&
+          extractAndSyncTab({
+            tabId: pendingTab.tabId,
+            forceSummarize: autoSum,
+          })
+        }
+        onDismissPendingTab={() => setPendingTab(null)}
+      />
+
+      {/* Main Scrollable Area */}
+      <main
+        ref={scrollContainerRef}
+        className="flex-1 overflow-y-auto px-5 py-4 space-y-6"
+      >
+        {settingsLoaded && messages.length === 0 ? (
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0, transition: SPRING_SNAPPY }}
+            className="h-full flex flex-col justify-center pb-6"
+          >
+            {!profileConfigured ? (
+              <div
+                className="rounded-[12px] border p-3.5 space-y-2.5"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-strong)',
+                }}
+              >
+                <div className="flex items-center gap-2">
+                  <KeyRound strokeWidth={1.85} className="w-[18px] h-[18px]" style={{ color: 'var(--text-primary)' }} />
+                  <span className="text-[13.5px] font-semibold">配置你的 AI 模型</span>
+                </div>
+                <p
+                  className="text-[12px] leading-relaxed"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  支持 OpenAI（及兼容网关/Ollama）、Anthropic 与 Google Gemini 协议，API Key 仅保存在本地浏览器。
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsTab('providers');
+                    setSettingsOpen(true);
+                  }}
+                  className="fm-pressable w-full py-2 rounded-[9px] text-[12.5px] font-medium cursor-pointer hover:opacity-90"
+                  style={{
+                    backgroundColor: 'var(--btn-primary-bg)',
+                    color: 'var(--btn-primary-fg)',
+                  }}
+                >
+                  前往配置协议与 API Key
+                </button>
+              </div>
+            ) : !pageContext?.restricted && pageContext && pageContext.charCount > 0 ? (
+              <div className="flex flex-col items-center text-center gap-2.5 px-4">
+                <button
+                  type="button"
+                  disabled={extracting}
+                  onClick={() => runPromptTemplate(defaultSummaryPrompt)}
+                  className="fm-pressable inline-flex items-center gap-2 px-4 py-2 rounded-[9px] text-[13px] font-medium cursor-pointer hover:opacity-90 disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--btn-primary-bg)',
+                    color: 'var(--btn-primary-fg)',
+                  }}
+                >
+                  <Sparkles strokeWidth={1.85} className="w-4 h-4" />
+                  <span>{defaultSummaryPrompt.name}</span>
+                </button>
+                <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                  或直接提问，输入 <span className="font-mono-tabular">/</span> 调用自定义提示词
+                </span>
+              </div>
+            ) : (
+              <div
+                className="text-center text-[12px] px-4"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                可直接粘贴文本提问，或输入 <span className="font-mono-tabular">/</span> 选择提示词模板
+              </div>
+            )}
+          </motion.div>
+        ) : (
+          messages.map((msg, idx) => (
+            <StreamingMessage
+              key={msg.id}
+              message={msg}
+              isFirstMessage={idx === 0}
+              paragraphs={pageContext?.paragraphs || []}
+              showThinkingTrace={settings.showThinkingTrace}
+              onCiteClick={handleCiteClick}
+              onFollowUpClick={(q) => runChatTurn({ userContent: q })}
+              onRegenerate={handleRegenerate}
+              onCopy={handleCopyText}
+            />
+          ))
+        )}
+      </main>
+
+      {/* Bottom Composite Prompt Bar */}
+      <PromptBar
+        profiles={settings.profiles}
+        activeProfile={activeProfile}
+        allPrompts={allPrompts}
+        activePrompt={activePrompt}
+        globalSystemPrompt={settings.globalSystemPrompt}
+        pageContext={pageContext}
+        messages={messages}
+        conversationProtocol={conversationProtocol}
+        pendingProtocolSwitch={pendingProtocolSwitch}
+        paramsOverride={paramsOverride}
+        intelligentUIEnabled={
+          paramsOverride.intelligentUIEnabled ?? settings.intelligentUIEnabled
+        }
+        thinkingEnabled={paramsOverride.thinkingEnabled ?? activeProfile.thinkingEnabled}
+        isStreaming={isStreaming}
+        disabled={extracting}
+        refreshingProfileId={refreshingProfileId}
+        placeholder={
+          pageContext?.restricted
+            ? '当前为受限页面，可直接粘贴文本提问，或输入 / 选择提示词...'
+            : '针对当前网页继续提问，或输入 / 选择提示词...'
+        }
+        inputRef={inputRef}
+        onSelectModel={handleSelectModel}
+        onConfirmProtocolSwitch={handleConfirmProtocolSwitch}
+        onCancelProtocolSwitch={() => setPendingProtocolSwitch(null)}
+        onRefreshModels={handleRefreshProfileModels}
+        onToggleIntelligentUI={() => {
+          const cur = paramsOverride.intelligentUIEnabled ?? settings.intelligentUIEnabled;
+          const nextVal = !cur;
+          const nextOverride = { ...paramsOverride, intelligentUIEnabled: nextVal };
+          setParamsOverride(nextOverride);
+          persistCurrentSession(messagesRef.current, undefined, nextOverride);
+          pushToast(
+            'info',
+            nextVal ? '已开启智能视图（Intelligent UI）' : '已切换为纯文本模式',
+          );
+        }}
+        onToggleThinking={() => {
+          const cur = paramsOverride.thinkingEnabled ?? activeProfile.thinkingEnabled;
+          const nextVal = !cur;
+          const nextOverride = { ...paramsOverride, thinkingEnabled: nextVal };
+          setParamsOverride(nextOverride);
+          persistCurrentSession(messagesRef.current, undefined, nextOverride);
+          pushToast(
+            'info',
+            nextVal ? '已开启深度思考（Thinking）' : '已关闭深度思考',
+          );
+        }}
+        onChangeParamsOverride={(next) => {
+          setParamsOverride(next);
+          persistCurrentSession(messagesRef.current, undefined, next);
+        }}
+        onSaveOverrideToProfile={handleSaveOverrideToProfile}
+        onSubmitText={(text) => runChatTurn({ userContent: text })}
+        onTriggerPromptTemplate={(tpl) => runPromptTemplate(tpl)}
+        onAbort={abortActiveStream}
+      />
+
+      {/* Layered Settings Drawer */}
+      <SettingsDrawer
+        open={settingsOpen}
+        settings={settings}
+        initialTab={settingsTab}
+        onClose={() => setSettingsOpen(false)}
+        onUpdateSettings={handleSettingsDrawerUpdate}
+        onNotify={pushToast}
+      />
+    </div>
+  );
+}

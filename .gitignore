@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+
+# WXT & Build Outputs
+.wxt/
+.output/
+dist/
+*.zip
+*.crx
+*.pem
+
+# Logs & Caches
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.vite/
+.eslintcache
+*.tsbuildinfo
+coverage/
+
+# Environment & Local Secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+*.suo
+
+# Local AI Assistant Metadata
+.aidoc/
