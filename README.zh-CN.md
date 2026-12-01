@@ -3,7 +3,7 @@
   <h1>Zephyr</h1>
   <p><strong>轻萃 · 优雅的 AI 网页精读与随行对话 Chrome 扩展</strong></p>
   <p>
-    支持 OpenAI / Anthropic / Gemini 多协议 · Intelligent UI 智能视图 · 原文段落角标定位 · 自定义提示词与 <code>/</code> 指令
+    B 站 / YouTube 视频字幕总结与跳播 · OpenAI / Anthropic / Gemini 多协议 · Intelligent UI 智能视图 · 原文角标定位 · <code>/</code> 提示词指令
   </p>
   <p>
     <a href="./README.md">English</a> | <strong>简体中文</strong>
@@ -42,16 +42,21 @@
 ## 核心特性
 
 - **轻萃精读与原文定位**
-  - 通过工具栏图标或快捷键即时唤起 Chrome Side Panel，基于 `@mozilla/readability` 自动提取去噪正文。
+  - 通过工具栏图标或快捷键即时唤起 Chrome Side Panel，基于 `@mozilla/readability` 自动提取去噪正文（最高支持 `500k` 字）。
   - 摘要与回答支持可点击的 `[n]` 原文段落角标，点击后自动在原网页平滑滚动并脉冲高亮对应段落。
   - 按标签页与 URL 缓存近期会话，切换网页时以轻量提示条告知而不打断当前阅读与对话。
+
+- **B 站 & YouTube 视频字幕总结与时间戳跳播**
+  - 纯客户端字幕提取，无需任何后端服务器：原生支持 **Bilibili**（WBI 签名、人工/AI 字幕与多分 P `?p=N` 视频）及 **YouTube**（`watch` / `shorts` / `live` / `embed` 人工与自动字幕）。
+  - 正文引用、行内时间戳、Intelligent UI `Timeline` 章节卡片与顶栏字幕预览均配备蓝色高亮的**可点击时间胶囊（`▶ 08:12`）**，点击即可直接跳转到视频对应画面并继续播放。
+  - 自动监听 B 站分 P 与 YouTube SPA 切视频变化；遇到无字幕或 B 站未登录等情况时平滑降级为标题与简介（避免自动总结浪费额度），并给出清晰提示。
 
 - **Intelligent UI 智能视图**
   - 在流式 Markdown 中按需混排 7 类窄屏声明式交互组件：**核心指标卡 (`metrics`)**、**分视角标签卡 (`tabs`)**、**可筛选对比表 (`table`)**、**时间线 (`timeline`)**、**正反观点卡 (`proscons`)**、**轻量图表 (`chart`)**、**交互行动清单 (`checklist`)**。
   - 支持全局/单会话一键切换智能视图或纯文本模式；复制时自动降级为干净可读的纯 Markdown。
 
 - **多协议与新模型深度兼容**
-  - 原生支持 **OpenAI 兼容协议**（含 OpenRouter、DeepSeek 及 Ollama / vLLM 等本地无 Key 接口）、**Anthropic Messages API**、**Google Gemini API**。
+  - 首位内置开箱即用的 **DeepSeek** 预设（支持 OpenAI / Anthropic 双协议及对应 Base URL 自动切换，仅填 API Key 即可使用），并原生支持 **OpenAI**、**Anthropic Messages API**、**Google Gemini API** 及 OpenRouter、Ollama / vLLM 等自定义兼容接口。
   - 内置一键拉取远程模型列表、关键词检索、连通性测试、深度思考（Thinking）按需手动开启（兼容 OpenRouter 统一 `reasoning` 控制与强制思考模型自动降级）及清晰的 HTTP 402 余额提示。
   - 独立配置 **上下文窗口（Context Window）**（默认按模型自动推断，覆盖 2026 新一代 1M 级窗口，支持 `128k / 200k / 512k / 1M` 快捷档位与手动覆盖）与 **单次最大输出（Max Output Tokens）**（`8k / 16k / 32k / 64k`，默认 `16k`）。
   - 支持对话中同协议无缝切换模型，并在跨协议切换时提供「从头开始并切换」安全入口。
@@ -113,7 +118,7 @@ npm run build
 ### 首次配置模型
 
 1. 点击工具栏中的 Zephyr 图标（或按 `Alt+Z` / `⌥ Z`）打开侧边栏，进入右上角 **设置 → 模型与协议**。
-2. 展开任一协议卡片（或点击「新建配置」），填写 Base URL 与 API Key（本地 Ollama 等接口可留空 Key）。
+2. 展开首位 **DeepSeek** 预设，直接填入 API Key 保存即可开始使用；或展开 **OpenAI / Anthropic / Gemini**（也可点击「新建配置」）配置其他渠道（本地 Ollama 等接口可留空 Key）。
 3. 点击「**获取模型**」拉取并选择模型（或手动填写 Model ID），点击「**测试连通性**」确认可用后保存。
 
 ---
@@ -147,23 +152,24 @@ Zephyr/
 │   ├── _locales/{en,zh_CN}/           # Chrome 原生多语言清单包
 │   └── icon/                          # 16 / 32 / 48 / 128 多尺寸扩展图标
 ├── entrypoints/
-│   ├── background.ts                  # Service Worker：Side Panel、Port 流式代理与正文提取调度
-│   ├── content.ts                     # Content Script：Readability 正文提取与原文段落定位高亮
+│   ├── background.ts                  # Service Worker：Side Panel、Port 流式代理、YouTube 字幕提取与跳播转发
+│   ├── content.ts                     # Content Script：Readability / B 站字幕提取、原文高亮与 <video> 进度跳转
 │   └── sidepanel/
 │       ├── index.html                 # 侧边栏入口（内置浅/深色防闪白配置）
-│       ├── style.css                  # 视觉令牌、浅/深色自适应、Markdown 与代码高亮样式
-│       └── App.tsx                    # 侧边栏主应用、语言提供器与会话/流式状态管理
+│       ├── style.css                  # 视觉令牌、浅/深色自适应、视频跳转胶囊、Markdown 与代码高亮样式
+│       └── App.tsx                    # 侧边栏主应用、SPA 切页监听、语言提供器与会话/流式状态管理
 └── src/
-    ├── types/index.ts                 # 核心领域类型定义
+    ├── types/index.ts                 # 核心领域类型定义（含视频元信息与带时间戳段落）
     ├── lib/
     │   ├── i18n.ts                    # 浏览器默认语言检测、界面国际化与内置模板本地化
-    │   ├── defaults.ts                # 协议元信息、内置提示词、预设档位与配置校验
+    │   ├── defaults.ts                # 协议元信息、DeepSeek / 主流厂商预设、内置提示词与配置校验
     │   ├── contextUsage.ts            # 上下文窗口推断与中英文 Token 占用计算
     │   ├── iui.ts                     # Intelligent UI 规范提示词、容错解析与纯文本降级
-    │   ├── prompts.ts                 # 提示词变量插值、System Prompt 组装与 JSON 导入导出
+    │   ├── prompts.ts                 # 提示词变量插值、文章/视频 System Prompt 组装与 JSON 导入导出
     │   ├── shortcuts.ts               # 跨平台快捷键识别与 chrome.commands 实时读取
     │   ├── storage.ts                 # chrome.storage.local 持久化与 LRU 会话缓存
     │   ├── motion.ts                  # Functional Motion 弹簧与抽屉/浮层动效配置
+    │   ├── extractors/                # B 站（WBI）与 YouTube（InnerTube）视频字幕提取器
     │   └── llm/                       # OpenAI / Anthropic / Gemini 统一 SSE 流式适配
     └── components/
         ├── ContextCard.tsx            # 顶栏网页上下文卡片、正文预览与切页提示条

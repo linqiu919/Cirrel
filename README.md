@@ -3,7 +3,7 @@
   <h1>Zephyr</h1>
   <p><strong>A gentle AI reading companion Chrome extension — distill webpages and converse effortlessly</strong></p>
   <p>
-    OpenAI / Anthropic / Gemini Multi-Protocol · Intelligent UI · Clickable Citation Jump · Custom Prompts &amp; <code>/</code> Commands
+    Bilibili &amp; YouTube Video Summaries · OpenAI / Anthropic / Gemini Multi-Protocol · Intelligent UI · Clickable Citation &amp; Timestamp Jump · <code>/</code> Prompts
   </p>
   <p>
     <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
@@ -42,16 +42,21 @@
 ## Highlights
 
 - **Effortless Side-by-Side Reading & Citation Jump**
-  - Summon the Chrome Side Panel anytime via toolbar icon or OS-aware shortcuts; clean article content is extracted automatically via `@mozilla/readability`.
+  - Summon the Chrome Side Panel anytime via toolbar icon or OS-aware shortcuts; clean article content is extracted automatically via `@mozilla/readability` (up to `500k` chars).
   - Inline `[n]` citation badges scroll smoothly to the exact source paragraph on the page and highlight it with a subtle pulse.
   - Per-tab/URL LRU session caching with a non-intrusive tab-switch banner so switching pages never interrupts an active conversation.
+
+- **Bilibili & YouTube Video Summarization & Timestamp Seeking**
+  - Pure client-side transcript extraction with zero backend server: supports **Bilibili** (manual & AI captions with WBI signing, plus multi-part `?p=N` videos) and **YouTube** (`watch`, `shorts`, `live`, `embed` manual & auto-generated captions).
+  - Highlighted clickable seek pills (`▶ 08:12`) across summary citations, inline timestamps, Intelligent UI `Timeline` chapters, and the expandable top transcript preview — click any pill to jump the `<video>` player directly to that moment.
+  - Automatic SPA navigation detection when switching videos or Bilibili parts, plus graceful title/description fallback (without wasting tokens on auto-summary) when captions are unavailable or require Bilibili sign-in.
 
 - **Intelligent UI (Declarative Visual Widgets)**
   - Mixes 7 narrow-width declarative components inline with streaming Markdown: **Metrics (`metrics`)**, **Tabs (`tabs`)**, **Filterable Table (`table`)**, **Timeline (`timeline`)**, **Pros & Cons (`proscons`)**, **Mini Chart (`chart`)**, and **Interactive Checklist (`checklist`)**.
   - One-click toggle between Intelligent UI and plain Markdown globally or per message; copying automatically exports clean, readable Markdown.
 
 - **Multi-Protocol & Modern Model Compatibility**
-  - Native support for **OpenAI-compatible APIs** (including OpenRouter, DeepSeek, and keyless local Ollama / vLLM endpoints), **Anthropic Messages API**, and **Google Gemini API**.
+  - Ships with a ready-to-use **DeepSeek** primary preset (OpenAI & Anthropic dual-protocol with auto-synced endpoints — just paste your API key), alongside **OpenAI**, **Anthropic Messages API**, **Google Gemini API**, and custom OpenAI-compatible gateways (OpenRouter, keyless local Ollama / vLLM, etc.).
   - Built-in remote model list fetching, search, connection testing, manual **Deep Thinking** opt-in (off by default, with automatic fallback for mandatory-reasoning gateways), and clear HTTP 402 billing hints.
   - Independent **Context Window** (auto-inferred up to 1M+ for 2026 models, or manual `128k / 200k / 512k / 1M` override) and **Max Output Tokens** (`8k / 16k / 32k / 64k`, default `16k`).
   - Seamless mid-chat model switching within the same protocol, plus a safe reset confirmation when switching across protocols.
@@ -113,7 +118,7 @@ Load the extension in Chrome:
 ### First-Time Model Setup
 
 1. Click the Zephyr icon in Chrome's toolbar (or press `Alt+Z` / `⌥ Z`) and open **Settings → Models**.
-2. Expand any protocol card (or click **Add Profile**), enter your Base URL and API Key (leave Key blank for local Ollama / vLLM).
+2. Expand the top **DeepSeek** preset and paste your API Key to start right away, or expand **OpenAI / Anthropic / Gemini** (or click **Add Profile**) to configure another provider (leave Key blank for local Ollama / vLLM).
 3. Click **Fetch Models** to pick a model (or type a Model ID manually), click **Test Connection**, and **Save Profile**.
 
 ---
@@ -147,23 +152,24 @@ Zephyr/
 │   ├── _locales/{en,zh_CN}/           # Chrome native manifest locale bundles
 │   └── icon/                          # 16 / 32 / 48 / 128 extension icons
 ├── entrypoints/
-│   ├── background.ts                  # Service Worker: Side Panel, Port streaming & extraction dispatch
-│   ├── content.ts                     # Content Script: Readability extraction & citation highlight
+│   ├── background.ts                  # Service Worker: Side Panel, Port streaming, YouTube extraction & seek relay
+│   ├── content.ts                     # Content Script: Readability/Bilibili extraction, citation highlight & <video> seek
 │   └── sidepanel/
 │       ├── index.html                 # Side Panel entry with dark-mode flash prevention
-│       ├── style.css                  # Design tokens, light/dark themes, Markdown & code highlight
-│       └── App.tsx                    # Main Side Panel app, i18n provider & session/stream state
+│       ├── style.css                  # Design tokens, light/dark themes, seek pills, Markdown & code highlight
+│       └── App.tsx                    # Main Side Panel app, SPA tab detection, i18n & session/stream state
 └── src/
-    ├── types/index.ts                 # Core domain types
+    ├── types/index.ts                 # Core domain types (including video metadata & timed paragraphs)
     ├── lib/
     │   ├── i18n.ts                    # Browser language detection, UI locale provider & prompt localization
-    │   ├── defaults.ts                # Protocol metadata, built-in prompts, presets & validation
+    │   ├── defaults.ts                # Protocol metadata, DeepSeek/vendor presets, built-in prompts & validation
     │   ├── contextUsage.ts            # Context window inference & CJK-aware token estimation
     │   ├── iui.ts                     # Intelligent UI prompt spec, resilient JSONL parser & fallback
-    │   ├── prompts.ts                 # Template interpolation, system prompt builder & JSON I/O
+    │   ├── prompts.ts                 # Template interpolation, article/video system prompt builder & JSON I/O
     │   ├── shortcuts.ts               # Cross-platform shortcut formatting & chrome.commands reader
     │   ├── storage.ts                 # chrome.storage.local persistence & LRU session cache
     │   ├── motion.ts                  # Functional Motion springs & drawer/popover variants
+    │   ├── extractors/                # Bilibili (WBI) & YouTube (InnerTube) video caption extractors
     │   └── llm/                       # Unified OpenAI / Anthropic / Gemini SSE adapters
     └── components/
         ├── ContextCard.tsx            # Top webpage context bar, paragraph preview & tab-switch banner
