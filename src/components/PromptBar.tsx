@@ -355,6 +355,78 @@ export function PromptBar({
         borderColor: 'var(--border-subtle)',
       }}
     >
+      {/* Cross-protocol switch guard banner */}
+      <AnimatePresence>
+        {pendingProtocolSwitch && (
+          <motion.div
+            key="protocol-switch-guard"
+            variants={POPOVER_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            className="mb-2 rounded-[11px] border px-3 py-2.5 space-y-2"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-strong)',
+              boxShadow: 'var(--shadow-popover)',
+            }}
+          >
+            <div className="text-[12px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+              {isZh ? (
+                <>
+                  当前对话使用{' '}
+                  <span className="font-semibold font-mono-tabular">
+                    {PROTOCOL_META[pendingProtocolSwitch.fromProtocol].shortLabel}
+                  </span>
+                  ，暂不支持中途切换为{' '}
+                  <span className="font-semibold font-mono-tabular">
+                    {PROTOCOL_META[pendingProtocolSwitch.toProtocol].shortLabel}
+                  </span>
+                  （<span className="font-mono-tabular">{pendingProtocolSwitch.modelId}</span>）。
+                </>
+              ) : (
+                <>
+                  This chat uses{' '}
+                  <span className="font-semibold font-mono-tabular">
+                    {PROTOCOL_META[pendingProtocolSwitch.fromProtocol].shortLabel}
+                  </span>{' '}
+                  and cannot switch mid-thread to{' '}
+                  <span className="font-semibold font-mono-tabular">
+                    {PROTOCOL_META[pendingProtocolSwitch.toProtocol].shortLabel}
+                  </span>{' '}
+                  (<span className="font-mono-tabular">{pendingProtocolSwitch.modelId}</span>).
+                </>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={onCancelProtocolSwitch}
+                className="fm-pressable px-2.5 py-1 rounded-[7px] text-[12px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {t('保持当前对话', 'Keep current chat')}
+              </button>
+              <button
+                type="button"
+                onClick={onConfirmProtocolSwitch}
+                className="fm-pressable px-2.5 py-1 rounded-[7px] text-[12px] font-medium cursor-pointer hover:opacity-90"
+                style={{
+                  backgroundColor: 'var(--btn-primary-bg)',
+                  color: 'var(--btn-primary-fg)',
+                }}
+              >
+                {t('从头开始并切换', 'Start fresh & switch')}
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <div className="relative">
       {/* Slash Command Search Popover (Beautiful UI Command Search + Spross auto max-height) */}
       <AnimatePresence>
         {showSlashPopover && (
@@ -364,7 +436,7 @@ export function PromptBar({
             initial="initial"
             animate="animate"
             exit="exit"
-            className="absolute bottom-full left-3 right-3 mb-2 rounded-[12px] border overflow-hidden z-30"
+            className="absolute bottom-full left-0 right-0 mb-2 rounded-[12px] border overflow-hidden z-30"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-strong)',
@@ -463,7 +535,7 @@ export function PromptBar({
             initial="initial"
             animate="animate"
             exit="exit"
-            className="absolute bottom-full left-3 mb-2 w-[280px] rounded-[12px] border overflow-hidden z-30"
+            className="absolute bottom-full left-0 mb-2 w-[280px] max-w-full rounded-[12px] border overflow-hidden z-30"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-strong)',
@@ -645,242 +717,6 @@ export function PromptBar({
         )}
       </AnimatePresence>
 
-      {/* Context Usage Popover */}
-      <AnimatePresence>
-        {openMenu === 'context' && (
-          <motion.div
-            key="context-popover"
-            variants={POPOVER_VARIANTS}
-            initial="initial"
-            animate="animate"
-            exit="exit"
-            className="absolute bottom-full right-3 mb-2 w-[264px] rounded-[12px] border p-3 z-30 space-y-2.5"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-strong)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span
-                  className="text-[12.5px] font-semibold"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {t('上下文占用', 'Context Usage')}
-                </span>
-                <span
-                  className="text-[10px] px-1.5 py-[0.5px] rounded font-medium"
-                  style={{
-                    backgroundColor: 'var(--bg-subtle)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  {contextUsage.source === 'api'
-                    ? t('接口统计', 'API usage')
-                    : t('实时估算', 'Estimated')}
-                </span>
-              </div>
-              <span
-                className="font-mono-tabular text-[13px] font-semibold"
-                style={{ color: ringStrokeColor }}
-              >
-                {percentLabel}
-              </span>
-            </div>
-
-            <div
-              className="h-1.5 w-full rounded-full overflow-hidden"
-              style={{ backgroundColor: 'var(--bg-subtle)' }}
-            >
-              <div
-                className="h-full rounded-full transition-all duration-300"
-                style={{
-                  width: `${Math.min(100, Math.max(contextUsage.usedTokens > 0 ? 2 : 0, contextUsage.percent))}%`,
-                  backgroundColor: ringStrokeColor,
-                }}
-              />
-            </div>
-
-            <div className="space-y-1.5 text-[11.5px]">
-              <div className="flex items-center justify-between">
-                <span style={{ color: 'var(--text-secondary)' }}>
-                  {t('已用 / 窗口上限', 'Used / Context Window')}
-                </span>
-                <span
-                  className="font-mono-tabular font-semibold"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {formatCompactTokens(contextUsage.usedTokens)} /{' '}
-                  {formatWindowLabel(contextUsage.contextWindow)} tok
-                </span>
-              </div>
-
-              {contextUsage.pageTokens > 0 && (
-                <div className="flex items-center justify-between">
-                  <span style={{ color: 'var(--text-muted)' }}>
-                    {t('网页正文（估算）', 'Page content (est.)')}
-                  </span>
-                  <span
-                    className="font-mono-tabular"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    ~{formatCompactTokens(contextUsage.pageTokens)} tok
-                  </span>
-                </div>
-              )}
-
-              {contextUsage.messageCount > 0 && (
-                <div className="flex items-center justify-between">
-                  <span style={{ color: 'var(--text-muted)' }}>
-                    {isZh
-                      ? `对话历史（${contextUsage.messageCount} 条）`
-                      : `Chat history (${contextUsage.messageCount})`}
-                  </span>
-                  <span
-                    className="font-mono-tabular"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    ~{formatCompactTokens(contextUsage.historyTokens)} tok
-                  </span>
-                </div>
-              )}
-
-              {contextUsage.draftTokens > 0 && (
-                <div className="flex items-center justify-between">
-                  <span style={{ color: 'var(--text-muted)' }}>
-                    {t('当前输入草稿', 'Current draft')}
-                  </span>
-                  <span
-                    className="font-mono-tabular"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    +{formatCompactTokens(contextUsage.draftTokens)} tok
-                  </span>
-                </div>
-              )}
-              <div className="flex items-center justify-between">
-                <span style={{ color: 'var(--text-muted)' }}>
-                  {t('单次最大输出', 'Max output tokens')}
-                </span>
-                <span
-                  className="font-mono-tabular"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  {formatTokenPreset(effectiveMaxTokens)} tok
-                </span>
-              </div>
-            </div>
-
-            <div
-              className="pt-2 border-t text-[10.5px] leading-relaxed"
-              style={{
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-muted)',
-              }}
-            >
-              {contextUsage.windowSource === 'custom' ? (
-                <>
-                  {t('窗口上限已手动设为 ', 'Context window manually set to ')}
-                  <span className="font-mono-tabular">
-                    {formatWindowLabel(contextUsage.contextWindow)}
-                  </span>
-                </>
-              ) : (
-                <>
-                  {t('窗口上限按 ', 'Window auto-inferred from ')}
-                  <span className="font-mono-tabular">
-                    {activeProfile.model.trim() || PROTOCOL_META[activeProfile.protocol].shortLabel}
-                  </span>
-                  {t(' 自动推断为 ', ' as ')}
-                  <span className="font-mono-tabular">
-                    {formatWindowLabel(contextUsage.contextWindow)}
-                  </span>
-                  {t('（可在模型设置中自定义）', ' (customizable in model settings)')}
-                </>
-              )}
-              {contextUsage.ratio >= 0.75
-                ? t(
-                    '；当前占用较高，建议清空对话以保持回答质量。',
-                    '. Context usage is high — consider clearing chat for best quality.',
-                  )
-                : t('。', '.')}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Cross-protocol switch guard banner */}
-      <AnimatePresence>
-        {pendingProtocolSwitch && (
-          <motion.div
-            key="protocol-switch-guard"
-            variants={POPOVER_VARIANTS}
-            initial="initial"
-            animate="animate"
-            exit="exit"
-            className="mb-2 rounded-[11px] border px-3 py-2.5 space-y-2"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-strong)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <div className="text-[12px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
-              {isZh ? (
-                <>
-                  当前对话使用{' '}
-                  <span className="font-semibold font-mono-tabular">
-                    {PROTOCOL_META[pendingProtocolSwitch.fromProtocol].shortLabel}
-                  </span>
-                  ，暂不支持中途切换为{' '}
-                  <span className="font-semibold font-mono-tabular">
-                    {PROTOCOL_META[pendingProtocolSwitch.toProtocol].shortLabel}
-                  </span>
-                  （<span className="font-mono-tabular">{pendingProtocolSwitch.modelId}</span>）。
-                </>
-              ) : (
-                <>
-                  This chat uses{' '}
-                  <span className="font-semibold font-mono-tabular">
-                    {PROTOCOL_META[pendingProtocolSwitch.fromProtocol].shortLabel}
-                  </span>{' '}
-                  and cannot switch mid-thread to{' '}
-                  <span className="font-semibold font-mono-tabular">
-                    {PROTOCOL_META[pendingProtocolSwitch.toProtocol].shortLabel}
-                  </span>{' '}
-                  (<span className="font-mono-tabular">{pendingProtocolSwitch.modelId}</span>).
-                </>
-              )}
-            </div>
-            <div className="flex items-center justify-end gap-1.5">
-              <button
-                type="button"
-                onClick={onCancelProtocolSwitch}
-                className="fm-pressable px-2.5 py-1 rounded-[7px] text-[12px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                {t('保持当前对话', 'Keep current chat')}
-              </button>
-              <button
-                type="button"
-                onClick={onConfirmProtocolSwitch}
-                className="fm-pressable px-2.5 py-1 rounded-[7px] text-[12px] font-medium cursor-pointer hover:opacity-90"
-                style={{
-                  backgroundColor: 'var(--btn-primary-bg)',
-                  color: 'var(--btn-primary-fg)',
-                }}
-              >
-                {t('从头开始并切换', 'Start fresh & switch')}
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       {/* Fine-tune Popover */}
       <AnimatePresence>
         {openMenu === 'finetune' && (
@@ -917,7 +753,171 @@ export function PromptBar({
           style={{ color: 'var(--text-primary)' }}
         />
 
-        <div className="flex items-center justify-between gap-1.5 px-2.5 pb-2.5 pt-1">
+        <div className="relative flex items-center justify-between gap-1.5 px-2.5 pb-2.5 pt-1">
+          {/* Context Usage Popover anchored directly above the bottom toolbar */}
+          <AnimatePresence>
+            {openMenu === 'context' && (
+              <motion.div
+                key="context-popover"
+                variants={POPOVER_VARIANTS}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="absolute bottom-full right-2.5 mb-1.5 w-[264px] max-w-[calc(100%-20px)] rounded-[12px] border p-3 z-30 space-y-2.5"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-strong)',
+                  boxShadow: 'var(--shadow-popover)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="text-[12.5px] font-semibold"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {t('上下文占用', 'Context Usage')}
+                    </span>
+                    <span
+                      className="text-[10px] px-1.5 py-[0.5px] rounded font-medium"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      {contextUsage.source === 'api'
+                        ? t('接口统计', 'API usage')
+                        : t('实时估算', 'Estimated')}
+                    </span>
+                  </div>
+                  <span
+                    className="font-mono-tabular text-[13px] font-semibold"
+                    style={{ color: ringStrokeColor }}
+                  >
+                    {percentLabel}
+                  </span>
+                </div>
+
+                <div
+                  className="h-1.5 w-full rounded-full overflow-hidden"
+                  style={{ backgroundColor: 'var(--bg-subtle)' }}
+                >
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.min(100, Math.max(contextUsage.usedTokens > 0 ? 2 : 0, contextUsage.percent))}%`,
+                      backgroundColor: ringStrokeColor,
+                    }}
+                  />
+                </div>
+
+                <div className="space-y-1.5 text-[11.5px]">
+                  <div className="flex items-center justify-between">
+                    <span style={{ color: 'var(--text-secondary)' }}>
+                      {t('已用 / 窗口上限', 'Used / Context Window')}
+                    </span>
+                    <span
+                      className="font-mono-tabular font-semibold"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {formatCompactTokens(contextUsage.usedTokens)} /{' '}
+                      {formatWindowLabel(contextUsage.contextWindow)} tok
+                    </span>
+                  </div>
+
+                  {contextUsage.pageTokens > 0 && (
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        {t('网页正文（估算）', 'Page content (est.)')}
+                      </span>
+                      <span
+                        className="font-mono-tabular"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        ~{formatCompactTokens(contextUsage.pageTokens)} tok
+                      </span>
+                    </div>
+                  )}
+
+                  {contextUsage.messageCount > 0 && (
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        {isZh
+                          ? `对话历史（${contextUsage.messageCount} 条）`
+                          : `Chat history (${contextUsage.messageCount})`}
+                      </span>
+                      <span
+                        className="font-mono-tabular"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        ~{formatCompactTokens(contextUsage.historyTokens)} tok
+                      </span>
+                    </div>
+                  )}
+
+                  {contextUsage.draftTokens > 0 && (
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        {t('当前输入草稿', 'Current draft')}
+                      </span>
+                      <span
+                        className="font-mono-tabular"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        +{formatCompactTokens(contextUsage.draftTokens)} tok
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between">
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      {t('单次最大输出', 'Max output tokens')}
+                    </span>
+                    <span
+                      className="font-mono-tabular"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {formatTokenPreset(effectiveMaxTokens)} tok
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  className="pt-2 border-t text-[10.5px] leading-relaxed"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  {contextUsage.windowSource === 'custom' ? (
+                    <>
+                      {t('窗口上限已手动设为 ', 'Context window manually set to ')}
+                      <span className="font-mono-tabular">
+                        {formatWindowLabel(contextUsage.contextWindow)}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      {t('窗口上限按 ', 'Window auto-inferred from ')}
+                      <span className="font-mono-tabular">
+                        {activeProfile.model.trim() || PROTOCOL_META[activeProfile.protocol].shortLabel}
+                      </span>
+                      {t(' 自动推断为 ', ' as ')}
+                      <span className="font-mono-tabular">
+                        {formatWindowLabel(contextUsage.contextWindow)}
+                      </span>
+                      {t('（可在模型设置中自定义）', ' (customizable in model settings)')}
+                    </>
+                  )}
+                  {contextUsage.ratio >= 0.75
+                    ? t(
+                        '；当前占用较高，建议清空对话以保持回答质量。',
+                        '. Context usage is high — consider clearing chat for best quality.',
+                      )
+                    : t('。', '.')}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
           <div className="flex items-center gap-1 min-w-0">
             {/* Active prompt template trigger (shows active template icon) */}
             <button
@@ -1124,6 +1124,7 @@ export function PromptBar({
             )}
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

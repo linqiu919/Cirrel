@@ -47,6 +47,8 @@ import {
   CONTEXT_WINDOW_MAX,
   CONTEXT_WINDOW_MIN,
   CONTEXT_WINDOW_PRESETS,
+  DEEPSEEK_DEFAULT_PROFILE_ID,
+  DEEPSEEK_PROTOCOL_URLS,
   DEFAULT_GLOBAL_SYSTEM_PROMPT,
   DEFAULT_MAX_OUTPUT_TOKENS,
   FONT_SIZE_OPTIONS,
@@ -60,6 +62,8 @@ import {
   UI_LANGUAGE_OPTIONS,
   formatCharPreset,
   formatTokenPreset,
+  getAllowedProtocolsForProfile,
+  isDeepSeekOfficialUrl,
 } from '../lib/defaults';
 import { formatWindowLabel, inferModelContextWindow } from '../lib/contextUsage';
 import {
@@ -233,19 +237,43 @@ export function SettingsDrawer({
     if (!draftProfile) return;
     const prevMeta = PROTOCOL_META[draftProfile.protocol];
     const nextMeta = PROTOCOL_META[protocol];
-    const shouldReplaceUrl =
-      !draftProfile.baseUrl.trim() || draftProfile.baseUrl === prevMeta.defaultBaseUrl;
+    const isDeepSeek =
+      draftProfile.id === DEEPSEEK_DEFAULT_PROFILE_ID ||
+      isDeepSeekOfficialUrl(draftProfile.baseUrl);
+    const trimmedUrl = draftProfile.baseUrl.trim().replace(/\/+$/, '');
+    const deepseekPrevUrl = DEEPSEEK_PROTOCOL_URLS[draftProfile.protocol];
+    const deepseekNextUrl = DEEPSEEK_PROTOCOL_URLS[protocol];
 
+    let nextBaseUrl = draftProfile.baseUrl;
+    if (isDeepSeek && deepseekNextUrl) {
+      const isKnownDefaultUrl =
+        !trimmedUrl ||
+        trimmedUrl === prevMeta.defaultBaseUrl ||
+        trimmedUrl === deepseekPrevUrl ||
+        Object.values(DEEPSEEK_PROTOCOL_URLS).includes(trimmedUrl);
+      if (isKnownDefaultUrl) {
+        nextBaseUrl = deepseekNextUrl;
+      }
+    } else {
+      const shouldReplaceUrl = !trimmedUrl || trimmedUrl === prevMeta.defaultBaseUrl;
+      if (shouldReplaceUrl) {
+        nextBaseUrl = nextMeta.defaultBaseUrl;
+      }
+    }
+
+    const keepDeepSeekModels = isDeepSeek && Boolean(deepseekNextUrl);
     setTestResult(null);
-    setFetchedModels([]);
+    if (!keepDeepSeekModels) {
+      setFetchedModels([]);
+      setShowModelList(false);
+    }
     setFetchModelsError(null);
-    setShowModelList(false);
     setModelSearch('');
     setDraftProfile({
       ...draftProfile,
       protocol,
-      baseUrl: shouldReplaceUrl ? nextMeta.defaultBaseUrl : draftProfile.baseUrl,
-      availableModels: undefined,
+      baseUrl: nextBaseUrl,
+      availableModels: keepDeepSeekModels ? draftProfile.availableModels : undefined,
       temperature:
         protocol === 'anthropic'
           ? Math.min(1, draftProfile.temperature)
@@ -267,7 +295,11 @@ export function SettingsDrawer({
       name: trimmedName,
       model: trimmedModel,
       baseUrl:
-        draftProfile.baseUrl.trim() || PROTOCOL_META[draftProfile.protocol].defaultBaseUrl,
+        draftProfile.baseUrl.trim() ||
+        (draftProfile.id === DEEPSEEK_DEFAULT_PROFILE_ID
+          ? DEEPSEEK_PROTOCOL_URLS[draftProfile.protocol]
+          : undefined) ||
+        PROTOCOL_META[draftProfile.protocol].defaultBaseUrl,
       apiKey: draftProfile.apiKey.trim(),
       maxTokens: Math.min(
         MAX_OUTPUT_TOKENS_MAX,
@@ -932,35 +964,70 @@ export function SettingsDrawer({
                                         >
                                           {t('接口协议', 'Protocol')}
                                         </label>
-                                        <div className="grid grid-cols-3 gap-1.5">
-                                          {(['openai', 'anthropic', 'gemini'] as const).map(
-                                            (proto) => {
-                                              const isProto = draftProfile.protocol === proto;
-                                              return (
-                                                <button
-                                                  key={proto}
-                                                  type="button"
-                                                  onClick={() => handleProtocolChange(proto)}
-                                                  className="fm-pressable py-1.5 rounded-[8px] border text-[12px] cursor-pointer"
-                                                  style={{
-                                                    backgroundColor: isProto
-                                                      ? 'var(--accent-soft)'
-                                                      : 'var(--bg-surface)',
-                                                    borderColor: isProto
-                                                      ? 'var(--accent-border)'
-                                                      : 'var(--border-subtle)',
-                                                    color: isProto
-                                                      ? 'var(--text-primary)'
-                                                      : 'var(--text-secondary)',
-                                                    fontWeight: isProto ? 600 : 500,
-                                                  }}
-                                                >
-                                                  {PROTOCOL_META[proto].shortLabel}
-                                                </button>
-                                              );
-                                            },
-                                          )}
-                                        </div>
+                                        {(() => {
+                                          const baseProtocols = getAllowedProtocolsForProfile(
+                                            draftProfile.id,
+                                          );
+                                          const protocols = baseProtocols.includes(
+                                            draftProfile.protocol,
+                                          )
+                                            ? baseProtocols
+                                            : [...baseProtocols, draftProfile.protocol];
+
+                                          if (protocols.length === 1) {
+                                            const onlyProto = protocols[0];
+                                            return (
+                                              <div
+                                                className="px-2.5 py-1.5 rounded-[8px] border text-[12px] font-medium"
+                                                style={{
+                                                  backgroundColor: 'var(--accent-soft)',
+                                                  borderColor: 'var(--accent-border)',
+                                                  color: 'var(--text-primary)',
+                                                }}
+                                              >
+                                                {isZh
+                                                  ? PROTOCOL_META[onlyProto].label
+                                                  : PROTOCOL_META[onlyProto].labelEn}
+                                              </div>
+                                            );
+                                          }
+
+                                          return (
+                                            <div
+                                              className={`grid gap-1.5 ${
+                                                protocols.length === 2
+                                                  ? 'grid-cols-2'
+                                                  : 'grid-cols-3'
+                                              }`}
+                                            >
+                                              {protocols.map((proto) => {
+                                                const isProto = draftProfile.protocol === proto;
+                                                return (
+                                                  <button
+                                                    key={proto}
+                                                    type="button"
+                                                    onClick={() => handleProtocolChange(proto)}
+                                                    className="fm-pressable py-1.5 rounded-[8px] border text-[12px] cursor-pointer"
+                                                    style={{
+                                                      backgroundColor: isProto
+                                                        ? 'var(--accent-soft)'
+                                                        : 'var(--bg-surface)',
+                                                      borderColor: isProto
+                                                        ? 'var(--accent-border)'
+                                                        : 'var(--border-subtle)',
+                                                      color: isProto
+                                                        ? 'var(--text-primary)'
+                                                        : 'var(--text-secondary)',
+                                                      fontWeight: isProto ? 600 : 500,
+                                                    }}
+                                                  >
+                                                    {PROTOCOL_META[proto].shortLabel}
+                                                  </button>
+                                                );
+                                              })}
+                                            </div>
+                                          );
+                                        })()}
                                       </div>
 
                                       {/* Base URL */}
@@ -981,6 +1048,9 @@ export function SettingsDrawer({
                                             })
                                           }
                                           placeholder={
+                                            (draftProfile.id === DEEPSEEK_DEFAULT_PROFILE_ID
+                                              ? DEEPSEEK_PROTOCOL_URLS[draftProfile.protocol]
+                                              : undefined) ||
                                             PROTOCOL_META[draftProfile.protocol].defaultBaseUrl
                                           }
                                           className="w-full rounded-[8px] border px-2.5 py-1.5 text-[12px] font-mono-tabular outline-none focus:border-[var(--accent)]"
@@ -2490,8 +2560,8 @@ export function SettingsDrawer({
                       </div>
                       <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         {t(
-                          '支持最高 1M 字符提取以适配超长上下文模型，超出上限将在段落边界平滑截断。',
-                          'Supports up to 1M chars for long-context models; trims cleanly at paragraph boundaries.',
+                          '支持最高 500k 字符提取，超出上限将在段落边界平滑截断。',
+                          'Supports up to 500k chars; trims cleanly at paragraph boundaries.',
                         )}
                       </div>
                     </div>

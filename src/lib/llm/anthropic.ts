@@ -171,6 +171,7 @@ export async function streamAnthropic(
 
 export async function testAnthropic(profile: ProviderProfile, signal: AbortSignal): Promise<Response> {
   const endpoint = resolveEndpoint(profile.baseUrl);
+  const isDeepSeek = /deepseek/i.test(profile.baseUrl) || /deepseek/i.test(profile.model);
   return fetch(endpoint, {
     method: 'POST',
     headers: buildHeaders(profile),
@@ -179,6 +180,7 @@ export async function testAnthropic(profile: ProviderProfile, signal: AbortSigna
       max_tokens: 8,
       messages: [{ role: 'user', content: 'ping' }],
       stream: false,
+      ...(isDeepSeek ? { thinking: { type: 'disabled' } } : {}),
     }),
     signal,
   });
@@ -189,17 +191,35 @@ export async function fetchAnthropicModels(
   signal: AbortSignal,
 ): Promise<FetchedModelItem[]> {
   const endpoint = resolveModelsEndpoint(profile.baseUrl);
-  const res = await fetch(endpoint, {
+  let res = await fetch(endpoint, {
     method: 'GET',
     headers: buildHeaders(profile),
     signal,
   });
+
+  // DeepSeek exposes /models at the root host rather than under /anthropic/v1/models
+  if (
+    !res.ok &&
+    res.status === 404 &&
+    /^https?:\/\/api\.deepseek\.com(\/|$)/i.test(profile.baseUrl.trim())
+  ) {
+    const headers: Record<string, string> = {};
+    if (profile.apiKey.trim()) {
+      headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
+    }
+    res = await fetch('https://api.deepseek.com/models', {
+      method: 'GET',
+      headers,
+      signal,
+    });
+  }
+
   if (!res.ok) {
     throw new Error(await extractErrorMessage(res));
   }
 
   const json = (await res.json()) as {
-    data?: Array<{ id?: string; display_name?: string }>;
+    data?: Array<{ id?: string; display_name?: string; name?: string }>;
   };
   const rawList = Array.isArray(json.data) ? json.data : [];
   const seen = new Set<string>();
@@ -208,9 +228,10 @@ export async function fetchAnthropicModels(
     const id = (item.id || '').trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
+    const label = item.display_name || item.name;
     models.push({
       id,
-      label: item.display_name && item.display_name !== id ? item.display_name : undefined,
+      label: label && label !== id ? label : undefined,
     });
   }
   return models;

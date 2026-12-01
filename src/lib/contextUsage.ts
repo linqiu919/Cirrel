@@ -84,7 +84,7 @@ export function inferModelContextWindow(model: string, protocol: LLMProtocol): n
   if (base.includes('gpt-3.5')) return 16385;
 
   // DeepSeek
-  if (/deepseek-v[4-9]/.test(base)) return 1048576;
+  if (/deepseek-(?:v[4-9]|flash)/.test(base)) return 1048576;
   if (base.includes('deepseek')) return 131072;
 
   // Qwen / Tongyi

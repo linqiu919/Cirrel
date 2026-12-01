@@ -134,7 +134,44 @@ export const DEFAULT_GLOBAL_SYSTEM_PROMPT = [
 
 export const DEFAULT_MAX_OUTPUT_TOKENS = 16384; // 16k (avoids 402 pre-hold failures on pay-as-you-go gateways)
 
+export const DEEPSEEK_DEFAULT_PROFILE_ID = 'profile-deepseek-default';
+
+export const DEEPSEEK_PROTOCOL_URLS: Partial<Record<LLMProtocol, string>> = {
+  openai: 'https://api.deepseek.com',
+  anthropic: 'https://api.deepseek.com/anthropic',
+};
+
+export const BUILTIN_PROFILE_PROTOCOLS: Record<string, LLMProtocol[]> = {
+  [DEEPSEEK_DEFAULT_PROFILE_ID]: ['openai', 'anthropic'],
+  'profile-openai-default': ['openai'],
+  'profile-anthropic-default': ['anthropic'],
+  'profile-gemini-default': ['gemini'],
+};
+
+export function getAllowedProtocolsForProfile(profileId: string): LLMProtocol[] {
+  return BUILTIN_PROFILE_PROTOCOLS[profileId] ?? ['openai', 'anthropic', 'gemini'];
+}
+
+export function isDeepSeekOfficialUrl(baseUrl: string): boolean {
+  return /^https?:\/\/api\.deepseek\.com(\/|$)/i.test(baseUrl.trim());
+}
+
 export const DEFAULT_PROFILES: ProviderProfile[] = [
+  {
+    id: DEEPSEEK_DEFAULT_PROFILE_ID,
+    name: 'DeepSeek',
+    protocol: 'openai',
+    baseUrl: DEEPSEEK_PROTOCOL_URLS.openai!,
+    apiKey: '',
+    model: 'deepseek-flash',
+    temperature: 0.3,
+    maxTokens: DEFAULT_MAX_OUTPUT_TOKENS,
+    thinkingEnabled: false,
+    availableModels: [
+      { id: 'deepseek-flash', label: 'DeepSeek-V4.1-Flash' },
+      { id: 'deepseek-v4-pro', label: 'DeepSeek-V4-Pro' },
+    ],
+  },
   {
     id: 'profile-openai-default',
     name: 'OpenAI',
@@ -256,8 +293,8 @@ export const CONTEXT_WINDOW_PRESETS = [
 ] as const;
 
 export const CONTEXT_CHAR_MIN = 20000;
-export const CONTEXT_CHAR_MAX = 1000000;
-export const CONTEXT_CHAR_PRESETS = [60000, 200000, 500000, 1000000] as const;
+export const CONTEXT_CHAR_MAX = 500000;
+export const CONTEXT_CHAR_PRESETS = [60000, 150000, 300000, 500000] as const;
 
 export function formatTokenPreset(val: number): string {
   if (val >= 1048576 && val % 1048576 === 0) return `${val / 1048576}M`;

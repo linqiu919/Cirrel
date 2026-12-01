@@ -1,12 +1,17 @@
 import {
+  CONTEXT_CHAR_MAX,
+  CONTEXT_CHAR_MIN,
+  DEEPSEEK_DEFAULT_PROFILE_ID,
   DEFAULT_PROFILES,
   DEFAULT_SETTINGS,
   LEGACY_DEFAULT_MODELS,
   isLocalEndpoint,
+  isProfileConfigured,
 } from './defaults';
 import type { AppSettings, ProviderProfile, TabSession } from '../types';
 
 const SETTINGS_KEY = 'zephyr:settings:v1';
+const SEEDED_PRESETS_KEY = 'zephyr:seeded-presets:v1';
 const SESSIONS_KEY = 'zephyr:sessions:v1';
 const MAX_CACHED_SESSIONS = 15;
 
@@ -30,27 +35,65 @@ export function makeSessionKey(tabId: number, url: string): string {
 }
 
 export async function loadSettings(): Promise<AppSettings> {
-  const raw = await chrome.storage.local.get(SETTINGS_KEY);
+  const raw = await chrome.storage.local.get([SETTINGS_KEY, SEEDED_PRESETS_KEY]);
   const stored = raw[SETTINGS_KEY] as Partial<AppSettings> | undefined;
+  const seededList = Array.isArray(raw[SEEDED_PRESETS_KEY])
+    ? (raw[SEEDED_PRESETS_KEY] as string[])
+    : [];
+  const seeded = new Set(seededList);
+
   if (!stored) {
+    if (!seeded.has(DEEPSEEK_DEFAULT_PROFILE_ID)) {
+      seeded.add(DEEPSEEK_DEFAULT_PROFILE_ID);
+      await chrome.storage.local.set({ [SEEDED_PRESETS_KEY]: Array.from(seeded) });
+    }
     return structuredClone(DEFAULT_SETTINGS);
   }
-  const profiles =
+
+  let profiles =
     Array.isArray(stored.profiles) && stored.profiles.length > 0
       ? sanitizeProfiles(stored.profiles)
       : structuredClone(DEFAULT_PROFILES);
 
-  const activeProfileId = profiles.some((p) => p.id === stored.activeProfileId)
+  let activeProfileId = profiles.some((p) => p.id === stored.activeProfileId)
     ? stored.activeProfileId!
     : profiles[0].id;
 
-  return {
+  let needsPersist = false;
+  if (!seeded.has(DEEPSEEK_DEFAULT_PROFILE_ID)) {
+    seeded.add(DEEPSEEK_DEFAULT_PROFILE_ID);
+    const deepseekPreset = DEFAULT_PROFILES.find((p) => p.id === DEEPSEEK_DEFAULT_PROFILE_ID);
+    if (deepseekPreset && !profiles.some((p) => p.id === DEEPSEEK_DEFAULT_PROFILE_ID)) {
+      profiles = [structuredClone(deepseekPreset), ...profiles];
+      const currentActive = profiles.find((p) => p.id === activeProfileId);
+      if (!currentActive || !isProfileConfigured(currentActive)) {
+        activeProfileId = DEEPSEEK_DEFAULT_PROFILE_ID;
+      }
+      needsPersist = true;
+    }
+    await chrome.storage.local.set({ [SEEDED_PRESETS_KEY]: Array.from(seeded) });
+  }
+
+  const rawMaxChars =
+    typeof stored.contextMaxChars === 'number' && Number.isFinite(stored.contextMaxChars)
+      ? stored.contextMaxChars
+      : DEFAULT_SETTINGS.contextMaxChars;
+  const contextMaxChars = Math.min(CONTEXT_CHAR_MAX, Math.max(CONTEXT_CHAR_MIN, rawMaxChars));
+
+  const resolved: AppSettings = {
     ...DEFAULT_SETTINGS,
     ...stored,
     profiles,
     activeProfileId,
+    contextMaxChars,
     customPrompts: Array.isArray(stored.customPrompts) ? stored.customPrompts : [],
   };
+
+  if (needsPersist || contextMaxChars !== stored.contextMaxChars) {
+    await chrome.storage.local.set({ [SETTINGS_KEY]: resolved });
+  }
+
+  return resolved;
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
@@ -68,11 +111,17 @@ export function subscribeSettings(listener: (next: AppSettings) => void): () => 
     const activeProfileId = profiles.some((p) => p.id === stored.activeProfileId)
       ? stored.activeProfileId!
       : profiles[0].id;
+    const rawMaxChars =
+      typeof stored.contextMaxChars === 'number' && Number.isFinite(stored.contextMaxChars)
+        ? stored.contextMaxChars
+        : DEFAULT_SETTINGS.contextMaxChars;
+    const contextMaxChars = Math.min(CONTEXT_CHAR_MAX, Math.max(CONTEXT_CHAR_MIN, rawMaxChars));
     listener({
       ...DEFAULT_SETTINGS,
       ...stored,
       profiles,
       activeProfileId,
+      contextMaxChars,
       customPrompts: Array.isArray(stored.customPrompts) ? stored.customPrompts : [],
     });
   };

@@ -245,11 +245,18 @@ export async function testOpenAI(profile: ProviderProfile, signal: AbortSignal):
   }
 
   const reasoning = isReasoningSeries(profile.model);
+  const deepseek = isDeepSeekProfile(profile);
   const body: Record<string, unknown> = {
     model: profile.model,
     messages: [{ role: 'user', content: 'ping' }],
     stream: false,
-    ...(reasoning ? { max_completion_tokens: 16 } : { max_tokens: 8, temperature: 0 }),
+    ...(reasoning
+      ? { max_completion_tokens: 16 }
+      : {
+          max_tokens: 8,
+          temperature: 0,
+          ...(deepseek ? { thinking: { type: 'disabled' } } : {}),
+        }),
   };
 
   return fetch(endpoint, {
