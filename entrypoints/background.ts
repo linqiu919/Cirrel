@@ -1,4 +1,9 @@
 import { fetchProviderModels, streamLLM, testProviderConnection } from '../src/lib/llm';
+import {
+  extractYouTubeVideo,
+  parseYouTubeVideoId,
+  type YouTubeMainWorldSnapshot,
+} from '../src/lib/extractors/youtube';
 import type {
   PageContext,
   ProviderProfile,
@@ -22,7 +27,95 @@ function isRestrictedUrl(url?: string): boolean {
   return RESTRICTED_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
-async function extractFromTab(tab: chrome.tabs.Tab, maxChars: number): Promise<PageContext> {
+/**
+ * Runs inside the YouTube tab's MAIN world to read SPA-fresh player metadata
+ * and caption track lists safely (verified against targetVideoId).
+ */
+function readYouTubeMainWorldSnapshot(targetVideoId: string): YouTubeMainWorldSnapshot {
+  const out: YouTubeMainWorldSnapshot = {};
+  try {
+    const w = window as unknown as {
+      ytInitialPlayerResponse?: {
+        videoDetails?: {
+          videoId?: string;
+          title?: string;
+          author?: string;
+          lengthSeconds?: string;
+          shortDescription?: string;
+        };
+        captions?: {
+          playerCaptionsTracklistRenderer?: {
+            captionTracks?: YouTubeMainWorldSnapshot['captionTracks'];
+          };
+        };
+      };
+      ytcfg?: { get?: (key: string) => unknown };
+    };
+
+    const playerEl = document.getElementById('movie_player') as
+      | (HTMLElement & {
+          getPlayerResponse?: () => typeof w.ytInitialPlayerResponse;
+        })
+      | null;
+
+    let playerRes = playerEl?.getPlayerResponse?.();
+    if (!playerRes || playerRes?.videoDetails?.videoId !== targetVideoId) {
+      if (w.ytInitialPlayerResponse?.videoDetails?.videoId === targetVideoId) {
+        playerRes = w.ytInitialPlayerResponse;
+      } else {
+        playerRes = undefined;
+      }
+    }
+
+    if (playerRes?.videoDetails) {
+      out.videoId = playerRes.videoDetails.videoId;
+      out.title = playerRes.videoDetails.title;
+      out.author = playerRes.videoDetails.author;
+      out.description = playerRes.videoDetails.shortDescription;
+      const dur = Number(playerRes.videoDetails.lengthSeconds);
+      if (Number.isFinite(dur) && dur > 0) out.durationSec = dur;
+    }
+
+    const tracks = playerRes?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+    if (Array.isArray(tracks) && tracks.length > 0) {
+      out.captionTracks = tracks;
+    }
+
+    const apiKey = w.ytcfg?.get?.('INNERTUBE_API_KEY');
+    if (typeof apiKey === 'string' && apiKey) {
+      out.apiKey = apiKey;
+    }
+
+    // Optional fallback: if the user already opened YouTube's transcript panel in DOM
+    const segNodes = document.querySelectorAll('ytd-transcript-segment-renderer');
+    if (segNodes.length > 0) {
+      const cues: NonNullable<YouTubeMainWorldSnapshot['domTranscriptCues']> = [];
+      segNodes.forEach((node) => {
+        const tsText = node.querySelector('.segment-timestamp')?.textContent?.trim() || '';
+        const bodyText = node.querySelector('.segment-text')?.textContent?.trim() || '';
+        const parts = tsText.split(':').map((n) => Number(n));
+        if (!bodyText || parts.some((n) => !Number.isFinite(n))) return;
+        const sec =
+          parts.length === 3
+            ? parts[0] * 3600 + parts[1] * 60 + parts[2]
+            : parts.length === 2
+              ? parts[0] * 60 + parts[1]
+              : 0;
+        cues.push({ start: sec, end: sec + 3, text: bodyText });
+      });
+      if (cues.length > 0) out.domTranscriptCues = cues;
+    }
+  } catch {
+    // Ignore isolated read errors; InnerTube fallback will still run in background
+  }
+  return out;
+}
+
+async function extractFromTab(
+  tab: chrome.tabs.Tab,
+  maxChars: number,
+  preferredLang?: string,
+): Promise<PageContext> {
   const tabId = tab.id ?? -1;
   const url = tab.url || '';
   const title = tab.title || '未命名页面';
@@ -41,6 +134,41 @@ async function extractFromTab(tab: chrome.tabs.Tab, maxChars: number): Promise<P
       restricted: true,
       error: '当前页面为浏览器受限页面，无法自动读取正文，但你仍可直接粘贴文本提问。',
     };
+  }
+
+  // Dedicated YouTube transcript pipeline (MAIN-world metadata + background InnerTube extraction)
+  const ytVideoId = parseYouTubeVideoId(url);
+  if (ytVideoId) {
+    let snapshot: YouTubeMainWorldSnapshot | null = null;
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: readYouTubeMainWorldSnapshot,
+        args: [ytVideoId],
+      });
+      snapshot = (results?.[0]?.result as YouTubeMainWorldSnapshot | undefined) ?? null;
+    } catch {
+      snapshot = null;
+    }
+
+    try {
+      const ytPage = await extractYouTubeVideo({
+        url,
+        videoId: ytVideoId,
+        maxChars,
+        tabTitle: title,
+        preferredLang,
+        snapshot,
+      });
+      return {
+        ...ytPage,
+        tabId,
+        favIconUrl: tab.favIconUrl,
+      };
+    } catch {
+      // Fall through to generic page content extraction if YouTube pipeline fails unexpectedly
+    }
   }
 
   const sendExtract = async () =>
@@ -226,6 +354,8 @@ export default defineBackground(() => {
     if (message.type === 'ZEPHYR_EXTRACT_ACTIVE_TAB') {
       const maxChars = typeof message.maxChars === 'number' ? message.maxChars : 60000;
       const targetTabId = typeof message.tabId === 'number' ? message.tabId : undefined;
+      const preferredLang =
+        typeof message.preferredLang === 'string' ? message.preferredLang : undefined;
 
       (async () => {
         let tab: chrome.tabs.Tab | undefined;
@@ -250,7 +380,7 @@ export default defineBackground(() => {
             error: '未检测到活动标签页',
           } satisfies PageContext;
         }
-        return extractFromTab(tab, maxChars);
+        return extractFromTab(tab, maxChars, preferredLang);
       })()
         .then(sendResponse)
         .catch((err) =>
@@ -274,14 +404,53 @@ export default defineBackground(() => {
       const tabId = message.tabId as number;
       const index = message.index as number;
       const snippet = message.snippet as string | undefined;
+      const seekTime = typeof message.seekTime === 'number' ? message.seekTime : undefined;
+      const payload = {
+        type: 'ZEPHYR_SCROLL_HIGHLIGHT',
+        index,
+        snippet,
+        seekTime,
+      };
       chrome.tabs
-        .sendMessage(tabId, {
-          type: 'ZEPHYR_SCROLL_HIGHLIGHT',
-          index,
-          snippet,
-        })
-        .then(() => sendResponse({ ok: true }))
-        .catch(() => sendResponse({ ok: false }));
+        .sendMessage(tabId, payload)
+        .then((res) => sendResponse(res ?? { ok: true }))
+        .catch(async () => {
+          try {
+            await chrome.scripting.executeScript({
+              target: { tabId },
+              files: ['content-scripts/content.js'],
+            });
+            const retry = await chrome.tabs.sendMessage(tabId, payload);
+            sendResponse(retry ?? { ok: true });
+          } catch {
+            sendResponse({ ok: false });
+          }
+        });
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_SEEK_VIDEO') {
+      const tabId = message.tabId as number;
+      const seconds = message.seconds as number;
+      const payload = {
+        type: 'ZEPHYR_SEEK_VIDEO',
+        seconds,
+      };
+      chrome.tabs
+        .sendMessage(tabId, payload)
+        .then((res) => sendResponse(res ?? { ok: true }))
+        .catch(async () => {
+          try {
+            await chrome.scripting.executeScript({
+              target: { tabId },
+              files: ['content-scripts/content.js'],
+            });
+            const retry = await chrome.tabs.sendMessage(tabId, payload);
+            sendResponse(retry ?? { ok: true });
+          } catch {
+            sendResponse({ ok: false });
+          }
+        });
       return true;
     }
 

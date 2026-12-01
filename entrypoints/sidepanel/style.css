@@ -23,6 +23,10 @@
   --card-active-shadow: 0 0 0 3px rgba(24, 27, 34, 0.12), 0 6px 18px -4px rgba(24, 27, 34, 0.14);
   --cite-bg: rgba(30, 41, 59, 0.08);
   --cite-fg: #334155;
+  --seek-bg: rgba(37, 99, 235, 0.09);
+  --seek-bg-hover: rgba(37, 99, 235, 0.16);
+  --seek-fg: #1d4ed8;
+  --seek-border: rgba(37, 99, 235, 0.22);
   --switch-on-bg: #181b22;
   --switch-on-thumb: #ffffff;
   --switch-off-bg: rgba(20, 22, 28, 0.18);
@@ -82,6 +86,10 @@
   --card-active-shadow: 0 0 0 3px rgba(242, 243, 247, 0.15), 0 8px 22px -4px rgba(0, 0, 0, 0.55);
   --cite-bg: rgba(226, 232, 240, 0.11);
   --cite-fg: #cbd5e1;
+  --seek-bg: rgba(96, 165, 250, 0.14);
+  --seek-bg-hover: rgba(96, 165, 250, 0.24);
+  --seek-fg: #60a5fa;
+  --seek-border: rgba(96, 165, 250, 0.28);
   --switch-on-bg: #e8eaf0;
   --switch-on-thumb: #12141a;
   --switch-off-bg: rgba(255, 255, 255, 0.18);
@@ -139,6 +147,10 @@
     --card-active-shadow: 0 0 0 3px rgba(242, 243, 247, 0.15), 0 8px 22px -4px rgba(0, 0, 0, 0.55);
     --cite-bg: rgba(226, 232, 240, 0.11);
     --cite-fg: #cbd5e1;
+    --seek-bg: rgba(96, 165, 250, 0.14);
+    --seek-bg-hover: rgba(96, 165, 250, 0.24);
+    --seek-fg: #60a5fa;
+    --seek-border: rgba(96, 165, 250, 0.28);
     --switch-on-bg: #e8eaf0;
     --switch-on-thumb: #12141a;
     --switch-off-bg: rgba(255, 255, 255, 0.18);
@@ -210,6 +222,16 @@ body,
 
 .fm-pressable:hover:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+.zephyr-seek-pill {
+  background-color: var(--seek-bg);
+  color: var(--seek-fg);
+  border: 1px solid var(--seek-border);
+}
+
+.zephyr-seek-pill:hover {
+  background-color: var(--seek-bg-hover);
 }
 
 /* Shimmer text for Beautiful UI Pixel Loader */

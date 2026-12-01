@@ -59,6 +59,25 @@ export interface PageParagraph {
   index: number;
   text: string;
   tag: string;
+  /** Video cue start time in seconds (present for video transcripts) */
+  startTime?: number;
+  /** Video cue end time in seconds */
+  endTime?: number;
+}
+
+export type VideoPlatform = 'bilibili' | 'youtube';
+export type VideoSubtitleSource = 'manual' | 'ai' | 'auto' | 'description' | 'none';
+export type VideoSubtitleIssue = 'login_required' | 'no_subtitles' | 'fetch_failed';
+
+export interface VideoMeta {
+  platform: VideoPlatform;
+  videoId: string;
+  author?: string;
+  durationSec?: number;
+  partLabel?: string;
+  subtitleSource: VideoSubtitleSource;
+  subtitleLang?: string;
+  issue?: VideoSubtitleIssue;
 }
 
 export interface PageContext {
@@ -74,6 +93,8 @@ export interface PageContext {
   charCount: number;
   truncated: boolean;
   extractedAt: number;
+  contentType?: 'article' | 'video';
+  video?: VideoMeta;
   restricted?: boolean;
   error?: string;
 }

@@ -1,4 +1,5 @@
 import { BUILTIN_PROMPTS } from './defaults';
+import { formatTimestamp } from './extractors/common';
 import { INTELLIGENT_UI_SYSTEM_PROMPT } from './iui';
 import type { PageContext, PromptTemplate } from '../types';
 
@@ -21,7 +22,13 @@ export function normalizeSlashCommand(input?: string): string | undefined {
 
 export function formatNumberedPageContent(page: PageContext): string {
   if (page.paragraphs.length > 0) {
-    return page.paragraphs.map((p) => `[${p.index}] ${p.text}`).join('\n\n');
+    return page.paragraphs
+      .map((p) =>
+        typeof p.startTime === 'number'
+          ? `[${p.index}] [${formatTimestamp(p.startTime)}] ${p.text}`
+          : `[${p.index}] ${p.text}`,
+      )
+      .join('\n\n');
   }
   return page.content;
 }
@@ -61,22 +68,60 @@ export function buildSystemPromptWithContext(
   ];
 
   if (page && includePageContent && !page.restricted && page.content.trim()) {
-    const metaLines = [
-      `网页标题：${page.title}`,
-      `网页链接：${page.url}`,
-      page.byline ? `作者/来源：${page.byline}` : '',
-      page.truncated ? '说明：原网页较长，以下正文已按上限截断。' : '',
-    ].filter(Boolean);
+    const isVideo = page.contentType === 'video' && Boolean(page.video);
 
-    sections.push(
-      [
-        '--- 当前浏览网页上下文 ---',
-        ...metaLines,
-        '',
-        formatNumberedPageContent(page),
-        '--- 网页上下文结束 ---',
-      ].join('\n'),
-    );
+    if (isVideo && page.video) {
+      const sourceLabelMap = {
+        manual: '人工字幕（CC）',
+        ai: '平台 AI 字幕',
+        auto: '自动生成字幕（ASR）',
+        description: '仅视频简介与元信息（暂无字幕）',
+        none: '暂无字幕',
+      } as const;
+
+      const metaLines = [
+        `视频平台：${page.video.platform === 'bilibili' ? 'Bilibili' : 'YouTube'}`,
+        `视频标题：${page.title}`,
+        `视频链接：${page.url}`,
+        page.video.author ? `UP主/频道：${page.video.author}` : '',
+        page.video.durationSec ? `视频时长：${formatTimestamp(page.video.durationSec)}` : '',
+        page.video.partLabel ? `当前分P：${page.video.partLabel}` : '',
+        `文本来源：${sourceLabelMap[page.video.subtitleSource]}${page.video.subtitleLang ? ` (${page.video.subtitleLang})` : ''}`,
+        page.truncated ? '说明：视频字幕较长，以下内容已按上限截断。' : '',
+      ].filter(Boolean);
+
+      sections.push(
+        [
+          '视频内容处理规则：',
+          '- 以下正文来自视频字幕（可能偏口语化或含少量语音识别误差），请结合语境自动顺滑并按主题/章节逻辑提炼核心观点。',
+          '- 每段已标注段落角标 [n] 与时间戳 [mm:ss]；归纳具体片段时优先保留角标 [n] 或时间戳 [mm:ss]，用户点击后可直接跳转对应视频画面。',
+          '- 若使用 Intelligent UI 的 timeline 组件梳理视频章节，请将每个节点的 step 字段设为对应起点时间戳（如 "01:20"）。',
+          '',
+          '--- 当前观看视频上下文 ---',
+          ...metaLines,
+          '',
+          formatNumberedPageContent(page),
+          '--- 视频上下文结束 ---',
+        ].join('\n'),
+      );
+    } else {
+      const metaLines = [
+        `网页标题：${page.title}`,
+        `网页链接：${page.url}`,
+        page.byline ? `作者/来源：${page.byline}` : '',
+        page.truncated ? '说明：原网页较长，以下正文已按上限截断。' : '',
+      ].filter(Boolean);
+
+      sections.push(
+        [
+          '--- 当前浏览网页上下文 ---',
+          ...metaLines,
+          '',
+          formatNumberedPageContent(page),
+          '--- 网页上下文结束 ---',
+        ].join('\n'),
+      );
+    }
   }
 
   // Place Intelligent UI spec AFTER webpage context so long pages don't bury the schema (recency anchor)

@@ -9,6 +9,7 @@ import {
   ThumbsUp,
   ThumbsDown,
   MessageSquarePlus,
+  Play,
   X,
 } from 'lucide-react';
 import type {
@@ -24,10 +25,12 @@ import type {
 } from '../../types';
 import { EASE_FUNCTIONAL, LIST_ITEM_VARIANTS, SPRING_SNAPPY } from '../../lib/motion';
 import { useI18n } from '../../lib/i18n';
+import { formatTimestamp, parseTimestampToSeconds } from '../../lib/extractors/common';
 
 interface SharedWidgetCallbacks {
   paragraphMap: Map<number, PageParagraph>;
   onCiteClick: (index: number, snippet?: string) => void;
+  onSeekVideo?: (seconds: number) => void;
   onAsk: (question: string) => void;
 }
 
@@ -43,6 +46,8 @@ function CitePill({
   const { isZh } = useI18n();
   if (!index) return null;
   const para = paragraphMap.get(index);
+  const hasTimestamp = typeof para?.startTime === 'number';
+  const tsLabel = hasTimestamp ? formatTimestamp(para!.startTime!) : null;
   return (
     <button
       type="button"
@@ -51,21 +56,34 @@ function CitePill({
         onCiteClick(index, para?.text);
       }}
       title={
-        para
+        hasTimestamp && tsLabel
           ? isZh
-            ? `定位到原网页第 ${index} 段：${para.text.slice(0, 80)}`
-            : `Jump to paragraph ${index}: ${para.text.slice(0, 80)}`
-          : isZh
-            ? `定位到第 ${index} 段`
-            : `Jump to paragraph ${index}`
+            ? `跳转视频至 ${tsLabel}：${para!.text.slice(0, 80)}`
+            : `Seek video to ${tsLabel}: ${para!.text.slice(0, 80)}`
+          : para
+            ? isZh
+              ? `定位到原网页第 ${index} 段：${para.text.slice(0, 80)}`
+              : `Jump to paragraph ${index}: ${para.text.slice(0, 80)}`
+            : isZh
+              ? `定位到第 ${index} 段`
+              : `Jump to paragraph ${index}`
       }
-      className="fm-pressable inline-flex items-center justify-center px-[5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-semibold leading-tight cursor-pointer shrink-0"
-      style={{
-        backgroundColor: 'var(--cite-bg)',
-        color: 'var(--cite-fg)',
-      }}
+      className={
+        hasTimestamp
+          ? 'fm-pressable zephyr-seek-pill inline-flex items-center justify-center gap-[3px] px-[5.5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-semibold leading-tight cursor-pointer shrink-0'
+          : 'fm-pressable inline-flex items-center justify-center px-[5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-semibold leading-tight cursor-pointer shrink-0'
+      }
+      style={
+        hasTimestamp
+          ? undefined
+          : {
+              backgroundColor: 'var(--cite-bg)',
+              color: 'var(--cite-fg)',
+            }
+      }
     >
-      {index}
+      {hasTimestamp && <Play strokeWidth={2.2} className="w-[8px] h-[8px] fill-current shrink-0" />}
+      <span>{tsLabel ?? index}</span>
     </button>
   );
 }
@@ -441,11 +459,19 @@ function CompareTableCard({ widget }: { widget: IUITableWidget }) {
   );
 }
 
+function extractStepSeekSeconds(step?: string): number | null {
+  if (!step) return null;
+  const match = step.match(/(\d{1,2}:\d{2}(?::\d{2})?)/);
+  if (!match) return null;
+  return parseTimestampToSeconds(match[1]);
+}
+
 /* ---------- 4. Timeline / Steps Card ---------- */
 function TimelineCard({
   widget,
   paragraphMap,
   onCiteClick,
+  onSeekVideo,
   onAsk,
 }: { widget: IUITimelineWidget } & SharedWidgetCallbacks) {
   const { isZh, t } = useI18n();
@@ -461,20 +487,39 @@ function TimelineCard({
       <div className="p-3 space-y-2.5">
         {widget.items.map((item, idx) => {
           const isLast = idx === widget.items.length - 1;
+          const stepLabel = item.step || String(idx + 1);
+          const seekSec = onSeekVideo ? extractStepSeekSeconds(item.step) : null;
+          const isWideStep = stepLabel.length > 2;
           return (
             <div key={`${item.title}-${idx}`} className="group/step relative flex gap-2.5">
               {/* Rail + Badge */}
               <div className="flex flex-col items-center shrink-0">
-                <span
-                  className="w-5 h-5 rounded-full flex items-center justify-center font-mono-tabular text-[10px] font-semibold border"
-                  style={{
-                    backgroundColor: 'var(--bg-subtle)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  {item.step || idx + 1}
-                </span>
+                {seekSec !== null && onSeekVideo ? (
+                  <button
+                    type="button"
+                    onClick={() => onSeekVideo(seekSec)}
+                    title={
+                      isZh
+                        ? `跳转视频至 ${formatTimestamp(seekSec)}`
+                        : `Seek video to ${formatTimestamp(seekSec)}`
+                    }
+                    className="fm-pressable zephyr-seek-pill min-w-5 h-5 px-1.5 rounded-full inline-flex items-center justify-center gap-[3px] font-mono-tabular text-[10px] font-semibold cursor-pointer"
+                  >
+                    <Play strokeWidth={2.2} className="w-[8px] h-[8px] fill-current shrink-0" />
+                    <span>{stepLabel}</span>
+                  </button>
+                ) : (
+                  <span
+                    className={`min-w-5 h-5 ${isWideStep ? 'px-1.5' : 'w-5'} rounded-full flex items-center justify-center font-mono-tabular text-[10px] font-semibold border`}
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    {stepLabel}
+                  </span>
+                )}
                 {!isLast && (
                   <span
                     className="w-[1px] flex-1 my-1"
@@ -875,6 +920,7 @@ interface IntelligentUIBlockProps {
   isClosed: boolean;
   paragraphMap: Map<number, PageParagraph>;
   onCiteClick: (index: number, snippet?: string) => void;
+  onSeekVideo?: (seconds: number) => void;
   onAsk: (question: string) => void;
 }
 
@@ -883,6 +929,7 @@ export function IntelligentUIBlock({
   isClosed,
   paragraphMap,
   onCiteClick,
+  onSeekVideo,
   onAsk,
 }: IntelligentUIBlockProps) {
   const { t } = useI18n();
@@ -902,6 +949,7 @@ export function IntelligentUIBlock({
               widget={widget}
               paragraphMap={paragraphMap}
               onCiteClick={onCiteClick}
+              onSeekVideo={onSeekVideo}
               onAsk={onAsk}
             />
           )}
@@ -910,6 +958,7 @@ export function IntelligentUIBlock({
               widget={widget}
               paragraphMap={paragraphMap}
               onCiteClick={onCiteClick}
+              onSeekVideo={onSeekVideo}
               onAsk={onAsk}
             />
           )}
@@ -919,6 +968,7 @@ export function IntelligentUIBlock({
               widget={widget}
               paragraphMap={paragraphMap}
               onCiteClick={onCiteClick}
+              onSeekVideo={onSeekVideo}
               onAsk={onAsk}
             />
           )}

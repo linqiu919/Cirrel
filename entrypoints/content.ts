@@ -1,4 +1,5 @@
 import { Readability } from '@mozilla/readability';
+import { extractBilibiliVideo, parseBilibiliUrl } from '../src/lib/extractors/bilibili';
 import type { PageParagraph } from '../src/types';
 
 const HIGHLIGHT_STYLE_ID = 'zephyr-citation-highlight-style';
@@ -218,6 +219,48 @@ function scrollAndHighlightParagraph(index: number, snippet?: string) {
   return true;
 }
 
+function findPrimaryVideoElement(): HTMLVideoElement | null {
+  const prioritySelectors = [
+    'video.html5-main-video',
+    '.bpx-player-video-wrap video',
+    '#bilibili-player video',
+    'video',
+  ];
+  for (const selector of prioritySelectors) {
+    const list = Array.from(document.querySelectorAll<HTMLVideoElement>(selector));
+    if (list.length === 0) continue;
+    const active = list.find((v) => v.readyState > 0 && v.getBoundingClientRect().width > 120);
+    if (active) return active;
+    const visible = list.find((v) => v.getBoundingClientRect().width > 120);
+    if (visible) return visible;
+    return list[0];
+  }
+  return null;
+}
+
+function seekVideoTo(seconds: number): boolean {
+  const video = findPrimaryVideoElement();
+  if (!video || !Number.isFinite(seconds)) return false;
+
+  const targetSec = Math.max(0, seconds);
+  try {
+    video.currentTime = targetSec;
+    if (video.paused) {
+      video.play().catch(() => {
+        // Autoplay may be restricted until user interacts with the page
+      });
+    }
+    const rect = video.getBoundingClientRect();
+    const inView = rect.top >= -40 && rect.bottom <= window.innerHeight + 40;
+    if (!inView) {
+      video.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default defineContentScript({
   matches: ['<all_urls>'],
   runAt: 'document_idle',
@@ -232,12 +275,39 @@ export default defineContentScript({
 
       if (message.type === 'ZEPHYR_EXTRACT_CONTENT') {
         const maxChars = typeof message.maxChars === 'number' ? message.maxChars : 60000;
+
+        if (parseBilibiliUrl(window.location.href)) {
+          extractBilibiliVideo(window.location.href, maxChars, document.title)
+            .then((videoResult) => {
+              if (videoResult) {
+                sendResponse(videoResult);
+              } else {
+                sendResponse(extractPageContent(maxChars));
+              }
+            })
+            .catch(() => {
+              sendResponse(extractPageContent(maxChars));
+            });
+          return true;
+        }
+
         const result = extractPageContent(maxChars);
         sendResponse(result);
         return false;
       }
 
+      if (message.type === 'ZEPHYR_SEEK_VIDEO') {
+        const ok = typeof message.seconds === 'number' ? seekVideoTo(message.seconds) : false;
+        sendResponse({ ok });
+        return false;
+      }
+
       if (message.type === 'ZEPHYR_SCROLL_HIGHLIGHT') {
+        if (typeof message.seekTime === 'number') {
+          const ok = seekVideoTo(message.seekTime);
+          sendResponse({ ok });
+          return false;
+        }
         const ok = scrollAndHighlightParagraph(message.index, message.snippet);
         sendResponse({ ok });
         return false;

@@ -11,6 +11,7 @@ import {
   AlertCircle,
   LayoutGrid,
   FileText,
+  Play,
 } from 'lucide-react';
 import type { ChatMessage, PageParagraph } from '../types';
 import { extractFollowUps } from '../lib/prompts';
@@ -21,6 +22,7 @@ import {
 } from '../lib/iui';
 import { LIST_ITEM_VARIANTS } from '../lib/motion';
 import { localizePromptNameById, useI18n } from '../lib/i18n';
+import { formatTimestamp, parseTimestampToSeconds } from '../lib/extractors/common';
 import { PixelLoader } from './PixelLoader';
 import { PromptIcon } from './PromptIcon';
 import { ThinkingTrace } from './ThinkingTrace';
@@ -29,9 +31,11 @@ import { IntelligentUIBlock } from './iui/IntelligentUIBlock';
 interface StreamingMessageProps {
   message: ChatMessage;
   isFirstMessage?: boolean;
+  isVideo?: boolean;
   paragraphs: PageParagraph[];
   showThinkingTrace: boolean;
   onCiteClick: (index: number, snippet?: string) => void;
+  onSeekVideo?: (seconds: number) => void;
   onFollowUpClick: (question: string) => void;
   onRegenerate: (messageId: string) => void;
   onCopy: (text: string) => void;
@@ -42,36 +46,88 @@ function renderTextWithCitations(
   paragraphMap: Map<number, PageParagraph>,
   onCiteClick: (index: number, snippet?: string) => void,
   isZh: boolean,
+  isVideo?: boolean,
+  onSeekVideo?: (seconds: number) => void,
 ): React.ReactNode {
-  const parts = text.split(/(\[\d{1,3}\])/g);
+  const tokenRegex =
+    isVideo && onSeekVideo
+      ? /(\[\d{1,3}\]|\[\d{1,2}:\d{2}(?::\d{2})?\]|[（(]\d{1,2}:\d{2}(?::\d{2})?[)）])/g
+      : /(\[\d{1,3}\])/g;
+
+  const parts = text.split(tokenRegex);
   if (parts.length === 1) return text;
 
   return parts.map((part, i) => {
-    const match = part.match(/^\[(\d{1,3})\]$/);
-    if (!match) return part;
-    const idx = Number(match[1]);
-    const para = paragraphMap.get(idx);
-    if (!para) return part;
+    const idxMatch = part.match(/^\[(\d{1,3})\]$/);
+    if (idxMatch) {
+      const idx = Number(idxMatch[1]);
+      const para = paragraphMap.get(idx);
+      if (!para) return part;
 
-    return (
-      <button
-        key={`${idx}-${i}`}
-        type="button"
-        onClick={() => onCiteClick(idx, para.text)}
-        title={
-          isZh
-            ? `定位到原网页第 ${idx} 段：${para.text.slice(0, 80)}`
-            : `Jump to paragraph ${idx}: ${para.text.slice(0, 80)}`
+      const hasTimestamp = typeof para.startTime === 'number';
+      const tsLabel = hasTimestamp ? formatTimestamp(para.startTime!) : null;
+
+      return (
+        <button
+          key={`${idx}-${i}`}
+          type="button"
+          onClick={() => onCiteClick(idx, para.text)}
+          title={
+            hasTimestamp && tsLabel
+              ? isZh
+                ? `跳转视频至 ${tsLabel}：${para.text.slice(0, 80)}`
+                : `Seek video to ${tsLabel}: ${para.text.slice(0, 80)}`
+              : isZh
+                ? `定位到原网页第 ${idx} 段：${para.text.slice(0, 80)}`
+                : `Jump to paragraph ${idx}: ${para.text.slice(0, 80)}`
+          }
+          className={
+            hasTimestamp
+              ? 'fm-pressable zephyr-seek-pill inline-flex items-center justify-center gap-[3px] align-baseline mx-[2px] px-[6px] py-[1px] rounded-[6px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer'
+              : 'fm-pressable inline-flex items-center justify-center align-baseline mx-[1.5px] px-[5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer hover:brightness-95'
+          }
+          style={
+            hasTimestamp
+              ? undefined
+              : {
+                  backgroundColor: 'var(--cite-bg)',
+                  color: 'var(--cite-fg)',
+                }
+          }
+        >
+          {hasTimestamp && <Play strokeWidth={2.2} className="w-[8.5px] h-[8.5px] fill-current shrink-0" />}
+          <span>{tsLabel ?? idx}</span>
+        </button>
+      );
+    }
+
+    if (isVideo && onSeekVideo) {
+      const tsMatch = part.match(/^[\[(（](\d{1,2}:\d{2}(?::\d{2})?)[\])）]$/);
+      if (tsMatch) {
+        const seconds = parseTimestampToSeconds(tsMatch[1]);
+        if (seconds !== null) {
+          const tsDisplay = formatTimestamp(seconds);
+          return (
+            <button
+              key={`ts-${seconds}-${i}`}
+              type="button"
+              onClick={() => onSeekVideo(seconds)}
+              title={
+                isZh
+                  ? `跳转视频至 ${tsDisplay}`
+                  : `Seek video to ${tsDisplay}`
+              }
+              className="fm-pressable zephyr-seek-pill inline-flex items-center justify-center gap-[3px] align-baseline mx-[2px] px-[6px] py-[1px] rounded-[6px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer"
+            >
+              <Play strokeWidth={2.2} className="w-[8.5px] h-[8.5px] fill-current shrink-0" />
+              <span>{tsDisplay}</span>
+            </button>
+          );
         }
-        className="fm-pressable inline-flex items-center justify-center align-baseline mx-[1.5px] px-[5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer hover:brightness-95"
-        style={{
-          backgroundColor: 'var(--cite-bg)',
-          color: 'var(--cite-fg)',
-        }}
-      >
-        {idx}
-      </button>
-    );
+      }
+    }
+
+    return part;
   });
 }
 
@@ -80,10 +136,12 @@ function injectCitations(
   paragraphMap: Map<number, PageParagraph>,
   onCiteClick: (index: number, snippet?: string) => void,
   isZh: boolean,
+  isVideo?: boolean,
+  onSeekVideo?: (seconds: number) => void,
 ): React.ReactNode {
   return React.Children.map(children, (child) => {
     if (typeof child === 'string') {
-      return renderTextWithCitations(child, paragraphMap, onCiteClick, isZh);
+      return renderTextWithCitations(child, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo);
     }
     if (React.isValidElement<{ children?: React.ReactNode }>(child)) {
       if (child.type === 'code' || child.type === 'pre') {
@@ -91,7 +149,14 @@ function injectCitations(
       }
       if (child.props.children) {
         return React.cloneElement(child, {
-          children: injectCitations(child.props.children, paragraphMap, onCiteClick, isZh),
+          children: injectCitations(
+            child.props.children,
+            paragraphMap,
+            onCiteClick,
+            isZh,
+            isVideo,
+            onSeekVideo,
+          ),
         });
       }
     }
@@ -191,9 +256,11 @@ const REHYPE_PLUGINS = [
 export function StreamingMessage({
   message,
   isFirstMessage = false,
+  isVideo = false,
   paragraphs,
   showThinkingTrace,
   onCiteClick,
+  onSeekVideo,
   onFollowUpClick,
   onRegenerate,
   onCopy,
@@ -343,10 +410,16 @@ export function StreamingMessage({
         rehypePlugins={REHYPE_PLUGINS}
         components={{
           pre: ({ children }) => <CodeBlock onCopy={onCopy}>{children}</CodeBlock>,
-          p: ({ children }) => <p>{injectCitations(children, paragraphMap, onCiteClick, isZh)}</p>,
-          li: ({ children }) => <li>{injectCitations(children, paragraphMap, onCiteClick, isZh)}</li>,
+          p: ({ children }) => (
+            <p>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}</p>
+          ),
+          li: ({ children }) => (
+            <li>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}</li>
+          ),
           blockquote: ({ children }) => (
-            <blockquote>{injectCitations(children, paragraphMap, onCiteClick, isZh)}</blockquote>
+            <blockquote>
+              {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}
+            </blockquote>
           ),
           a: ({ href, children }) => (
             <a
@@ -405,6 +478,7 @@ export function StreamingMessage({
                   isClosed={seg.isClosed}
                   paragraphMap={paragraphMap}
                   onCiteClick={onCiteClick}
+                  onSeekVideo={isVideo ? onSeekVideo : undefined}
                   onAsk={onFollowUpClick}
                 />
               ),

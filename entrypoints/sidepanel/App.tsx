@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   KeyRound,
+  RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import type {
@@ -50,6 +51,7 @@ import {
   subscribeSettings,
 } from '../../src/lib/storage';
 import { SPRING_SNAPPY } from '../../src/lib/motion';
+import { formatTimestamp } from '../../src/lib/extractors/common';
 import { fetchProviderModels } from '../../src/lib/llm';
 import { ContextCard } from '../../src/components/ContextCard';
 import { StreamingMessage } from '../../src/components/StreamingMessage';
@@ -62,6 +64,25 @@ interface PendingTabNotice {
   url: string;
   title: string;
   favIconUrl?: string;
+}
+
+function mapSummaryLanguageToCode(lang: string): string {
+  const lower = lang.toLowerCase();
+  if (lower.includes('中') || lower.includes('zh')) return 'zh';
+  if (lower.includes('en')) return 'en';
+  if (lower.includes('日') || lower.includes('ja')) return 'ja';
+  if (lower.includes('한') || lower.includes('ko')) return 'ko';
+  return 'en';
+}
+
+function normalizeComparableUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    u.hash = '';
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
 }
 
 export default function App() {
@@ -428,7 +449,10 @@ export default function App() {
           ? [
               {
                 id: 'step-context',
-                label: t('已加载网页正文', 'Page content loaded'),
+                label:
+                  page.contentType === 'video'
+                    ? t('已加载视频字幕', 'Video transcript loaded')
+                    : t('已加载网页正文', 'Page content loaded'),
                 detail:
                   localeRef.current === 'zh-CN'
                     ? `${page.paragraphs.length} 段 · ${page.charCount} 字`
@@ -536,6 +560,7 @@ export default function App() {
           type: 'ZEPHYR_EXTRACT_ACTIVE_TAB',
           tabId: opts?.tabId,
           maxChars: curSettings.contextMaxChars,
+          preferredLang: mapSummaryLanguageToCode(curSettings.summaryLanguage),
         })) as PageContext | undefined;
 
         if (!extracted || typeof extracted.tabId !== 'number') {
@@ -577,11 +602,16 @@ export default function App() {
           curSettings.profiles.find((p) => p.id === curSettings.activeProfileId) ||
           curSettings.profiles[0];
 
+        const isVideoWithoutCaptions =
+          extracted.contentType === 'video' &&
+          (extracted.video?.subtitleSource === 'description' ||
+            extracted.video?.subtitleSource === 'none');
+
         const shouldAutoSummarize =
           !extracted.restricted &&
           extracted.charCount > 0 &&
           isProfileConfigured(profile) &&
-          (opts?.forceSummarize || curSettings.autoSummarizeOnOpen);
+          (opts?.forceSummarize || (curSettings.autoSummarizeOnOpen && !isVideoWithoutCaptions));
 
         if (shouldAutoSummarize) {
           const prompts = getAllPrompts(curSettings.customPrompts);
@@ -653,13 +683,19 @@ export default function App() {
     return () => chrome.runtime.onMessage.removeListener(onMessage);
   }, [extractAndSyncTab]);
 
-  // Tab switch / navigation awareness (non-disruptive if user has active chat)
+  // Tab switch / navigation awareness (including SPA URL changes on Bilibili & YouTube)
   useEffect(() => {
+    let debounceTimer: number | undefined;
+
     const handleTabChange = async (tabId: number) => {
       const tab = await chrome.tabs.get(tabId).catch(() => undefined);
       if (!tab?.active || !tab.url) return;
       const curPage = pageRef.current;
-      if (curPage && curPage.tabId === tab.id && curPage.url === tab.url) {
+      if (
+        curPage &&
+        curPage.tabId === tab.id &&
+        normalizeComparableUrl(curPage.url) === normalizeComparableUrl(tab.url)
+      ) {
         setPendingTab(null);
         return;
       }
@@ -676,47 +712,99 @@ export default function App() {
       }
     };
 
+    const scheduleTabChange = (tabId: number, delayMs: number) => {
+      if (debounceTimer !== undefined) {
+        window.clearTimeout(debounceTimer);
+      }
+      if (delayMs <= 0) {
+        handleTabChange(tabId);
+      } else {
+        debounceTimer = window.setTimeout(() => {
+          debounceTimer = undefined;
+          handleTabChange(tabId);
+        }, delayMs);
+      }
+    };
+
     const onActivated = (info: chrome.tabs.OnActivatedInfo) => {
-      handleTabChange(info.tabId);
+      scheduleTabChange(info.tabId, 0);
     };
 
     const onUpdated = (tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => {
-      if (tab.active && changeInfo.status === 'complete' && tab.url) {
-        handleTabChange(tabId);
+      if (!tab.active || !tab.url) return;
+      if (changeInfo.status === 'complete') {
+        scheduleTabChange(tabId, 120);
+      } else if (changeInfo.url) {
+        // SPA navigation (e.g., switching Bilibili part/video or YouTube video without full reload)
+        scheduleTabChange(tabId, 320);
       }
     };
 
     chrome.tabs.onActivated.addListener(onActivated);
     chrome.tabs.onUpdated.addListener(onUpdated);
     return () => {
+      if (debounceTimer !== undefined) {
+        window.clearTimeout(debounceTimer);
+      }
       chrome.tabs.onActivated.removeListener(onActivated);
       chrome.tabs.onUpdated.removeListener(onUpdated);
     };
   }, [extractAndSyncTab]);
 
-  const handleCiteClick = useCallback(
-    async (index: number, snippet?: string) => {
+  const handleSeekVideo = useCallback(
+    async (seconds: number) => {
       const page = pageRef.current;
       if (!page || page.tabId < 0) return;
       const res = (await chrome.runtime
         .sendMessage({
-          type: 'ZEPHYR_HIGHLIGHT_PARAGRAPH',
+          type: 'ZEPHYR_SEEK_VIDEO',
           tabId: page.tabId,
-          index,
-          snippet,
+          seconds,
         })
         .catch(() => ({ ok: false }))) as { ok?: boolean };
       if (!res?.ok) {
         pushToast(
           'info',
           localeRef.current === 'zh-CN'
-            ? `未能定位到第 [${index}] 段`
-            : `Could not locate paragraph [${index}]`,
+            ? `未能跳转至 ${formatTimestamp(seconds)}`
+            : `Could not seek to ${formatTimestamp(seconds)}`,
+          t('原视频标签页可能已切换或刷新', 'The original video tab may have navigated or reloaded'),
+        );
+      }
+    },
+    [pushToast, t],
+  );
+
+  const handleCiteClick = useCallback(
+    async (index: number, snippet?: string) => {
+      const page = pageRef.current;
+      if (!page || page.tabId < 0) return;
+      const matchedPara = page.paragraphs.find((p) => p.index === index);
+      const seekTime = typeof matchedPara?.startTime === 'number' ? matchedPara.startTime : undefined;
+      const res = (await chrome.runtime
+        .sendMessage({
+          type: 'ZEPHYR_HIGHLIGHT_PARAGRAPH',
+          tabId: page.tabId,
+          index,
+          snippet,
+          seekTime,
+        })
+        .catch(() => ({ ok: false }))) as { ok?: boolean };
+      if (!res?.ok) {
+        pushToast(
+          'info',
+          seekTime !== undefined
+            ? localeRef.current === 'zh-CN'
+              ? `未能跳转至 ${formatTimestamp(seekTime)}`
+              : `Could not seek to ${formatTimestamp(seekTime)}`
+            : localeRef.current === 'zh-CN'
+              ? `未能定位到第 [${index}] 段`
+              : `Could not locate paragraph [${index}]`,
           t('原网页标签可能已切换或刷新', 'The original tab may have navigated or reloaded'),
         );
       }
     },
-    [pushToast],
+    [pushToast, t],
   );
 
   const handleRegenerate = useCallback(
@@ -987,6 +1075,11 @@ export default function App() {
 
   const profileConfigured = isProfileConfigured(activeProfile);
   const defaultSummaryDisplay = localizePromptDisplay(defaultSummaryPrompt, resolvedLocale);
+  const isVideoPage = pageContext?.contentType === 'video';
+  const isVideoWithoutCaptions =
+    isVideoPage &&
+    (pageContext?.video?.subtitleSource === 'description' ||
+      pageContext?.video?.subtitleSource === 'none');
 
   return (
     <I18nProvider locale={resolvedLocale}>
@@ -1020,6 +1113,7 @@ export default function App() {
           })
         }
         onDismissPendingTab={() => setPendingTab(null)}
+        onSeekVideo={isVideoPage ? handleSeekVideo : undefined}
       />
 
       {/* Main Scrollable Area */}
@@ -1073,19 +1167,40 @@ export default function App() {
               </div>
             ) : !pageContext?.restricted && pageContext && pageContext.charCount > 0 ? (
               <div className="flex flex-col items-center text-center gap-2.5 px-4">
-                <button
-                  type="button"
-                  disabled={extracting}
-                  onClick={() => runPromptTemplate(defaultSummaryPrompt)}
-                  className="fm-pressable inline-flex items-center gap-2 px-4 py-2 rounded-[9px] text-[13px] font-medium cursor-pointer hover:opacity-90 disabled:opacity-50"
-                  style={{
-                    backgroundColor: 'var(--btn-primary-bg)',
-                    color: 'var(--btn-primary-fg)',
-                  }}
-                >
-                  <Sparkles strokeWidth={1.85} className="w-4 h-4" />
-                  <span>{defaultSummaryDisplay.name}</span>
-                </button>
+                <div className="flex items-center gap-2 flex-wrap justify-center">
+                  <button
+                    type="button"
+                    disabled={extracting}
+                    onClick={() => runPromptTemplate(defaultSummaryPrompt)}
+                    className="fm-pressable inline-flex items-center gap-2 px-4 py-2 rounded-[9px] text-[13px] font-medium cursor-pointer hover:opacity-90 disabled:opacity-50"
+                    style={{
+                      backgroundColor: 'var(--btn-primary-bg)',
+                      color: 'var(--btn-primary-fg)',
+                    }}
+                  >
+                    <Sparkles strokeWidth={1.85} className="w-4 h-4" />
+                    <span>
+                      {isVideoWithoutCaptions
+                        ? t('按视频简介总结', 'Summarize description')
+                        : defaultSummaryDisplay.name}
+                    </span>
+                  </button>
+                  {isVideoWithoutCaptions && (
+                    <button
+                      type="button"
+                      disabled={extracting}
+                      onClick={() => extractAndSyncTab({ ignoreCache: true, forceSummarize: false })}
+                      className="fm-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-[9px] border text-[12.5px] font-medium cursor-pointer hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                      style={{
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <RefreshCw strokeWidth={1.85} className="w-3.5 h-3.5" />
+                      <span>{t('重试字幕', 'Retry captions')}</span>
+                    </button>
+                  )}
+                </div>
                 <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                   {isZh ? (
                     <>
@@ -1100,18 +1215,37 @@ export default function App() {
               </div>
             ) : (
               <div
-                className="text-center text-[12px] px-4"
+                className="text-center text-[12px] px-4 space-y-2.5"
                 style={{ color: 'var(--text-muted)' }}
               >
-                {isZh ? (
-                  <>
-                    可直接粘贴文本提问，或输入 <span className="font-mono-tabular">/</span> 选择提示词模板
-                  </>
-                ) : (
-                  <>
-                    Paste text directly to ask, or type <span className="font-mono-tabular">/</span> for prompts
-                  </>
+                {isVideoWithoutCaptions && (
+                  <div>
+                    <button
+                      type="button"
+                      disabled={extracting}
+                      onClick={() => extractAndSyncTab({ ignoreCache: true, forceSummarize: false })}
+                      className="fm-pressable inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[9px] border text-[12.5px] font-medium cursor-pointer hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                      style={{
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <RefreshCw strokeWidth={1.85} className="w-3.5 h-3.5" />
+                      <span>{t('重新获取视频字幕', 'Retry video captions')}</span>
+                    </button>
+                  </div>
                 )}
+                <div>
+                  {isZh ? (
+                    <>
+                      可直接粘贴文本提问，或输入 <span className="font-mono-tabular">/</span> 选择提示词模板
+                    </>
+                  ) : (
+                    <>
+                      Paste text directly to ask, or type <span className="font-mono-tabular">/</span> for prompts
+                    </>
+                  )}
+                </div>
               </div>
             )}
           </motion.div>
@@ -1121,9 +1255,11 @@ export default function App() {
               key={msg.id}
               message={msg}
               isFirstMessage={idx === 0}
+              isVideo={isVideoPage}
               paragraphs={pageContext?.paragraphs || []}
               showThinkingTrace={settings.showThinkingTrace}
               onCiteClick={handleCiteClick}
+              onSeekVideo={isVideoPage ? handleSeekVideo : undefined}
               onFollowUpClick={(q) => runChatTurn({ userContent: q })}
               onRegenerate={handleRegenerate}
               onCopy={handleCopyText}
@@ -1157,10 +1293,15 @@ export default function App() {
                 '当前为受限页面，可直接粘贴文本提问，或输入 / 选择提示词...',
                 'Restricted page — paste text to ask, or type / for prompts...',
               )
-            : t(
-                '针对当前网页继续提问，或输入 / 选择提示词...',
-                'Ask about this page, or type / to choose a prompt...',
-              )
+            : isVideoPage
+              ? t(
+                  '针对当前视频继续提问，或输入 / 选择提示词...',
+                  'Ask about this video, or type / to choose a prompt...',
+                )
+              : t(
+                  '针对当前网页继续提问，或输入 / 选择提示词...',
+                  'Ask about this page, or type / to choose a prompt...',
+                )
         }
         inputRef={inputRef}
         onSelectModel={handleSelectModel}
