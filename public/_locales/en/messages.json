@@ -1,6 +1,6 @@
 {
   "extDescription": {
-    "message": "A gentle AI reading companion for Chrome Side Panel — distill webpages, locate citations, and converse effortlessly with OpenAI, Anthropic & Gemini."
+    "message": "AI reading companion for Chrome Side Panel — summarize pages, videos & forums, locate citations & chat with your API key."
   },
   "actionTitle": {
     "message": "Open Zephyr Side Panel"
