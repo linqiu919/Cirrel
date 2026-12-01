@@ -71,15 +71,7 @@ function CitePill({
       className={
         hasTimestamp
           ? 'fm-pressable zephyr-seek-pill inline-flex items-center justify-center gap-[3px] px-[5.5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-semibold leading-tight cursor-pointer shrink-0'
-          : 'fm-pressable inline-flex items-center justify-center px-[5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-semibold leading-tight cursor-pointer shrink-0'
-      }
-      style={
-        hasTimestamp
-          ? undefined
-          : {
-              backgroundColor: 'var(--cite-bg)',
-              color: 'var(--cite-fg)',
-            }
+          : 'fm-pressable zephyr-cite-pill inline-flex items-center justify-center px-[5.5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-semibold leading-tight cursor-pointer shrink-0'
       }
     >
       {hasTimestamp && <Play strokeWidth={2.2} className="w-[8px] h-[8px] fill-current shrink-0" />}

@@ -46,6 +46,7 @@ import {
   loadSessions,
   loadSettings,
   makeSessionKey,
+  normalizeComparableUrl,
   saveSession,
   saveSettings,
   subscribeSettings,
@@ -73,16 +74,6 @@ function mapSummaryLanguageToCode(lang: string): string {
   if (lower.includes('日') || lower.includes('ja')) return 'ja';
   if (lower.includes('한') || lower.includes('ko')) return 'ko';
   return 'en';
-}
-
-function normalizeComparableUrl(rawUrl: string): string {
-  try {
-    const u = new URL(rawUrl);
-    u.hash = '';
-    return u.toString();
-  } catch {
-    return rawUrl;
-  }
 }
 
 export default function App() {

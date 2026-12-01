@@ -25,13 +25,47 @@ function sanitizeProfiles(profiles: ProviderProfile[]): ProviderProfile[] {
   });
 }
 
-export function makeSessionKey(tabId: number, url: string): string {
+const TRANSIENT_QUERY_PARAMS = new Set([
+  't',
+  'time_continue',
+  'spm_id_from',
+  'vd_source',
+  'from_spmid',
+  'fbclid',
+  'gclid',
+]);
+
+/**
+ * Normalize a URL for same-page comparison and session keying:
+ * - ignores #hash fragments and trailing slashes
+ * - strips Discourse scroll-synced post/floor numbers (/t/<slug>/<id>/<postNum>)
+ * - strips transient playback timestamp & tracking query parameters
+ */
+export function normalizeComparableUrl(rawUrl: string): string {
   try {
-    const parsed = new URL(url);
-    return `${tabId}:${parsed.origin}${parsed.pathname}${parsed.search}`;
+    const u = new URL(rawUrl);
+    u.hash = '';
+
+    let pathname = u.pathname.replace(/\/+$/, '') || '/';
+    pathname = pathname.replace(/^(\/t\/[^/]+\/\d+)\/\d+$/, '$1');
+    pathname = pathname.replace(/^(\/t\/\d+)\/\d+$/, '$1');
+    u.pathname = pathname;
+
+    for (const key of Array.from(u.searchParams.keys())) {
+      const lower = key.toLowerCase();
+      if (lower.startsWith('utm_') || TRANSIENT_QUERY_PARAMS.has(lower)) {
+        u.searchParams.delete(key);
+      }
+    }
+    u.searchParams.sort();
+    return `${u.origin}${u.pathname}${u.search}`;
   } catch {
-    return `${tabId}:${url}`;
+    return rawUrl;
   }
+}
+
+export function makeSessionKey(tabId: number, url: string): string {
+  return `${tabId}:${normalizeComparableUrl(url)}`;
 }
 
 export async function loadSettings(): Promise<AppSettings> {

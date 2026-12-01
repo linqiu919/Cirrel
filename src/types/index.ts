@@ -59,6 +59,10 @@ export interface PageParagraph {
   index: number;
   text: string;
   tag: string;
+  /** Semantic role for forum/discussion threads */
+  role?: 'op' | 'comment';
+  /** Author handle when available (e.g. forum OP / commenter) */
+  author?: string;
   /** Video cue start time in seconds (present for video transcripts) */
   startTime?: number;
   /** Video cue end time in seconds */
@@ -66,6 +70,13 @@ export interface PageParagraph {
 }
 
 export type VideoPlatform = 'bilibili' | 'youtube';
+
+export interface DiscussionMeta {
+  platform?: string;
+  opAuthor?: string;
+  opParagraphCount: number;
+  commentCount: number;
+}
 export type VideoSubtitleSource = 'manual' | 'ai' | 'auto' | 'description' | 'none';
 export type VideoSubtitleIssue = 'login_required' | 'no_subtitles' | 'fetch_failed';
 
@@ -93,8 +104,9 @@ export interface PageContext {
   charCount: number;
   truncated: boolean;
   extractedAt: number;
-  contentType?: 'article' | 'video';
+  contentType?: 'article' | 'video' | 'discussion';
   video?: VideoMeta;
+  discussion?: DiscussionMeta;
   restricted?: boolean;
   error?: string;
 }

@@ -1,5 +1,6 @@
 import { Readability } from '@mozilla/readability';
 import { extractBilibiliVideo, parseBilibiliUrl } from '../src/lib/extractors/bilibili';
+import { extractDiscussionPage } from '../src/lib/extractors/discussion';
 import type { PageParagraph } from '../src/types';
 
 const HIGHLIGHT_STYLE_ID = 'zephyr-citation-highlight-style';
@@ -123,6 +124,20 @@ function collectDomParagraphs(maxChars: number): {
 }
 
 function extractPageContent(maxChars: number) {
+  // Structured forum / discussion extraction (Discourse, V2EX, GitHub, Reddit, HN, Q&A, comment threads)
+  try {
+    const discussion = extractDiscussionPage(maxChars);
+    if (discussion) {
+      return {
+        url: window.location.href,
+        ...discussion,
+        extractedAt: Date.now(),
+      };
+    }
+  } catch {
+    // Fall back to standard article extraction if structured discussion extraction fails
+  }
+
   let readable: ReturnType<Readability['parse']> = null;
   try {
     const docClone = document.cloneNode(true) as Document;

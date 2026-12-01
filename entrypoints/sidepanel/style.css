@@ -21,8 +21,10 @@
   --accent-border: rgba(24, 27, 34, 0.22);
   --card-active-border: rgba(24, 27, 34, 0.85);
   --card-active-shadow: 0 0 0 3px rgba(24, 27, 34, 0.12), 0 6px 18px -4px rgba(24, 27, 34, 0.14);
-  --cite-bg: rgba(30, 41, 59, 0.08);
-  --cite-fg: #334155;
+  --cite-bg: rgba(79, 70, 229, 0.09);
+  --cite-bg-hover: rgba(79, 70, 229, 0.17);
+  --cite-fg: #4338ca;
+  --cite-border: rgba(79, 70, 229, 0.22);
   --seek-bg: rgba(37, 99, 235, 0.09);
   --seek-bg-hover: rgba(37, 99, 235, 0.16);
   --seek-fg: #1d4ed8;
@@ -84,8 +86,10 @@
   --accent-border: rgba(255, 255, 255, 0.24);
   --card-active-border: rgba(242, 243, 247, 0.78);
   --card-active-shadow: 0 0 0 3px rgba(242, 243, 247, 0.15), 0 8px 22px -4px rgba(0, 0, 0, 0.55);
-  --cite-bg: rgba(226, 232, 240, 0.11);
-  --cite-fg: #cbd5e1;
+  --cite-bg: rgba(129, 140, 248, 0.15);
+  --cite-bg-hover: rgba(129, 140, 248, 0.25);
+  --cite-fg: #a5b4fc;
+  --cite-border: rgba(129, 140, 248, 0.28);
   --seek-bg: rgba(96, 165, 250, 0.14);
   --seek-bg-hover: rgba(96, 165, 250, 0.24);
   --seek-fg: #60a5fa;
@@ -145,8 +149,10 @@
     --accent-border: rgba(255, 255, 255, 0.24);
     --card-active-border: rgba(242, 243, 247, 0.78);
     --card-active-shadow: 0 0 0 3px rgba(242, 243, 247, 0.15), 0 8px 22px -4px rgba(0, 0, 0, 0.55);
-    --cite-bg: rgba(226, 232, 240, 0.11);
-    --cite-fg: #cbd5e1;
+    --cite-bg: rgba(129, 140, 248, 0.15);
+    --cite-bg-hover: rgba(129, 140, 248, 0.25);
+    --cite-fg: #a5b4fc;
+    --cite-border: rgba(129, 140, 248, 0.28);
     --seek-bg: rgba(96, 165, 250, 0.14);
     --seek-bg-hover: rgba(96, 165, 250, 0.24);
     --seek-fg: #60a5fa;
@@ -222,6 +228,16 @@ body,
 
 .fm-pressable:hover:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+.zephyr-cite-pill {
+  background-color: var(--cite-bg);
+  color: var(--cite-fg);
+  border: 1px solid var(--cite-border);
+}
+
+.zephyr-cite-pill:hover {
+  background-color: var(--cite-bg-hover);
 }
 
 .zephyr-seek-pill {

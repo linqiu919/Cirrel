@@ -84,15 +84,7 @@ function renderTextWithCitations(
           className={
             hasTimestamp
               ? 'fm-pressable zephyr-seek-pill inline-flex items-center justify-center gap-[3px] align-baseline mx-[2px] px-[6px] py-[1px] rounded-[6px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer'
-              : 'fm-pressable inline-flex items-center justify-center align-baseline mx-[1.5px] px-[5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer hover:brightness-95'
-          }
-          style={
-            hasTimestamp
-              ? undefined
-              : {
-                  backgroundColor: 'var(--cite-bg)',
-                  color: 'var(--cite-fg)',
-                }
+              : 'fm-pressable zephyr-cite-pill inline-flex items-center justify-center align-baseline mx-[1.5px] px-[5.5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer'
           }
         >
           {hasTimestamp && <Play strokeWidth={2.2} className="w-[8.5px] h-[8.5px] fill-current shrink-0" />}

@@ -92,6 +92,7 @@ export function ContextCard({
   const host = page?.url ? safeHostname(page.url) : '';
   const estimatedTokens = page ? Math.round(page.charCount / 2.2) : 0;
   const isVideo = page?.contentType === 'video' && Boolean(page.video);
+  const isDiscussion = page?.contentType === 'discussion' && Boolean(page.discussion);
   const hasTranscript =
     isVideo &&
     page?.video?.subtitleSource !== 'description' &&
@@ -193,6 +194,38 @@ export function ContextCard({
                       }}
                     >
                       {formatSubtitleBadge(page.video.subtitleSource, isZh)}
+                    </span>
+                    {page.charCount > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>{formatCharCount(page.charCount, isZh)}</span>
+                      </>
+                    )}
+                    {page.truncated && (
+                      <span
+                        className="px-1 py-[0.5px] rounded text-[10px]"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        {t('已截断', 'Trimmed')}
+                      </span>
+                    )}
+                  </>
+                ) : isDiscussion && page?.discussion ? (
+                  <>
+                    <span>·</span>
+                    <span
+                      className="inline-flex items-center px-1.5 py-[0.5px] rounded text-[10px] font-medium shrink-0"
+                      style={{
+                        backgroundColor: 'var(--cite-bg)',
+                        color: 'var(--cite-fg)',
+                      }}
+                    >
+                      {isZh
+                        ? `讨论帖 · ${page.discussion.commentCount} 评`
+                        : `Thread · ${page.discussion.commentCount} replies`}
                     </span>
                     {page.charCount > 0 && (
                       <>
@@ -347,9 +380,13 @@ export function ContextCard({
                         : isZh
                           ? `视频简介与元信息 (${page.paragraphs.length})`
                           : `Video description & metadata (${page.paragraphs.length})`
-                      : isZh
-                        ? `已提取正文切片 (${page.paragraphs.length})`
-                        : `Extracted paragraphs (${page.paragraphs.length})`}
+                      : isDiscussion && page?.discussion
+                        ? isZh
+                          ? `主帖 ${page.discussion.opParagraphCount} 段 · 评论 ${page.discussion.commentCount} 条`
+                          : `Post (${page.discussion.opParagraphCount}) · Replies (${page.discussion.commentCount})`
+                        : isZh
+                          ? `已提取正文切片 (${page.paragraphs.length})`
+                          : `Extracted paragraphs (${page.paragraphs.length})`}
                   </span>
                   <span>
                     {isZh
@@ -383,12 +420,24 @@ export function ContextCard({
                           <span>{formatTimestamp(p.startTime)}</span>
                         </button>
                       ) : (
-                        <span
-                          className="font-mono-tabular text-[10.5px] font-semibold mr-1.5"
-                          style={{ color: 'var(--cite-fg)' }}
-                        >
-                          [{p.index}]
-                        </span>
+                        <>
+                          <span
+                            className="zephyr-cite-pill inline-flex items-center px-[4.5px] py-[0.5px] rounded-[4px] font-mono-tabular text-[10px] font-semibold mr-1.5"
+                          >
+                            {p.index}
+                          </span>
+                          {p.role === 'comment' && (
+                            <span
+                              className="inline-flex items-center px-1 py-[0.5px] rounded text-[9.5px] font-medium mr-1"
+                              style={{
+                                backgroundColor: 'var(--bg-subtle)',
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              {p.author ? `@${p.author}` : t('评论', 'Reply')}
+                            </span>
+                          )}
+                        </>
                       )}
                       <span className="line-clamp-2">{p.text}</span>
                     </div>

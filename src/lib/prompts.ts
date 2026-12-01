@@ -22,6 +22,36 @@ export function normalizeSlashCommand(input?: string): string | undefined {
 
 export function formatNumberedPageContent(page: PageContext): string {
   if (page.paragraphs.length > 0) {
+    if (page.contentType === 'discussion') {
+      const opParas = page.paragraphs.filter((p) => p.role !== 'comment');
+      const commentParas = page.paragraphs.filter((p) => p.role === 'comment');
+      const blocks: string[] = [];
+
+      if (opParas.length > 0) {
+        blocks.push(
+          [
+            '【主帖 / 楼主内容】',
+            ...opParas.map((p) =>
+              p.author ? `[${p.index}] (楼主 @${p.author}) ${p.text}` : `[${p.index}] ${p.text}`,
+            ),
+          ].join('\n\n'),
+        );
+      }
+
+      if (commentParas.length > 0) {
+        blocks.push(
+          [
+            `【用户评论 / 社区回复（共 ${commentParas.length} 条）】`,
+            ...commentParas.map((p) =>
+              p.author ? `[${p.index}] (评论 @${p.author}) ${p.text}` : `[${p.index}] (评论) ${p.text}`,
+            ),
+          ].join('\n\n'),
+        );
+      }
+
+      return blocks.join('\n\n');
+    }
+
     return page.paragraphs
       .map((p) =>
         typeof p.startTime === 'number'
@@ -104,6 +134,33 @@ export function buildSystemPromptWithContext(
           '--- 视频上下文结束 ---',
         ].join('\n'),
       );
+    } else if (page.contentType === 'discussion' && page.discussion) {
+      const metaLines = [
+        `页面类型：论坛 / 社区讨论帖${page.discussion.platform ? `（${page.discussion.platform}）` : ''}`,
+        `讨论标题：${page.title}`,
+        `页面链接：${page.url}`,
+        page.discussion.opAuthor ? `发帖人 / 楼主：@${page.discussion.opAuthor}` : '',
+        `内容构成：主帖 ${page.discussion.opParagraphCount} 段 + 用户评论 ${page.discussion.commentCount} 条`,
+        page.truncated ? '说明：讨论较长，部分靠后评论已按上限截断。' : '',
+      ].filter(Boolean);
+
+      sections.push(
+        [
+          '论坛/讨论帖总结规则：',
+          '- 下文已明确区分「主帖 / 楼主内容」与「用户评论 / 社区回复」，请严格区分主帖观点与评论区反馈，切勿混为一谈，并忽略无关的站务公告或水贴。',
+          '- 总结时除提炼主帖核心内容外，必须单独增加「#### 评论区观点与风向」板块：',
+          '  1. 先用一句话概括评论区整体风向与情绪倾向（例如：普遍认同/支持、持怀疑/观望态度、实测打脸/纠偏、担忧风险、意见明显分化等）；',
+          '  2. 按立场或高频话题归纳代表性评论内容（含实测反馈、补充方案、质疑理由或不同观点），并在句末标注对应评论的段落角标 [n] 以便点击跳转核对；',
+          '  3. 若评论区对主帖内容存在关键补充、辟谣或反转，请重点突出标明。',
+          '- 若启用了 Intelligent UI，可优先结合 `proscons`（正反观点/支持与质疑）或 `tabs`（按立场/主题切换查看评论要点）直观呈现评论风向。',
+          '',
+          '--- 当前浏览讨论帖上下文 ---',
+          ...metaLines,
+          '',
+          formatNumberedPageContent(page),
+          '--- 讨论帖上下文结束 ---',
+        ].join('\n'),
+      );
     } else {
       const metaLines = [
         `网页标题：${page.title}`,
@@ -114,6 +171,8 @@ export function buildSystemPromptWithContext(
 
       sections.push(
         [
+          '补充规则：若网页中包含用户评论或社区回复，请明确区分原文内容与评论区的核心反馈及观点方向。',
+          '',
           '--- 当前浏览网页上下文 ---',
           ...metaLines,
           '',
