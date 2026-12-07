@@ -8,6 +8,11 @@
   <p>
     <a href="./README.md">English</a> | <strong>简体中文</strong>
   </p>
+  <p>
+    <a href="https://chromewebstore.google.com/detail/zephyr/oekgapjommoehlclbfcflcneanapllkc">
+      <img src="https://img.shields.io/badge/Chrome_Web_Store-%E7%AB%8B%E5%8D%B3%E5%AE%89%E8%A3%85-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="从 Chrome 网上应用店安装" />
+    </a>
+  </p>
 </div>
 
 ---
@@ -90,12 +95,13 @@ Zephyr 会按操作系统自动适配显示键帽，默认快捷键如下：
 
 ## 快速开始
 
-### 环境要求
+### 从 Chrome 网上应用店安装（推荐）
 
-- Node.js `v22+` / npm `10+`
-- Chrome `116+`（支持 Side Panel API）
+直接前往 **[Chrome 网上应用店](https://chromewebstore.google.com/detail/zephyr/oekgapjommoehlclbfcflcneanapllkc)** 一键安装（需要 Chrome `116+` 以支持 Side Panel API）。
 
-### 本地构建与安装
+### 本地源码构建（开发者选项）
+
+需准备 Node.js `v22+` / npm `10+` 与 Chrome `116+`：
 
 ```bash
 # 1. 克隆仓库

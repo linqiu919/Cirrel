@@ -8,6 +8,11 @@
   <p>
     <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
   </p>
+  <p>
+    <a href="https://chromewebstore.google.com/detail/zephyr/oekgapjommoehlclbfcflcneanapllkc">
+      <img src="https://img.shields.io/badge/Chrome_Web_Store-Install_Now-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="Install on Chrome Web Store" />
+    </a>
+  </p>
 </div>
 
 ---
@@ -90,12 +95,13 @@ Zephyr adapts keycap labels to your OS automatically:
 
 ## Getting Started
 
-### Prerequisites
+### Install from Chrome Web Store (Recommended)
 
-- Node.js `v22+` / npm `10+`
-- Chrome `116+` (Side Panel API)
+Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/zephyr/oekgapjommoehlclbfcflcneanapllkc)** (requires Chrome `116+` for the Side Panel API).
 
-### Build & Load Locally
+### Build & Load Locally (For Developers)
+
+Requires Node.js `v22+` / npm `10+` and Chrome `116+`:
 
 ```bash
 # 1. Clone the repository
