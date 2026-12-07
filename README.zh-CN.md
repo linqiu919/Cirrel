@@ -155,42 +155,12 @@ npm run build
 
 ---
 
-## 项目结构
+## Star History
 
-```text
-Zephyr/
-├── wxt.config.ts                      # WXT 配置、MV3 权限、多语言清单与快捷键声明
-├── public/
-│   ├── _locales/{en,zh_CN}/           # Chrome 原生多语言清单包
-│   └── icon/                          # 16 / 32 / 48 / 128 多尺寸扩展图标
-├── entrypoints/
-│   ├── background.ts                  # Service Worker：Side Panel、Port 流式代理、YouTube 字幕提取与跳播转发
-│   ├── content.ts                     # Content Script：Readability / B 站字幕提取、原文高亮与 <video> 进度跳转
-│   └── sidepanel/
-│       ├── index.html                 # 侧边栏入口（内置浅/深色防闪白配置）
-│       ├── style.css                  # 视觉令牌、浅/深色自适应、视频跳转胶囊、Markdown 与代码高亮样式
-│       └── App.tsx                    # 侧边栏主应用、SPA 切页监听、语言提供器与会话/流式状态管理
-└── src/
-    ├── types/index.ts                 # 核心领域类型定义（含视频元信息与带时间戳段落）
-    ├── lib/
-    │   ├── i18n.ts                    # 浏览器默认语言检测、界面国际化与内置模板本地化
-    │   ├── defaults.ts                # 协议元信息、DeepSeek / 主流厂商预设、内置提示词与配置校验
-    │   ├── contextUsage.ts            # 上下文窗口推断与中英文 Token 占用计算
-    │   ├── iui.ts                     # Intelligent UI 规范提示词、容错解析与纯文本降级
-    │   ├── prompts.ts                 # 提示词变量插值、文章/视频 System Prompt 组装与 JSON 导入导出
-    │   ├── shortcuts.ts               # 跨平台快捷键识别与 chrome.commands 实时读取
-    │   ├── storage.ts                 # chrome.storage.local 持久化与 LRU 会话缓存
-    │   ├── motion.ts                  # Functional Motion 弹簧与抽屉/浮层动效配置
-    │   ├── extractors/                # B 站（WBI）与 YouTube（InnerTube）视频字幕提取器
-    │   └── llm/                       # OpenAI / Anthropic / Gemini 统一 SSE 流式适配
-    └── components/
-        ├── ContextCard.tsx            # 顶栏网页上下文卡片、正文预览与切页提示条
-        ├── StreamingMessage.tsx       # 流式 Markdown + 代码高亮 + Intelligent UI 混排渲染
-        ├── PromptBar.tsx              # 复合输入栏、/ 指令面板、模型切换器与上下文占比环
-        ├── SettingsDrawer.tsx         # 设置抽屉（模型配置、提示词管理、语言与外观偏好）
-        ├── FineTunePopover.tsx        # 当前会话临时参数微调浮层
-        ├── ThinkingTrace.tsx          # 可折叠思考链与步骤轨迹面板
-        ├── ModelIcon.tsx              # 官方 AI 品牌矢量图标（深浅色自适应）
-        ├── PromptIcon.tsx             # 提示词模板专属语义图标
-        └── iui/IntelligentUIBlock.tsx # 7 类声明式智能视图原语组件
-```
+<a href="https://www.star-history.com/#linqiu919/Zephyr&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=linqiu919/Zephyr&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=linqiu919/Zephyr&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=linqiu919/Zephyr&type=Date" />
+  </picture>
+</a>

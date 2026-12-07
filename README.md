@@ -155,42 +155,12 @@ Load the extension in Chrome:
 
 ---
 
-## Project Structure
+## Star History
 
-```text
-Zephyr/
-├── wxt.config.ts                      # WXT config, MV3 permissions, i18n manifest & shortcuts
-├── public/
-│   ├── _locales/{en,zh_CN}/           # Chrome native manifest locale bundles
-│   └── icon/                          # 16 / 32 / 48 / 128 extension icons
-├── entrypoints/
-│   ├── background.ts                  # Service Worker: Side Panel, Port streaming, YouTube extraction & seek relay
-│   ├── content.ts                     # Content Script: Readability/Bilibili extraction, citation highlight & <video> seek
-│   └── sidepanel/
-│       ├── index.html                 # Side Panel entry with dark-mode flash prevention
-│       ├── style.css                  # Design tokens, light/dark themes, seek pills, Markdown & code highlight
-│       └── App.tsx                    # Main Side Panel app, SPA tab detection, i18n & session/stream state
-└── src/
-    ├── types/index.ts                 # Core domain types (including video metadata & timed paragraphs)
-    ├── lib/
-    │   ├── i18n.ts                    # Browser language detection, UI locale provider & prompt localization
-    │   ├── defaults.ts                # Protocol metadata, DeepSeek/vendor presets, built-in prompts & validation
-    │   ├── contextUsage.ts            # Context window inference & CJK-aware token estimation
-    │   ├── iui.ts                     # Intelligent UI prompt spec, resilient JSONL parser & fallback
-    │   ├── prompts.ts                 # Template interpolation, article/video system prompt builder & JSON I/O
-    │   ├── shortcuts.ts               # Cross-platform shortcut formatting & chrome.commands reader
-    │   ├── storage.ts                 # chrome.storage.local persistence & LRU session cache
-    │   ├── motion.ts                  # Functional Motion springs & drawer/popover variants
-    │   ├── extractors/                # Bilibili (WBI) & YouTube (InnerTube) video caption extractors
-    │   └── llm/                       # Unified OpenAI / Anthropic / Gemini SSE adapters
-    └── components/
-        ├── ContextCard.tsx            # Top webpage context bar, paragraph preview & tab-switch banner
-        ├── StreamingMessage.tsx       # Streaming Markdown + code highlight + Intelligent UI renderer
-        ├── PromptBar.tsx              # Composer, / command menu, model switcher & context usage ring
-        ├── SettingsDrawer.tsx         # Settings drawer (models, prompts, language, theme & preferences)
-        ├── FineTunePopover.tsx        # Per-session parameter fine-tuning popover
-        ├── ThinkingTrace.tsx          # Collapsible thought process & step trace panel
-        ├── ModelIcon.tsx              # Theme-adaptive official AI brand SVG icons
-        ├── PromptIcon.tsx             # Semantic icons for prompt templates
-        └── iui/IntelligentUIBlock.tsx # 7 narrow-width declarative Intelligent UI primitives
-```
+<a href="https://www.star-history.com/#linqiu919/Zephyr&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=linqiu919/Zephyr&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=linqiu919/Zephyr&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=linqiu919/Zephyr&type=Date" />
+  </picture>
+</a>
