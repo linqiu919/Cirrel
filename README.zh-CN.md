@@ -158,3 +158,14 @@ npm run build
 ## Star History
 
 [![Star History Chart](https://api.star-history.com/svg?repos=linqiu919/Zephyr&type=Date)](https://www.star-history.com/#linqiu919/Zephyr&Date)
+
+---
+
+## 授权协议
+
+Copyright © 2026 **linqiu919**。
+
+本项目采用 **[PolyForm Strict License 1.0.0](./LICENSE)**（`PolyForm-Strict-1.0.0`，源码可见 · 仅限非商业使用）授权：
+
+- **允许**：个人学习、研究、测试、兴趣使用以及非营利/教育等非商业用途。
+- **禁止**：未经作者书面授权，禁止任何形式的商业用途、修改衍生作品及二次分发（包括改名重新打包上架应用商店等行为）。

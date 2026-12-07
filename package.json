@@ -2,6 +2,7 @@
   "name": "zephyr",
   "version": "0.1.1",
   "private": true,
+  "license": "PolyForm-Strict-1.0.0",
   "type": "module",
   "description": "AI-native Chrome side panel webpage summarizer and multi-turn reader",
   "scripts": {

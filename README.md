@@ -158,3 +158,14 @@ Load the extension in Chrome:
 ## Star History
 
 [![Star History Chart](https://api.star-history.com/svg?repos=linqiu919/Zephyr&type=Date)](https://www.star-history.com/#linqiu919/Zephyr&Date)
+
+---
+
+## License
+
+Copyright © 2026 **linqiu919**.
+
+This project is licensed under the **[PolyForm Strict License 1.0.0](./LICENSE)** (`PolyForm-Strict-1.0.0`, source-available / noncommercial):
+
+- **Allowed**: Personal study, research, experimentation, hobby use, and noncommercial organization use.
+- **Not Allowed**: Any commercial use, modification / derivative works, or redistribution (including repackaging or re-uploading to extension stores) without explicit written permission from the author.
