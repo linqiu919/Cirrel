@@ -10,6 +10,7 @@ import type {
   ChatMessage,
   FetchModelsResult,
   LLMChatMessage,
+  LLMImageAttachment,
   LLMProtocol,
   PageContext,
   PromptTemplate,
@@ -54,6 +55,16 @@ import {
 import { SPRING_SNAPPY } from '../../src/lib/motion';
 import { formatTimestamp } from '../../src/lib/extractors/common';
 import { fetchProviderModels } from '../../src/lib/llm';
+import {
+  buildWebSearchQuery,
+  executeExternalWebSearch,
+  formatWebSearchContext,
+  getWebSearchRouteLabel,
+  mergeWebSources,
+  resolveWebSearchRoute,
+  type WebSearchResult,
+} from '../../src/lib/webSearch';
+import { preparePageImageAttachments } from '../../src/lib/imageFetch';
 import { ContextCard } from '../../src/components/ContextCard';
 import { StreamingMessage } from '../../src/components/StreamingMessage';
 import { PromptBar, type PendingProtocolSwitch } from '../../src/components/PromptBar';
@@ -100,6 +111,8 @@ export default function App() {
   const activeAssistantIdRef = useRef<string | null>(null);
   const activeSessionKeyRef = useRef<string>('');
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const prevMsgCountRef = useRef(0);
+  const pageImagesCacheRef = useRef<Map<string, LLMImageAttachment[]>>(new Map());
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Refs synced to latest state for async callbacks / port handlers
@@ -238,15 +251,29 @@ export default function App() {
     return () => mq.removeEventListener('change', applyTheme);
   }, [settings.themeMode]);
 
-  // Scroll to bottom smoothly when streaming/adding messages
+  // Keep first-turn summaries anchored at the top so the user starts reading from the overview,
+  // and only scroll down on multi-turn follow-ups when a new turn starts or user is already at bottom.
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
+
+    const prevCount = prevMsgCountRef.current;
+    prevMsgCountRef.current = messages.length;
+
+    const visibleMessages = messages.filter((m) => !m.hidden);
+    if (visibleMessages.length <= 1) {
+      if (prevCount === 0 && messages.length > 0) {
+        el.scrollTop = 0;
+      }
+      return;
+    }
+
+    const isNewTurn = messages.length > prevCount;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom < 140 || isStreaming) {
+    if (isNewTurn || distanceFromBottom < 48) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [messages, isStreaming]);
+  }, [messages]);
 
   // Connect persistent streaming port to background service worker
   const ensurePort = useCallback((): chrome.runtime.Port => {
@@ -277,6 +304,51 @@ export default function App() {
               ? { ...m, content: m.content + event.delta }
               : m,
           ),
+        );
+      } else if (event.type === 'web_sources') {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== assistantId) return m;
+            const mergedSources = mergeWebSources(m.webSources, event.sources);
+            const queryText =
+              event.queries && event.queries.length > 0
+                ? event.queries.join(' · ')
+                : m.webSearchQuery;
+            const prevSteps = m.steps || [];
+            const hasSearchStep = prevSteps.some((s) => s.id === 'step-web-search');
+            const detailText =
+              mergedSources.length > 0
+                ? localeRef.current === 'zh-CN'
+                  ? `${mergedSources.length} 篇外部来源${queryText ? ` · ${queryText.slice(0, 40)}` : ''}`
+                  : `${mergedSources.length} web sources${queryText ? ` · ${queryText.slice(0, 40)}` : ''}`
+                : queryText;
+            const nextSteps = hasSearchStep
+              ? prevSteps.map((s) =>
+                  s.id === 'step-web-search'
+                    ? {
+                        ...s,
+                        detail: detailText,
+                        status: mergedSources.length > 0 ? ('done' as const) : s.status,
+                      }
+                    : s,
+                )
+              : [
+                  ...prevSteps.slice(0, Math.max(0, prevSteps.length - 1)),
+                  {
+                    id: 'step-web-search',
+                    label: localeRef.current === 'zh-CN' ? '模型联网检索' : 'Native web search',
+                    detail: detailText,
+                    status: mergedSources.length > 0 ? ('done' as const) : ('running' as const),
+                  },
+                  ...prevSteps.slice(Math.max(0, prevSteps.length - 1)),
+                ];
+            return {
+              ...m,
+              webSources: mergedSources,
+              webSearchQuery: queryText,
+              steps: nextSteps,
+            };
+          }),
         );
       } else if (event.type === 'usage') {
         setMessages((prev) =>
@@ -357,14 +429,35 @@ export default function App() {
 
   const abortActiveStream = useCallback(() => {
     const reqId = activeRequestIdRef.current;
+    const assistantId = activeAssistantIdRef.current;
     if (!reqId) return;
+    activeRequestIdRef.current = null;
+    activeAssistantIdRef.current = null;
     try {
       const msg: RuntimePortClientMessage = { type: 'ABORT_STREAM', requestId: reqId };
       portRef.current?.postMessage(msg);
     } catch {
       // ignore
     }
-  }, []);
+    if (assistantId) {
+      setMessages((prev) => {
+        const updated = prev.map((m) =>
+          m.id === assistantId && m.status === 'streaming'
+            ? {
+                ...m,
+                status: 'aborted' as const,
+                durationMs: Date.now() - m.createdAt,
+                steps: m.steps?.map((s) =>
+                  s.status === 'running' ? { ...s, status: 'done' as const } : s,
+                ),
+              }
+            : m,
+        );
+        persistCurrentSession(updated);
+        return updated;
+      });
+    }
+  }, [persistCurrentSession]);
 
   const handleUpdateSettings = useCallback((next: AppSettings) => {
     setSettings(next);
@@ -435,8 +528,53 @@ export default function App() {
       const assistantId = `assistant-${now + 1}`;
       const requestId = `req-${now}-${Math.random().toString(36).slice(2, 7)}`;
 
+      const effectiveIntelligentUI =
+        override.intelligentUIEnabled ?? curSettings.intelligentUIEnabled;
+      const effectiveWebSearchEnabled =
+        override.webSearchEnabled ?? curSettings.webSearch.enabled;
+      const searchRoute = resolveWebSearchRoute(curSettings.webSearch, effectiveProfile);
+      const shouldRunExternalSearch =
+        effectiveWebSearchEnabled &&
+        !opts.hiddenUser &&
+        (searchRoute.mode === 'exa' || searchRoute.mode === 'tavily');
+      const shouldEnableNativeSearch =
+        effectiveWebSearchEnabled && searchRoute.mode === 'native';
+      const externalQuery = shouldRunExternalSearch
+        ? buildWebSearchQuery(opts.userContent, page)
+        : '';
+
+      const pageImageList = page && !page.restricted ? page.images || [] : [];
+      const isImageHeavyPage = pageImageList.length > 0 && (page?.charCount || 0) < 1500;
+      const asksAboutVisual =
+        /(图|截|画|照片|海报|表格|图表|看下|上面|image|img|pic|picture|screenshot|chart|photo|diagram|visual)/i.test(
+          opts.userContent,
+        );
+      const shouldAttachImages =
+        pageImageList.length > 0 &&
+        (history.length === 0 || Boolean(opts.hiddenUser) || isImageHeavyPage || asksAboutVisual);
+      const maxImagesToAttach = isImageHeavyPage ? 6 : 4;
+
+      const hasPageContext = Boolean(
+        page && !page.restricted && (page.charCount > 0 || pageImageList.length > 0),
+      );
+      const contextDetailParts: string[] = [];
+      if (page && page.charCount > 0) {
+        contextDetailParts.push(
+          localeRef.current === 'zh-CN'
+            ? `${page.paragraphs.length} 段 · ${page.charCount} 字`
+            : `${page.paragraphs.length} ¶ · ${page.charCount} chars`,
+        );
+      }
+      if (pageImageList.length > 0) {
+        contextDetailParts.push(
+          localeRef.current === 'zh-CN'
+            ? `${pageImageList.length} 图`
+            : `${pageImageList.length} imgs`,
+        );
+      }
+
       const steps = [
-        ...(page && !page.restricted && page.charCount > 0
+        ...(hasPageContext && page
           ? [
               {
                 id: 'step-context',
@@ -444,11 +582,34 @@ export default function App() {
                   page.contentType === 'video'
                     ? t('已加载视频字幕', 'Video transcript loaded')
                     : t('已加载网页正文', 'Page content loaded'),
+                detail: contextDetailParts.join(' · '),
+                status: 'done' as const,
+              },
+            ]
+          : []),
+        ...(shouldAttachImages
+          ? [
+              {
+                id: 'step-images',
+                label: t('加载正文图片', 'Loading page images'),
                 detail:
                   localeRef.current === 'zh-CN'
-                    ? `${page.paragraphs.length} 段 · ${page.charCount} 字`
-                    : `${page.paragraphs.length} ¶ · ${page.charCount} chars`,
-                status: 'done' as const,
+                    ? `准备 ${Math.min(pageImageList.length, maxImagesToAttach)} 张图片用于多模态理解`
+                    : `Preparing ${Math.min(pageImageList.length, maxImagesToAttach)} images for vision`,
+                status: 'running' as const,
+              },
+            ]
+          : []),
+        ...(shouldRunExternalSearch
+          ? [
+              {
+                id: 'step-web-search',
+                label:
+                  localeRef.current === 'zh-CN'
+                    ? `联网检索 (${searchRoute.mode === 'exa' ? 'Exa' : 'Tavily'})`
+                    : `Searching web (${searchRoute.mode === 'exa' ? 'Exa' : 'Tavily'})`,
+                detail: externalQuery.slice(0, 60),
+                status: 'running' as const,
               },
             ]
           : []),
@@ -469,6 +630,7 @@ export default function App() {
         content: '',
         thinking: '',
         steps,
+        webSearchQuery: externalQuery || undefined,
         status: 'streaming',
         createdAt: Date.now(),
         modelLabel: effectiveProfile.model,
@@ -479,19 +641,168 @@ export default function App() {
       activeRequestIdRef.current = requestId;
       activeAssistantIdRef.current = assistantId;
 
-      const effectiveIntelligentUI =
-        override.intelligentUIEnabled ?? curSettings.intelligentUIEnabled;
+      // Load & compress page images (cached per page URL + count) when multimodal context is needed
+      let attachedImages: LLMImageAttachment[] = [];
+      if (shouldAttachImages && page) {
+        const imgCacheKey = `${normalizeComparableUrl(page.url)}::${maxImagesToAttach}::${pageImageList.length}`;
+        const cachedImgs = pageImagesCacheRef.current.get(imgCacheKey);
+        if (cachedImgs) {
+          attachedImages = cachedImgs;
+        } else {
+          let imgRes: { ok?: boolean; attachments?: LLMImageAttachment[] } | undefined;
+          try {
+            imgRes = (await chrome.runtime.sendMessage({
+              type: 'ZEPHYR_FETCH_PAGE_IMAGES',
+              images: pageImageList,
+              maxCount: maxImagesToAttach,
+            })) as { ok?: boolean; attachments?: LLMImageAttachment[] } | undefined;
+          } catch {
+            imgRes = undefined;
+          }
+          if (imgRes?.ok && Array.isArray(imgRes.attachments)) {
+            attachedImages = imgRes.attachments;
+          } else {
+            attachedImages = await preparePageImageAttachments(pageImageList, maxImagesToAttach);
+          }
+          if (attachedImages.length > 0) {
+            if (pageImagesCacheRef.current.size >= 8) {
+              const oldestKey = pageImagesCacheRef.current.keys().next().value;
+              if (oldestKey) pageImagesCacheRef.current.delete(oldestKey);
+            }
+            pageImagesCacheRef.current.set(imgCacheKey, attachedImages);
+          }
+        }
+
+        if (activeRequestIdRef.current !== requestId) {
+          return;
+        }
+
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  steps: m.steps?.map((s) =>
+                    s.id === 'step-images'
+                      ? {
+                          ...s,
+                          status: 'done' as const,
+                          detail:
+                            attachedImages.length > 0
+                              ? localeRef.current === 'zh-CN'
+                                ? `已载入 ${attachedImages.length} 张图片`
+                                : `Loaded ${attachedImages.length} images`
+                              : t('未能读取到可用图片，仅按文本继续', 'No readable images; continuing with text'),
+                        }
+                      : s,
+                  ),
+                }
+              : m,
+          ),
+        );
+      }
+
+      let webSearchContextBlock = '';
+      if (shouldRunExternalSearch && (searchRoute.mode === 'exa' || searchRoute.mode === 'tavily')) {
+        const engine = searchRoute.mode;
+        const searchApiKey =
+          engine === 'exa' ? curSettings.webSearch.exaApiKey : curSettings.webSearch.tavilyApiKey;
+        let searchRes: WebSearchResult | undefined;
+        try {
+          searchRes = (await chrome.runtime.sendMessage({
+            type: 'ZEPHYR_WEB_SEARCH',
+            engine,
+            apiKey: searchApiKey,
+            query: externalQuery,
+            maxResults: curSettings.webSearch.maxResults || 5,
+          })) as WebSearchResult | undefined;
+        } catch {
+          searchRes = undefined;
+        }
+        if (!searchRes || typeof searchRes.ok !== 'boolean') {
+          searchRes = await executeExternalWebSearch({
+            engine,
+            apiKey: searchApiKey,
+            query: externalQuery,
+            maxResults: curSettings.webSearch.maxResults || 5,
+          });
+        }
+
+        // Abort if user cancelled or started a newer request while searching
+        if (activeRequestIdRef.current !== requestId) {
+          return;
+        }
+
+        if (searchRes.ok && searchRes.sources.length > 0) {
+          webSearchContextBlock = formatWebSearchContext(externalQuery, searchRes.sources);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    webSources: searchRes!.sources,
+                    steps: m.steps?.map((s) =>
+                      s.id === 'step-web-search'
+                        ? {
+                            ...s,
+                            status: 'done' as const,
+                            durationMs: searchRes!.latencyMs,
+                            detail:
+                              localeRef.current === 'zh-CN'
+                                ? `已找到 ${searchRes!.sources.length} 篇来源 (${searchRes!.latencyMs}ms)`
+                                : `Found ${searchRes!.sources.length} sources (${searchRes!.latencyMs}ms)`,
+                          }
+                        : s,
+                    ),
+                  }
+                : m,
+            ),
+          );
+        } else {
+          const failNote = searchRes.ok
+            ? t('未检索到相关外部结果，按当前上下文继续回答', 'No external results found; continuing with page context')
+            : searchRes.message || t('联网检索失败，已降级为普通回答', 'Web search failed; continuing without web results');
+          if (!searchRes.ok) {
+            pushToast('info', t('联网检索未成功，已继续回答', 'Web search failed; continuing'), searchRes.message);
+          }
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    steps: m.steps?.map((s) =>
+                      s.id === 'step-web-search'
+                        ? {
+                            ...s,
+                            status: searchRes!.ok ? ('done' as const) : ('error' as const),
+                            durationMs: searchRes!.latencyMs,
+                            detail: failNote,
+                          }
+                        : s,
+                    ),
+                  }
+                : m,
+            ),
+          );
+        }
+      }
 
       const llmMessages: LLMChatMessage[] = [...history, userMsg]
         .filter((m) => m.status === 'done' || m.role === 'user')
         .filter((m) => m.content.trim().length > 0)
-        .map((m, idx, arr) => ({
-          role: m.role,
-          content:
-            effectiveIntelligentUI && idx === arr.length - 1 && m.role === 'user'
-              ? `${m.content}${INTELLIGENT_UI_TURN_REMINDER}`
-              : m.content,
-        }));
+        .map((m, idx, arr) => {
+          if (idx === arr.length - 1 && m.role === 'user') {
+            const withSearch = webSearchContextBlock ? `${m.content}${webSearchContextBlock}` : m.content;
+            return {
+              role: m.role,
+              content: effectiveIntelligentUI
+                ? `${withSearch}${INTELLIGENT_UI_TURN_REMINDER}`
+                : withSearch,
+              images: attachedImages.length > 0 ? attachedImages : undefined,
+            };
+          }
+          return { role: m.role, content: m.content };
+        });
 
       const systemPrompt = buildSystemPromptWithContext(
         opts.overrideSystem || curSettings.globalSystemPrompt,
@@ -499,6 +810,8 @@ export default function App() {
         curSettings.summaryLanguage,
         !opts.embeddedContent,
         effectiveIntelligentUI,
+        shouldEnableNativeSearch || Boolean(webSearchContextBlock),
+        attachedImages.length,
       );
 
       const port = ensurePort();
@@ -509,6 +822,7 @@ export default function App() {
           profile: effectiveProfile,
           systemPrompt,
           messages: llmMessages,
+          webSearch: shouldEnableNativeSearch ? { enabled: true, native: true } : undefined,
         },
       };
       port.postMessage(portMsg);
@@ -598,9 +912,11 @@ export default function App() {
           (extracted.video?.subtitleSource === 'description' ||
             extracted.video?.subtitleSource === 'none');
 
+        const hasReadablePayload =
+          extracted.charCount > 0 || (extracted.images && extracted.images.length > 0);
         const shouldAutoSummarize =
           !extracted.restricted &&
-          extracted.charCount > 0 &&
+          hasReadablePayload &&
           isProfileConfigured(profile) &&
           (opts?.forceSummarize || (curSettings.autoSummarizeOnOpen && !isVideoWithoutCaptions));
 
@@ -830,10 +1146,15 @@ export default function App() {
   };
 
   const resetModelScopedOverrides = useCallback((curOverride: SessionParamsOverride): SessionParamsOverride => {
-    // Keep UI-only preference (intelligentUIEnabled), clear model-specific params so the newly selected model's config applies cleanly
-    return curOverride.intelligentUIEnabled !== undefined
-      ? { intelligentUIEnabled: curOverride.intelligentUIEnabled }
-      : {};
+    // Keep session UI preferences (intelligentUIEnabled, webSearchEnabled), clear model-specific params
+    const preserved: SessionParamsOverride = {};
+    if (curOverride.intelligentUIEnabled !== undefined) {
+      preserved.intelligentUIEnabled = curOverride.intelligentUIEnabled;
+    }
+    if (curOverride.webSearchEnabled !== undefined) {
+      preserved.webSearchEnabled = curOverride.webSearchEnabled;
+    }
+    return preserved;
   }, []);
 
   const handleSelectModel = useCallback(
@@ -1071,6 +1392,12 @@ export default function App() {
     isVideoPage &&
     (pageContext?.video?.subtitleSource === 'description' ||
       pageContext?.video?.subtitleSource === 'none');
+  const activeWebSearchRoute = useMemo(
+    () => resolveWebSearchRoute(settings.webSearch, activeProfile),
+    [settings.webSearch, activeProfile],
+  );
+  const activeWebSearchEnabled =
+    paramsOverride.webSearchEnabled ?? settings.webSearch.enabled;
 
   return (
     <I18nProvider locale={resolvedLocale}>
@@ -1156,7 +1483,9 @@ export default function App() {
                   {t('前往配置协议与 API Key', 'Configure Provider & API Key')}
                 </button>
               </div>
-            ) : !pageContext?.restricted && pageContext && pageContext.charCount > 0 ? (
+            ) : !pageContext?.restricted &&
+              pageContext &&
+              (pageContext.charCount > 0 || (pageContext.images && pageContext.images.length > 0)) ? (
               <div className="flex flex-col items-center text-center gap-2.5 px-4">
                 <div className="flex items-center gap-2 flex-wrap justify-center">
                   <button
@@ -1275,6 +1604,9 @@ export default function App() {
           paramsOverride.intelligentUIEnabled ?? settings.intelligentUIEnabled
         }
         thinkingEnabled={paramsOverride.thinkingEnabled ?? activeProfile.thinkingEnabled}
+        webSearchEnabled={activeWebSearchEnabled}
+        webSearchRouteLabel={getWebSearchRouteLabel(activeWebSearchRoute, isZh)}
+        webSearchReady={activeWebSearchRoute.mode !== 'unconfigured'}
         isStreaming={isStreaming}
         disabled={extracting}
         refreshingProfileId={refreshingProfileId}
@@ -1324,6 +1656,33 @@ export default function App() {
               ? t('已开启深度思考（Thinking）', 'Deep thinking enabled')
               : t('已关闭深度思考', 'Deep thinking disabled'),
           );
+        }}
+        onToggleWebSearch={() => {
+          const cur = paramsOverride.webSearchEnabled ?? settings.webSearch.enabled;
+          const nextVal = !cur;
+          const nextOverride = { ...paramsOverride, webSearchEnabled: nextVal };
+          setParamsOverride(nextOverride);
+          persistCurrentSession(messagesRef.current, undefined, nextOverride);
+          if (nextVal) {
+            if (activeWebSearchRoute.mode === 'unconfigured') {
+              pushToast(
+                'info',
+                t('已开启联网搜索（需配置搜索引擎）', 'Web search enabled (setup needed)'),
+                t(
+                  '前往「设置 → 偏好」免费填入 Exa / Tavily Key，或切换支持原生联网的模型',
+                  'Add a free Exa / Tavily key in Settings → Preferences, or switch to a native-search model',
+                ),
+              );
+            } else {
+              const label = getWebSearchRouteLabel(activeWebSearchRoute, isZh);
+              pushToast(
+                'info',
+                isZh ? `已开启联网搜索（${label}）` : `Web search enabled (${label})`,
+              );
+            }
+          } else {
+            pushToast('info', t('已关闭联网搜索', 'Web search disabled'));
+          }
         }}
         onChangeParamsOverride={(next) => {
           setParamsOverride(next);

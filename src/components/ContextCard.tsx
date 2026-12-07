@@ -201,6 +201,14 @@ export function ContextCard({
                         <span>{formatCharCount(page.charCount, isZh)}</span>
                       </>
                     )}
+                    {page.images && page.images.length > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>
+                          {isZh ? `${page.images.length} 图` : `${page.images.length} imgs`}
+                        </span>
+                      </>
+                    )}
                     {page.truncated && (
                       <span
                         className="px-1 py-[0.5px] rounded text-[10px]"
@@ -233,6 +241,14 @@ export function ContextCard({
                         <span>{formatCharCount(page.charCount, isZh)}</span>
                       </>
                     )}
+                    {page.images && page.images.length > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>
+                          {isZh ? `${page.images.length} 图` : `${page.images.length} imgs`}
+                        </span>
+                      </>
+                    )}
                     {page.truncated && (
                       <span
                         className="px-1 py-[0.5px] rounded text-[10px]"
@@ -248,14 +264,26 @@ export function ContextCard({
                 ) : (
                   page &&
                   !page.restricted &&
-                  page.charCount > 0 && (
+                  (page.charCount > 0 || (page.images && page.images.length > 0)) && (
                     <>
-                      <span>·</span>
-                      <span>{formatCharCount(page.charCount, isZh)}</span>
-                      <span>·</span>
-                      <span>
-                        {isZh ? `${page.paragraphs.length} 段` : `${page.paragraphs.length} ¶`}
-                      </span>
+                      {page.charCount > 0 && (
+                        <>
+                          <span>·</span>
+                          <span>{formatCharCount(page.charCount, isZh)}</span>
+                          <span>·</span>
+                          <span>
+                            {isZh ? `${page.paragraphs.length} 段` : `${page.paragraphs.length} ¶`}
+                          </span>
+                        </>
+                      )}
+                      {page.images && page.images.length > 0 && (
+                        <>
+                          <span>·</span>
+                          <span>
+                            {isZh ? `${page.images.length} 图` : `${page.images.length} imgs`}
+                          </span>
+                        </>
+                      )}
                       {page.truncated && (
                         <span
                           className="px-1 py-[0.5px] rounded text-[10px]"

@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Brain,
   ChevronDown,
+  Globe,
   SlidersHorizontal,
   Square,
   Check,
@@ -58,6 +59,9 @@ interface PromptBarProps {
   paramsOverride: SessionParamsOverride;
   intelligentUIEnabled: boolean;
   thinkingEnabled: boolean;
+  webSearchEnabled: boolean;
+  webSearchRouteLabel: string;
+  webSearchReady: boolean;
   isStreaming: boolean;
   disabled?: boolean;
   placeholder?: string;
@@ -69,6 +73,7 @@ interface PromptBarProps {
   onRefreshModels: (profileId: string) => Promise<void>;
   onToggleIntelligentUI: () => void;
   onToggleThinking: () => void;
+  onToggleWebSearch: () => void;
   onChangeParamsOverride: (next: SessionParamsOverride) => void;
   onSaveOverrideToProfile: () => void;
   onSubmitText: (text: string) => void;
@@ -89,6 +94,9 @@ export function PromptBar({
   paramsOverride,
   intelligentUIEnabled,
   thinkingEnabled,
+  webSearchEnabled,
+  webSearchRouteLabel,
+  webSearchReady,
   isStreaming,
   disabled = false,
   placeholder,
@@ -100,6 +108,7 @@ export function PromptBar({
   onRefreshModels,
   onToggleIntelligentUI,
   onToggleThinking,
+  onToggleWebSearch,
   onChangeParamsOverride,
   onSaveOverrideToProfile,
   onSubmitText,
@@ -280,7 +289,7 @@ export function PromptBar({
       ? 'var(--danger)'
       : contextUsage.ratio >= 0.65
         ? 'var(--warning)'
-        : 'var(--text-primary)';
+        : 'var(--cite-fg)';
   const percentLabel =
     contextUsage.percent > 0 && contextUsage.percent < 1
       ? `${contextUsage.percent.toFixed(1)}%`
@@ -928,20 +937,20 @@ export function PromptBar({
                   ? `当前提示词：${activePromptDisplay.name}（点击切换或输入 / 调用）`
                   : `Active prompt: ${activePromptDisplay.name} (click or type /)`
               }
-              className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
+              className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer shrink-0"
               style={{
                 backgroundColor: openMenu === 'slash' ? 'var(--accent-soft)' : 'transparent',
                 borderColor: openMenu === 'slash' ? 'var(--accent-border)' : 'transparent',
               }}
             >
-              <PromptIcon template={activePrompt} className="w-[18px] h-[18px] shrink-0" />
+              <PromptIcon template={activePrompt} className="w-[15.5px] h-[15.5px] shrink-0" />
             </button>
 
             {/* Model selector */}
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'model' ? 'none' : 'model'))}
-              className="fm-pressable inline-flex items-center gap-2 px-2.5 h-8 rounded-[8px] border text-[12.5px] hover:bg-[var(--bg-subtle)] min-w-0 max-w-[205px] cursor-pointer"
+              className="fm-pressable inline-flex items-center gap-1.5 px-2 h-7 rounded-[7px] border text-[12px] hover:bg-[var(--bg-subtle)] min-w-0 max-w-[205px] cursor-pointer"
               style={{
                 color: openMenu === 'model' ? 'var(--text-primary)' : 'var(--text-secondary)',
                 backgroundColor: openMenu === 'model' ? 'var(--accent-soft)' : 'transparent',
@@ -959,16 +968,16 @@ export function PromptBar({
                 model={activeProfile.model}
                 protocol={activeProfile.protocol}
                 profileName={activeProfile.name}
-                className="w-[18px] h-[18px] shrink-0"
+                className="w-4 h-4 shrink-0"
               />
               <span className="truncate font-medium">
                 {activeProfile.model.trim() || t('未配置模型', 'No model')}
               </span>
-              <ChevronDown strokeWidth={1.85} className="w-4 h-4 shrink-0 opacity-65" />
+              <ChevronDown strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0 opacity-65" />
             </button>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
             {/* Context usage ring indicator */}
             <button
               type="button"
@@ -978,7 +987,7 @@ export function PromptBar({
                   ? `上下文占用 ${percentLabel}（${formatCompactTokens(contextUsage.usedTokens)} / ${formatWindowLabel(contextUsage.contextWindow)} tok），点击查看明细`
                   : `Context usage ${percentLabel} (${formatCompactTokens(contextUsage.usedTokens)} / ${formatWindowLabel(contextUsage.contextWindow)} tok)`
               }
-              className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
+              className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
               style={{
                 backgroundColor: openMenu === 'context' ? 'var(--accent-soft)' : 'transparent',
                 borderColor: openMenu === 'context' ? 'var(--accent-border)' : 'transparent',
@@ -987,7 +996,7 @@ export function PromptBar({
             >
               <svg
                 viewBox="0 0 20 20"
-                className="w-[18px] h-[18px] -rotate-90"
+                className="w-[15px] h-[15px] -rotate-90"
                 aria-hidden="true"
               >
                 <circle
@@ -996,7 +1005,7 @@ export function PromptBar({
                   r={ringRadius}
                   fill="none"
                   stroke="var(--border-strong)"
-                  strokeWidth="2.1"
+                  strokeWidth="1.65"
                 />
                 {visualRatio > 0 && (
                   <circle
@@ -1005,7 +1014,7 @@ export function PromptBar({
                     r={ringRadius}
                     fill="none"
                     stroke={ringStrokeColor}
-                    strokeWidth="2.2"
+                    strokeWidth="1.85"
                     strokeLinecap="round"
                     strokeDasharray={ringCircumference}
                     strokeDashoffset={ringDashOffset}
@@ -1017,6 +1026,38 @@ export function PromptBar({
               </svg>
             </button>
 
+            {/* Web Search quick toggle (default ON, user decides) */}
+            <button
+              type="button"
+              onClick={onToggleWebSearch}
+              title={
+                webSearchEnabled
+                  ? webSearchReady
+                    ? isZh
+                      ? `联网搜索已开启（${webSearchRouteLabel}），点击关闭`
+                      : `Web search ON (${webSearchRouteLabel}) — click to turn off`
+                    : t(
+                        '联网搜索已开启（暂未配置 Exa/Tavily Key 且当前模型不支持原生联网，请前往「设置 → 偏好」配置）',
+                        'Web search ON (add a free Exa/Tavily key in Settings → Preferences or use a native-search model)',
+                      )
+                  : t('联网搜索已关闭，点击开启', 'Web search OFF — click to enable')
+              }
+              className="fm-pressable relative inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
+              style={{
+                color: webSearchEnabled ? 'var(--tool-web-fg)' : 'var(--text-muted)',
+                backgroundColor: webSearchEnabled ? 'var(--tool-web-bg)' : 'transparent',
+                borderColor: webSearchEnabled ? 'var(--tool-web-border)' : 'transparent',
+              }}
+            >
+              <Globe strokeWidth={1.5} className="w-[15px] h-[15px]" />
+              {webSearchEnabled && !webSearchReady && (
+                <span
+                  className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: 'var(--warning)' }}
+                />
+              )}
+            </button>
+
             {/* Thinking quick toggle (default OFF, user can opt in) */}
             <button
               type="button"
@@ -1026,14 +1067,14 @@ export function PromptBar({
                   ? t('深度思考已开启，点击关闭', 'Deep thinking ON — click to turn off')
                   : t('深度思考已关闭（默认），点击手动开启', 'Deep thinking OFF (default) — click to enable')
               }
-              className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
+              className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
               style={{
-                color: thinkingEnabled ? 'var(--text-primary)' : 'var(--text-muted)',
-                backgroundColor: thinkingEnabled ? 'var(--accent-soft)' : 'transparent',
-                borderColor: thinkingEnabled ? 'var(--accent-border)' : 'transparent',
+                color: thinkingEnabled ? 'var(--tool-think-fg)' : 'var(--text-muted)',
+                backgroundColor: thinkingEnabled ? 'var(--tool-think-bg)' : 'transparent',
+                borderColor: thinkingEnabled ? 'var(--tool-think-border)' : 'transparent',
               }}
             >
-              <Brain strokeWidth={1.85} className="w-[18px] h-[18px]" />
+              <Brain strokeWidth={1.5} className="w-[15px] h-[15px]" />
             </button>
 
             {/* Intelligent UI quick toggle */}
@@ -1051,14 +1092,14 @@ export function PromptBar({
                       'Intelligent UI OFF (plain Markdown) — click to enable',
                     )
               }
-              className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
+              className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
               style={{
-                color: intelligentUIEnabled ? 'var(--text-primary)' : 'var(--text-muted)',
-                backgroundColor: intelligentUIEnabled ? 'var(--accent-soft)' : 'transparent',
-                borderColor: intelligentUIEnabled ? 'var(--accent-border)' : 'transparent',
+                color: intelligentUIEnabled ? 'var(--tool-iui-fg)' : 'var(--text-muted)',
+                backgroundColor: intelligentUIEnabled ? 'var(--tool-iui-bg)' : 'transparent',
+                borderColor: intelligentUIEnabled ? 'var(--tool-iui-border)' : 'transparent',
               }}
             >
-              <LayoutGrid strokeWidth={1.85} className="w-[18px] h-[18px]" />
+              <LayoutGrid strokeWidth={1.5} className="w-[15px] h-[15px]" />
             </button>
 
             {/* Fine-tune button */}
@@ -1066,22 +1107,28 @@ export function PromptBar({
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'finetune' ? 'none' : 'finetune'))}
               title={t('微调当前会话温度等参数', 'Fine-tune session parameters')}
-              className="fm-pressable relative inline-flex items-center gap-1.5 px-2.5 h-8 rounded-[8px] border text-[12.5px] font-mono-tabular hover:bg-[var(--bg-subtle)] cursor-pointer"
+              className="fm-pressable relative inline-flex items-center gap-1 px-2 h-7 rounded-[7px] border text-[12px] font-mono-tabular hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
               style={{
                 color:
                   openMenu === 'finetune' || hasParamOverride
-                    ? 'var(--text-primary)'
+                    ? 'var(--tool-tune-fg)'
                     : 'var(--text-secondary)',
-                backgroundColor: openMenu === 'finetune' ? 'var(--accent-soft)' : 'transparent',
-                borderColor: openMenu === 'finetune' ? 'var(--accent-border)' : 'transparent',
+                backgroundColor:
+                  openMenu === 'finetune' || hasParamOverride
+                    ? 'var(--tool-tune-bg)'
+                    : 'transparent',
+                borderColor:
+                  openMenu === 'finetune' || hasParamOverride
+                    ? 'var(--tool-tune-border)'
+                    : 'transparent',
               }}
             >
-              <SlidersHorizontal strokeWidth={1.85} className="w-4 h-4" />
+              <SlidersHorizontal strokeWidth={1.5} className="w-[14px] h-[14px]" />
               <span>{effectiveTemp.toFixed(1)}</span>
               {hasParamOverride && (
                 <span
                   className="w-1.5 h-1.5 rounded-full"
-                  style={{ backgroundColor: 'var(--text-primary)' }}
+                  style={{ backgroundColor: 'var(--tool-tune-fg)' }}
                 />
               )}
             </button>
@@ -1092,13 +1139,13 @@ export function PromptBar({
                 type="button"
                 onClick={onAbort}
                 title={t('停止生成', 'Stop generating')}
-                className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[9px] cursor-pointer hover:opacity-90"
+                className="fm-pressable ml-1 inline-flex items-center justify-center w-[30px] h-[30px] rounded-[8px] cursor-pointer hover:opacity-90"
                 style={{
                   backgroundColor: 'var(--btn-primary-bg)',
                   color: 'var(--btn-primary-fg)',
                 }}
               >
-                <Square className="w-3.5 h-3.5 fill-current" />
+                <Square className="w-3 h-3 fill-current" />
               </button>
             ) : (
               <button
@@ -1106,7 +1153,7 @@ export function PromptBar({
                 onClick={handleSend}
                 disabled={!value.trim() || disabled}
                 title={t('发送 (Enter)', 'Send (Enter)')}
-                className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[9px] cursor-pointer disabled:cursor-not-allowed hover:opacity-90 disabled:hover:opacity-100"
+                className="fm-pressable ml-1 inline-flex items-center justify-center w-[30px] h-[30px] rounded-[8px] cursor-pointer disabled:cursor-not-allowed hover:opacity-90 disabled:hover:opacity-100"
                 style={
                   !value.trim() || disabled
                     ? {
@@ -1119,7 +1166,7 @@ export function PromptBar({
                       }
                 }
               >
-                <ArrowUp strokeWidth={2.2} className="w-[18px] h-[18px]" />
+                <ArrowUp strokeWidth={2.2} className="w-4 h-4" />
               </button>
             )}
           </div>

@@ -1,6 +1,9 @@
 {
+  "extName": {
+    "message": "Zephyr - AI 网页总结助手"
+  },
   "extDescription": {
-    "message": "轻萃 · 优雅的 AI 网页精读与随行对话 Chrome 扩展，支持 OpenAI、Anthropic、Gemini 多协议与自定义提示词"
+    "message": "Chrome 侧边栏 AI 网页总结与随行阅读助手：一键总结网页文章、长讨论帖与视频字幕，支持原文段落定位与自备 API Key 对话。"
   },
   "actionTitle": {
     "message": "打开 Zephyr 侧边栏"

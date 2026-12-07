@@ -91,13 +91,18 @@ export function buildSystemPromptWithContext(
   language: string,
   includePageContent: boolean,
   intelligentUIEnabled = false,
+  webSearchEnabled = false,
+  attachedImageCount = 0,
 ): string {
   const sections: string[] = [
     baseSystemPrompt.trim(),
     `目标输出语言：${language}。`,
   ];
 
-  if (page && includePageContent && !page.restricted && page.content.trim()) {
+  const hasText = Boolean(page && !page.restricted && page.content.trim());
+  const hasImages = attachedImageCount > 0;
+
+  if (page && includePageContent && !page.restricted && (hasText || hasImages)) {
     const isVideo = page.contentType === 'video' && Boolean(page.video);
 
     if (isVideo && page.video) {
@@ -140,7 +145,9 @@ export function buildSystemPromptWithContext(
         `讨论标题：${page.title}`,
         `页面链接：${page.url}`,
         page.discussion.opAuthor ? `发帖人 / 楼主：@${page.discussion.opAuthor}` : '',
-        `内容构成：主帖 ${page.discussion.opParagraphCount} 段 + 用户评论 ${page.discussion.commentCount} 条`,
+        `内容构成：主帖 ${page.discussion.opParagraphCount} 段 + 用户评论 ${page.discussion.commentCount} 条${
+          hasImages ? ` + 附带 ${attachedImageCount} 张正文图片` : ''
+        }`,
         page.truncated ? '说明：讨论较长，部分靠后评论已按上限截断。' : '',
       ].filter(Boolean);
 
@@ -172,15 +179,34 @@ export function buildSystemPromptWithContext(
       sections.push(
         [
           '补充规则：若网页中包含用户评论或社区回复，请明确区分原文内容与评论区的核心反馈及观点方向。',
+          ...(hasImages
+            ? [
+                `多模态图片说明：本次已一并附上该网页正文中的 ${attachedImageCount} 张核心图片/截图，请务必结合图片中的文字、图表、界面细节与网页正文一起完成完整总结与回答。`,
+              ]
+            : []),
           '',
           '--- 当前浏览网页上下文 ---',
           ...metaLines,
           '',
-          formatNumberedPageContent(page),
+          hasText
+            ? formatNumberedPageContent(page)
+            : '（该网页正文以图片为主，几乎无纯文字，请直接阅读随附的图片内容进行总结与分析。）',
           '--- 网页上下文结束 ---',
         ].join('\n'),
       );
     }
+  }
+
+  // Allow web search & fact-checking beyond the page when web search is active
+  if (webSearchEnabled) {
+    sections.push(
+      [
+        '联网搜索与事实核查规则：',
+        '- 总结当前网页本身时，以当前网页正文为准，并用 [1]、[2] 标注原网页段落出处。',
+        '- 当用户的提问涉及核查真伪、验证数据/传言、补充背景资料或查询最新进展（超出当前网页内容范围）时，请主动调用联网搜索能力或结合提供的实时联网检索结果作答，不要因「原文未提及」而拒绝核查。',
+        '- 引用外部联网来源时，请用 Markdown 链接（如 [来源名](URL)）明确标注出处，不要与原网页 [n] 段落编号混用，并客观说明外部证据与当前网页说法是否一致。',
+      ].join('\n'),
+    );
   }
 
   // Place Intelligent UI spec AFTER webpage context so long pages don't bury the schema (recency anchor)

@@ -3,7 +3,7 @@
   <h1>Zephyr</h1>
   <p><strong>轻萃 · 优雅的 AI 网页精读与随行对话 Chrome 扩展</strong></p>
   <p>
-    B 站 / YouTube 视频字幕总结与跳播 · OpenAI / Anthropic / Gemini 多协议 · Intelligent UI 智能视图 · 原文角标定位 · <code>/</code> 提示词指令
+    联网搜索与事实核查 · 多模态图文理解 · B 站 / YouTube 视频字幕跳播 · 论坛评论风向 · OpenAI / Anthropic / Gemini · Intelligent UI
   </p>
   <p>
     <a href="./README.md">English</a> | <strong>简体中文</strong>
@@ -46,10 +46,16 @@
 
 ## 核心特性
 
-- **轻萃精读与原文定位**
-  - 通过工具栏图标或快捷键即时唤起 Chrome Side Panel，基于 `@mozilla/readability` 自动提取去噪正文（最高支持 `500k` 字）。
-  - 摘要与回答支持可点击的 `[n]` 原文段落角标，点击后自动在原网页平滑滚动并脉冲高亮对应段落。
+- **轻萃精读、论坛评论风向与多模态图文理解**
+  - 通过工具栏图标或快捷键即时唤起 Chrome Side Panel，自动提取去噪文章正文（最高支持 `500k` 字，兼容滚动淡入区块、表格与现代 `div` 排版）及论坛讨论帖（支持 Discourse 免滚动 JSON 全帖拉取、V2EX、GitHub、Reddit、HN 等），单独提炼「评论区观点与风向」。
+  - **多模态图片理解**：自动采集正文与帖子核心截图/配图（支持 Discourse 原图与懒加载图片），在后台无 CORS 压缩转 Base64 发送给支持视觉的模型（OpenAI/DeepSeek、Anthropic、Gemini），纯图帖也可一键总结；遇纯文本模型自动降级纯文本。
+  - 摘要与回答支持靛蓝色可点击 `[n]` 原文段落角标，点击后自动在原网页平滑滚动并脉冲高亮对应段落。
   - 按标签页与 URL 缓存近期会话，切换网页时以轻量提示条告知而不打断当前阅读与对话。
+
+- **联网搜索与真伪核查（随时一键开关）**
+  - 默认开启，可在输入栏底部点击 🌐 图标或前往「设置 → 偏好」自由开关与切换策略。
+  - 双引擎支持：**BYOK 免费 AI 搜索**（**Exa** 每月 $10 免费免卡、**Tavily** 每月 1,000 次免费免卡，仅追问时触发以节省额度）与 **模型原生联网**（**DeepSeek**、**Gemini**、**OpenRouter**），不支持时自动 400 无感降级。
+  - 联网参考来源默认单行折叠收纳，点击展开可直达外部网页出处，不遮挡总结正文阅读视野。
 
 - **B 站 & YouTube 视频字幕总结与时间戳跳播**
   - 纯客户端字幕提取，无需任何后端服务器：原生支持 **Bilibili**（WBI 签名、人工/AI 字幕与多分 P `?p=N` 视频）及 **YouTube**（`watch` / `shorts` / `live` / `embed` 人工与自动字幕）。

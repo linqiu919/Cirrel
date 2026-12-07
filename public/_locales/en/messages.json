@@ -1,4 +1,7 @@
 {
+  "extName": {
+    "message": "Zephyr - AI Page & Video Summarizer"
+  },
   "extDescription": {
     "message": "AI reading companion for Chrome Side Panel — summarize pages, videos & forums, locate citations & chat with your API key."
   },

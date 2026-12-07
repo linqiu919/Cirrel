@@ -3,7 +3,9 @@ import type {
   LLMRequestPayload,
   ProviderProfile,
   StreamEvent,
+  WebSearchSource,
 } from '../../types';
+import { isDeepSeekOfficialUrl } from '../defaults';
 import { classifyHttpError, extractErrorMessage, parseSSEStream } from './sse';
 
 function resolveEndpoint(baseUrl: string): string {
@@ -54,6 +56,24 @@ function isOfficialOpenAI(baseUrl: string): boolean {
 
 type OpenRouterOffMode = 'disabled' | 'minimal' | 'low' | 'exclude';
 const openRouterOffModeCache = new Map<string, OpenRouterOffMode>();
+const nativeSearchUnsupportedCache = new Set<string>();
+const visionUnsupportedCache = new Set<string>();
+
+function isWebSearchRejection(status: number, message: string): boolean {
+  return (
+    status === 400 &&
+    /tool|deepseek_web_search|plugin|web_search|search|unsupported|invalid/i.test(message)
+  );
+}
+
+function isVisionRejection(status: number, message: string): boolean {
+  return (
+    status === 400 &&
+    /image_url|image|vision|multimodal|unknown variant|expected a string|content.*string/i.test(
+      message,
+    )
+  );
+}
 
 function buildOpenRouterOffReasoning(mode: OpenRouterOffMode): Record<string, unknown> {
   if (mode === 'disabled') return { enabled: false };
@@ -70,16 +90,39 @@ function buildBody(
   payload: LLMRequestPayload,
   stream: boolean,
   openRouterOffMode: OpenRouterOffMode = 'disabled',
+  allowNativeWebSearch = true,
+  allowImages = true,
 ): Record<string, unknown> {
   const { profile, systemPrompt, messages } = payload;
   const fullMessages = [
     ...(systemPrompt.trim() ? [{ role: 'system', content: systemPrompt }] : []),
-    ...messages.map((m) => ({ role: m.role, content: m.content })),
+    ...messages.map((m) => {
+      if (allowImages && m.role === 'user' && m.images && m.images.length > 0) {
+        return {
+          role: m.role,
+          content: [
+            { type: 'text', text: m.content },
+            ...m.images.map((img) => ({
+              type: 'image_url',
+              image_url: {
+                url: `data:${img.mimeType};base64,${img.base64}`,
+                detail: 'auto',
+              },
+            })),
+          ],
+        };
+      }
+      return { role: m.role, content: m.content };
+    }),
   ];
 
   const openRouter = isOpenRouter(profile.baseUrl);
   const reasoning = isReasoningSeries(profile.model);
   const deepseek = isDeepSeekProfile(profile);
+  const deepseekOfficial = isDeepSeekOfficialUrl(profile.baseUrl);
+  const wantNativeWebSearch = Boolean(
+    allowNativeWebSearch && payload.webSearch?.enabled && payload.webSearch?.native,
+  );
   const body: Record<string, unknown> = {
     model: profile.model,
     messages: fullMessages,
@@ -99,6 +142,9 @@ function buildBody(
     body.reasoning = profile.thinkingEnabled
       ? { enabled: true }
       : buildOpenRouterOffReasoning(openRouterOffMode);
+    if (wantNativeWebSearch) {
+      body.plugins = [{ id: 'web', max_results: 5 }];
+    }
     return body;
   }
 
@@ -117,6 +163,9 @@ function buildBody(
     if (deepseek) {
       // DeepSeek enables thinking by default; pass explicit disabled/enabled toggle
       body.thinking = { type: profile.thinkingEnabled ? 'enabled' : 'disabled' };
+      if (wantNativeWebSearch && deepseekOfficial) {
+        body.tools = [{ type: 'deepseek_web_search' }];
+      }
     } else if (profile.thinkingEnabled && !isOfficialOpenAI(profile.baseUrl)) {
       // Allow manual thinking opt-in for OpenAI-compatible gateways/providers
       body.thinking = { type: 'enabled' };
@@ -154,13 +203,22 @@ export async function streamOpenAI(
 
   let res: Response | null = null;
   let lastErrorMessage = '';
+  let allowNativeWebSearch =
+    Boolean(payload.webSearch?.enabled && payload.webSearch?.native) &&
+    !nativeSearchUnsupportedCache.has(cacheKey);
+  const payloadHasImages = payload.messages.some(
+    (m) => m.role === 'user' && Array.isArray(m.images) && m.images.length > 0,
+  );
+  let allowImages = payloadHasImages && !visionUnsupportedCache.has(cacheKey);
 
   for (let i = 0; i < attempts.length; i++) {
     const mode = attempts[i];
+    const reqBody = buildBody(payload, true, mode, allowNativeWebSearch, allowImages);
+    const hasNativeTool = Boolean(reqBody.tools || reqBody.plugins);
     const current = await fetch(endpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify(buildBody(payload, true, mode)),
+      body: JSON.stringify(reqBody),
       signal,
     });
     if (current.ok) {
@@ -172,6 +230,18 @@ export async function streamOpenAI(
     }
     const message = await extractErrorMessage(current);
     lastErrorMessage = message;
+    if (allowImages && isVisionRejection(current.status, message)) {
+      visionUnsupportedCache.add(cacheKey);
+      allowImages = false;
+      i--; // Retry same mode without image attachments
+      continue;
+    }
+    if (hasNativeTool && isWebSearchRejection(current.status, message)) {
+      nativeSearchUnsupportedCache.add(cacheKey);
+      allowNativeWebSearch = false;
+      i--; // Retry same mode without native web search tools
+      continue;
+    }
     if (i < attempts.length - 1 && isReasoningRejection(current.status, message)) {
       continue;
     }
@@ -217,10 +287,117 @@ export async function streamOpenAI(
             content?: string | null;
             reasoning_content?: string | null;
             reasoning?: string | null;
+            annotations?: Array<{
+              type?: string;
+              url_citation?: { url?: string; title?: string; content?: string };
+            }>;
+            server_tool_calls?: Array<{
+              calls?: Array<{
+                action?: { queries?: string[] };
+                sources?: Array<{
+                  url?: string;
+                  title?: string | null;
+                  snippet?: string | null;
+                  site_name?: string | null;
+                  published_at?: string | null;
+                }>;
+              }>;
+            }>;
+          };
+          message?: {
+            annotations?: Array<{
+              type?: string;
+              url_citation?: { url?: string; title?: string; content?: string };
+            }>;
+          };
+          server_tool_event?: {
+            type?: string;
+            call?: {
+              action?: { queries?: string[] };
+              sources?: Array<{
+                url?: string;
+                title?: string | null;
+                snippet?: string | null;
+                site_name?: string | null;
+                published_at?: string | null;
+              }>;
+            };
           };
         }>
       | undefined;
-    const delta = choices?.[0]?.delta;
+    const choice0 = choices?.[0];
+
+    // DeepSeek Chat Completions native search streaming progress & sources
+    const toolEvent = choice0?.server_tool_event;
+    if (toolEvent?.call) {
+      const queries = Array.isArray(toolEvent.call.action?.queries)
+        ? toolEvent.call.action.queries.filter((q): q is string => typeof q === 'string' && q.length > 0)
+        : undefined;
+      const evSources: WebSearchSource[] = [];
+      if (Array.isArray(toolEvent.call.sources)) {
+        for (const s of toolEvent.call.sources) {
+          if (!s.url) continue;
+          evSources.push({
+            title: (s.title || '').trim() || s.url,
+            url: s.url,
+            snippet: s.snippet || undefined,
+            siteName: s.site_name || undefined,
+            publishedDate: s.published_at || undefined,
+          });
+        }
+      }
+      if (evSources.length > 0 || (queries && queries.length > 0)) {
+        onEvent({ type: 'web_sources', sources: evSources, queries });
+      }
+    }
+
+    const delta = choice0?.delta;
+    const msgAnnotations = choice0?.message?.annotations;
+
+    // Collect URL citations / server_tool_calls from final chunk (DeepSeek & OpenRouter)
+    const deltaSources: WebSearchSource[] = [];
+    const deltaQueries: string[] = [];
+    const allAnnotations = [
+      ...(Array.isArray(delta?.annotations) ? delta.annotations : []),
+      ...(Array.isArray(msgAnnotations) ? msgAnnotations : []),
+    ];
+    for (const ann of allAnnotations) {
+      const cite = ann?.url_citation;
+      if (cite?.url) {
+        deltaSources.push({
+          title: (cite.title || '').trim() || cite.url,
+          url: cite.url,
+          snippet: cite.content || undefined,
+        });
+      }
+    }
+    if (Array.isArray(delta?.server_tool_calls)) {
+      for (const step of delta.server_tool_calls) {
+        for (const call of step.calls || []) {
+          if (Array.isArray(call.action?.queries)) {
+            deltaQueries.push(...call.action.queries.filter((q): q is string => Boolean(q)));
+          }
+          for (const s of call.sources || []) {
+            if (!s.url) continue;
+            deltaSources.push({
+              title: (s.title || '').trim() || s.url,
+              url: s.url,
+              snippet: s.snippet || undefined,
+              siteName: s.site_name || undefined,
+              publishedDate: s.published_at || undefined,
+            });
+          }
+        }
+      }
+    }
+    if (deltaSources.length > 0 || deltaQueries.length > 0) {
+      onEvent({
+        type: 'web_sources',
+        sources: deltaSources,
+        queries: deltaQueries.length > 0 ? deltaQueries : undefined,
+      });
+    }
+
     if (!delta) continue;
 
     const thinkingDelta = delta.reasoning_content || delta.reasoning;

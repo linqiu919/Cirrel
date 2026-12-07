@@ -7,10 +7,11 @@ export default defineConfig({
     plugins: [tailwindcss()],
   }),
   manifest: {
-    name: 'Zephyr',
+    name: '__MSG_extName__',
+    short_name: 'Zephyr',
     default_locale: 'en',
     description: '__MSG_extDescription__',
-    version: '0.1.0',
+    version: '0.1.1',
     permissions: ['sidePanel', 'activeTab', 'scripting', 'storage', 'tabs'],
     host_permissions: ['<all_urls>'],
     action: {

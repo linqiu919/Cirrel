@@ -1,7 +1,7 @@
 import { Readability } from '@mozilla/readability';
 import { extractBilibiliVideo, parseBilibiliUrl } from '../src/lib/extractors/bilibili';
 import { extractDiscussionPage } from '../src/lib/extractors/discussion';
-import type { PageParagraph } from '../src/types';
+import type { PageImage, PageParagraph } from '../src/types';
 
 const HIGHLIGHT_STYLE_ID = 'zephyr-citation-highlight-style';
 
@@ -36,11 +36,15 @@ function isVisibleElement(el: Element): boolean {
   const htmlEl = el as HTMLElement;
   if (htmlEl.hidden) return false;
   const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+  // Note: intentionally allow opacity: 0 so below-the-fold scroll-reveal blocks are NOT dropped
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
     return false;
   }
   const rect = el.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0;
+  if (rect.width === 0 && rect.height === 0) return false;
+  // Exclude 1x1 screen-reader-only visually hidden clips
+  if (rect.width <= 1 && rect.height <= 1 && style.overflow === 'hidden') return false;
+  return true;
 }
 
 function normalizeWhitespace(text: string): string {
@@ -49,16 +53,83 @@ function normalizeWhitespace(text: string): string {
 
 function isExcludedContainer(el: Element): boolean {
   return Boolean(
-    el.closest('nav, header, footer, aside, [role="navigation"], [aria-hidden="true"], script, style, noscript'),
+    el.closest(
+      'nav, header, footer, aside, [role="navigation"], [aria-hidden="true"], script, style, noscript, .suggested-topics, .more-topics__container, .topic-list-bottom, .powered-by-discourse',
+    ),
   );
 }
 
+const NON_CONTENT_IMG_RE =
+  /(\/user_avatar\/|\/letter_avatar|\/images\/emoji\/|\/emoji\/|favicon|gravatar\.com\/avatar|\.svg(\?|$)|^data:image\/svg|pixel|spacer|beacon|1x1)/i;
+
+function collectPageImages(root: Element, maxImages = 8): PageImage[] {
+  const imgs = Array.from(root.querySelectorAll('img'));
+  const seen = new Set<string>();
+  const candidates: Array<PageImage & { area: number }> = [];
+
+  for (const img of imgs) {
+    if (isExcludedContainer(img) || !isVisibleElement(img)) continue;
+    const cls = (img.className || '').toString().toLowerCase();
+    if (/(avatar|emoji|icon|logo|badge|reaction|smil)/.test(cls)) continue;
+    if (img.closest('.avatar, .user-avatar, .author-avatar, .emoji')) continue;
+
+    const rawSrc =
+      img.closest('a.lightbox')?.getAttribute('href') ||
+      img.currentSrc ||
+      img.getAttribute('data-actualsrc') ||
+      img.getAttribute('data-original') ||
+      img.getAttribute('data-src') ||
+      img.getAttribute('data-lazy-src') ||
+      img.getAttribute('src');
+    if (!rawSrc) continue;
+
+    let absUrl: string;
+    try {
+      const u = new URL(rawSrc.trim(), window.location.href);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      if (NON_CONTENT_IMG_RE.test(u.href)) continue;
+      absUrl = u.href;
+    } catch {
+      continue;
+    }
+
+    if (seen.has(absUrl)) continue;
+
+    const rect = img.getBoundingClientRect();
+    const w = img.naturalWidth || Math.round(rect.width) || Number(img.getAttribute('width') || 0);
+    const h = img.naturalHeight || Math.round(rect.height) || Number(img.getAttribute('height') || 0);
+
+    // Filter out small icons, avatars & decorative thumbnails
+    if ((w > 0 && w < 140) || (h > 0 && h < 100)) continue;
+    if (w === 0 && h === 0 && rect.width < 140) continue;
+
+    seen.add(absUrl);
+    candidates.push({
+      url: absUrl,
+      alt: normalizeWhitespace(img.alt || '') || undefined,
+      width: w || undefined,
+      height: h || undefined,
+      area: (w || 300) * (h || 200),
+    });
+    if (candidates.length >= maxImages * 2) break;
+  }
+
+  return candidates.slice(0, maxImages).map(({ area: _area, ...rest }) => rest);
+}
+
 function findPrimaryContainer(): Element {
+  const bodyLen = normalizeWhitespace(document.body?.innerText || document.body?.textContent || '').length;
+
+  // Prefer high-level main wrappers first; only pick a single <article>/content block
+  // when the page does NOT contain multiple peer <article> sections.
+  const articleCount = document.querySelectorAll('article').length;
+  const markdownCount = document.querySelectorAll('.markdown-body').length;
+
   const candidates = [
-    document.querySelector('article'),
     document.querySelector('main'),
     document.querySelector('[role="main"]'),
-    document.querySelector('.markdown-body'),
+    articleCount === 1 ? document.querySelector('article') : null,
+    markdownCount === 1 ? document.querySelector('.markdown-body') : null,
     document.querySelector('.article-content, .post-content, .entry-content'),
   ].filter((el): el is Element => Boolean(el));
 
@@ -72,7 +143,24 @@ function findPrimaryContainer(): Element {
       bestLen = len;
     }
   }
+
+  // If the narrowed container misses more than half of the page's visible content
+  // (e.g. multi-section landing pages or content outside <article>), use document.body.
+  if (best !== document.body && bodyLen > 800 && bestLen < bodyLen * 0.45) {
+    return document.body;
+  }
+
   return best;
+}
+
+function extractNodeText(el: Element): string {
+  if (el.tagName === 'TR') {
+    const cells = Array.from(el.querySelectorAll(':scope > th, :scope > td'))
+      .map((c) => normalizeWhitespace(c.textContent || ''))
+      .filter(Boolean);
+    return cells.join(' | ');
+  }
+  return normalizeWhitespace(el.textContent || '');
 }
 
 function collectDomParagraphs(maxChars: number): {
@@ -86,8 +174,10 @@ function collectDomParagraphs(maxChars: number): {
   });
 
   const root = findPrimaryContainer();
-  const nodes = Array.from(root.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, pre'));
-  const paragraphs: PageParagraph[] = [];
+  const nodes = Array.from(
+    root.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, dd, figcaption'),
+  );
+  const rawEntries: Array<{ el: Element; text: string; tag: string }> = [];
   let accChars = 0;
   let truncated = false;
   const seenText = new Set<string>();
@@ -96,10 +186,12 @@ function collectDomParagraphs(maxChars: number): {
     if (isExcludedContainer(el) || !isVisibleElement(el)) continue;
     // Skip container elements that wrap other block elements we already visit
     if (el.tagName === 'LI' && el.querySelector('p, blockquote, pre')) continue;
+    if (el.tagName === 'TR' && el.querySelector('table')) continue;
 
-    const text = normalizeWhitespace(el.textContent || '');
-    const isHeading = /^H[1-4]$/.test(el.tagName);
-    if (!text || (!isHeading && text.length < 18) || (isHeading && text.length < 3)) {
+    const text = extractNodeText(el);
+    const isHeading = /^H[1-6]$/.test(el.tagName);
+    const minLen = isHeading ? 3 : el.tagName === 'TR' ? 10 : 18;
+    if (!text || text.length < minLen) {
       continue;
     }
     if (seenText.has(text)) continue;
@@ -110,23 +202,85 @@ function collectDomParagraphs(maxChars: number): {
       break;
     }
 
-    const index = paragraphs.length + 1;
-    el.setAttribute('data-zephyr-idx', String(index));
-    paragraphs.push({
-      index,
+    el.setAttribute('data-zephyr-idx', 'pending');
+    rawEntries.push({
+      el,
       text,
       tag: el.tagName.toLowerCase(),
     });
     accChars += text.length;
   }
 
+  // Supplement div-heavy modern SPA layouts where text lives in leaf <div>/<section> blocks
+  // rather than semantic <p>/<li> tags (common on landing pages, dashboards, docs, feeds).
+  const bodyVisibleLen = normalizeWhitespace(document.body?.innerText || '').length;
+  let addedDivs = false;
+  if (!truncated && bodyVisibleLen > Math.max(accChars * 1.5, accChars + 600)) {
+    const divCandidates = Array.from(root.querySelectorAll('div, section'));
+    for (const el of divCandidates) {
+      if (isExcludedContainer(el) || !isVisibleElement(el)) continue;
+      // Only consider leaf-ish containers without nested block text nodes already captured
+      if (
+        el.querySelector(
+          'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, table, article, section, [data-zephyr-idx]',
+        )
+      ) {
+        continue;
+      }
+      // Skip wrappers that contain child divs with substantial text (let inner leaf divs match)
+      const hasTextChildDiv = Array.from(el.children).some(
+        (child) => child.tagName === 'DIV' && normalizeWhitespace(child.textContent || '').length >= 24,
+      );
+      if (hasTextChildDiv) continue;
+
+      const text = normalizeWhitespace(el.textContent || '');
+      if (text.length < 24 || text.length > 2000) continue;
+      if (seenText.has(text)) continue;
+      seenText.add(text);
+
+      if (accChars + text.length > maxChars) {
+        truncated = true;
+        break;
+      }
+
+      rawEntries.push({
+        el,
+        text,
+        tag: 'div',
+      });
+      accChars += text.length;
+      addedDivs = true;
+    }
+  }
+
+  // Restore true top-to-bottom DOM order when supplemental leaf <div> blocks were merged
+  if (addedDivs && rawEntries.length > 1) {
+    rawEntries.sort((a, b) => {
+      if (a.el === b.el) return 0;
+      const pos = a.el.compareDocumentPosition(b.el);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      return 0;
+    });
+  }
+
+  const paragraphs: PageParagraph[] = rawEntries.map((entry, i) => {
+    const index = i + 1;
+    entry.el.setAttribute('data-zephyr-idx', String(index));
+    return {
+      index,
+      text: entry.text,
+      tag: entry.tag,
+    };
+  });
+
   return { paragraphs, truncated, totalChars: accChars };
 }
 
-function extractPageContent(maxChars: number) {
-  // Structured forum / discussion extraction (Discourse, V2EX, GitHub, Reddit, HN, Q&A, comment threads)
+async function extractPageContent(maxChars: number) {
+  // Structured forum / discussion extraction (Discourse API/DOM, V2EX, GitHub, Reddit, HN, Q&A, comment threads)
   try {
-    const discussion = extractDiscussionPage(maxChars);
+    const discussion = await extractDiscussionPage(maxChars);
     if (discussion) {
       return {
         url: window.location.href,
@@ -151,8 +305,9 @@ function extractPageContent(maxChars: number) {
   let paragraphs = domResult.paragraphs;
   let truncated = domResult.truncated;
   let content = paragraphs.map((p) => p.text).join('\n\n');
+  const images = collectPageImages(findPrimaryContainer());
 
-  // Fallback to Readability text when DOM extraction is sparse (e.g. div-heavy SPA layouts)
+  // Fallback to Readability text when DOM extraction is sparse or clearly missed a large portion of the article
   const readableText = readable?.textContent
     ? readable.textContent
         .split(/\n{2,}/)
@@ -161,7 +316,10 @@ function extractPageContent(maxChars: number) {
     : [];
   const readableJoined = readableText.join('\n\n');
 
-  if (content.length < 260 && readableJoined.length > content.length) {
+  if (
+    (content.length < 260 && readableJoined.length > content.length) ||
+    (!truncated && readableJoined.length > Math.max(content.length * 1.45, content.length + 500))
+  ) {
     paragraphs = [];
     let acc = 0;
     truncated = false;
@@ -198,6 +356,7 @@ function extractPageContent(maxChars: number) {
     excerpt: readable?.excerpt || undefined,
     content,
     paragraphs,
+    images: images.length > 0 ? images : undefined,
     charCount: content.length,
     truncated,
     extractedAt: Date.now(),
@@ -293,22 +452,34 @@ export default defineContentScript({
 
         if (parseBilibiliUrl(window.location.href)) {
           extractBilibiliVideo(window.location.href, maxChars, document.title)
-            .then((videoResult) => {
+            .then(async (videoResult) => {
               if (videoResult) {
                 sendResponse(videoResult);
               } else {
-                sendResponse(extractPageContent(maxChars));
+                sendResponse(await extractPageContent(maxChars));
               }
             })
-            .catch(() => {
-              sendResponse(extractPageContent(maxChars));
+            .catch(async () => {
+              sendResponse(await extractPageContent(maxChars));
             });
           return true;
         }
 
-        const result = extractPageContent(maxChars);
-        sendResponse(result);
-        return false;
+        extractPageContent(maxChars)
+          .then(sendResponse)
+          .catch((err) => {
+            sendResponse({
+              url: window.location.href,
+              title: document.title || '未命名页面',
+              content: '',
+              paragraphs: [],
+              charCount: 0,
+              truncated: false,
+              extractedAt: Date.now(),
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        return true;
       }
 
       if (message.type === 'ZEPHYR_SEEK_VIDEO') {

@@ -38,6 +38,7 @@ import type {
   LLMProtocol,
   PromptTemplate,
   ProviderProfile,
+  WebSearchProvider,
 } from '../types';
 import {
   BUILTIN_PROMPTS,
@@ -85,6 +86,7 @@ import {
   OVERLAY_VARIANTS,
 } from '../lib/motion';
 import { fetchProviderModels, testProviderConnection } from '../lib/llm';
+import { testWebSearchConnection } from '../lib/webSearch';
 import {
   detectPlatformOS,
   getDefaultShortcuts,
@@ -118,6 +120,55 @@ export function SettingsDrawer({
 
   // Inline expanded provider card state
   const [expandedProfileId, setExpandedProfileId] = useState<string | null>(null);
+  // Web search key visibility & connection test state
+  const [showExaKey, setShowExaKey] = useState(false);
+  const [showTavilyKey, setShowTavilyKey] = useState(false);
+  const [testingSearchEngine, setTestingSearchEngine] = useState<'exa' | 'tavily' | null>(null);
+  const [searchTestResult, setSearchTestResult] = useState<
+    Partial<Record<'exa' | 'tavily', { ok: boolean; message: string }>>
+  >({});
+
+  const handleTestWebSearch = async (engine: 'exa' | 'tavily') => {
+    const apiKey =
+      engine === 'exa' ? settings.webSearch.exaApiKey : settings.webSearch.tavilyApiKey;
+    if (!apiKey.trim()) {
+      onNotify(
+        'info',
+        t('请先填写 API Key', 'Enter an API Key first'),
+      );
+      return;
+    }
+    setTestingSearchEngine(engine);
+    setSearchTestResult((prev) => ({ ...prev, [engine]: undefined }));
+    try {
+      let res: { ok: boolean; latencyMs: number; message: string } | undefined;
+      try {
+        res = (await chrome.runtime.sendMessage({
+          type: 'ZEPHYR_TEST_WEB_SEARCH',
+          engine,
+          apiKey,
+        })) as { ok: boolean; latencyMs: number; message: string } | undefined;
+      } catch {
+        res = undefined;
+      }
+      if (!res || typeof res.ok !== 'boolean') {
+        res = await testWebSearchConnection(engine, apiKey);
+      }
+      setSearchTestResult((prev) => ({
+        ...prev,
+        [engine]: { ok: res!.ok, message: res!.message },
+      }));
+      onNotify(
+        res.ok ? 'success' : 'error',
+        res.ok
+          ? `${engine === 'exa' ? 'Exa' : 'Tavily'} ${t('连接成功', 'connected')}`
+          : `${engine === 'exa' ? 'Exa' : 'Tavily'} ${t('测试失败', 'test failed')}`,
+        res.message,
+      );
+    } finally {
+      setTestingSearchEngine(null);
+    }
+  };
   const [draftProfile, setDraftProfile] = useState<ProviderProfile | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -2346,6 +2397,286 @@ export function SettingsDrawer({
                         {t(
                           '预览：这是一段网页总结正文效果，点击上方档位即可实时调整字号。',
                           'Preview: Sample summary body text. Pick a preset above to resize.',
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Web Search Settings (Default ON, BYOK Exa/Tavily + Native Fallback) */}
+                    <div
+                      className="rounded-[10px] border p-3 space-y-2.5"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                            <Globe strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
+                            <span>{t('联网搜索（事实核查与追问）', 'Web Search (Fact-Checking)')}</span>
+                          </div>
+                          <div className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {t(
+                              '默认开启，可随时在输入栏 🌐 按钮开关；支持免费 Exa / Tavily 及模型原生联网',
+                              'Enabled by default (toggle via 🌐 in composer). Supports free Exa / Tavily & native search.',
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={settings.webSearch.enabled}
+                          onClick={() =>
+                            onUpdateSettings({
+                              ...settings,
+                              webSearch: {
+                                ...settings.webSearch,
+                                enabled: !settings.webSearch.enabled,
+                              },
+                            })
+                          }
+                          className="relative w-9 h-5 rounded-full transition-colors shrink-0 cursor-pointer"
+                          style={{
+                            backgroundColor: settings.webSearch.enabled
+                              ? 'var(--switch-on-bg)'
+                              : 'var(--switch-off-bg)',
+                          }}
+                        >
+                          <span
+                            className="block w-4 h-4 rounded-full shadow transition-transform"
+                            style={{
+                              backgroundColor: settings.webSearch.enabled
+                                ? 'var(--switch-on-thumb)'
+                                : 'var(--switch-off-thumb)',
+                              transform: settings.webSearch.enabled
+                                ? 'translateX(18px)'
+                                : 'translateX(2px)',
+                            }}
+                          />
+                        </button>
+                      </div>
+
+                      {/* Search Engine Route Selector */}
+                      <div className="space-y-1">
+                        <div
+                          className="text-[11.5px] font-medium"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {t('搜索引擎策略', 'Search Engine')}
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {(
+                            [
+                              { id: 'auto', zh: '自动', en: 'Auto' },
+                              { id: 'exa', zh: 'Exa', en: 'Exa' },
+                              { id: 'tavily', zh: 'Tavily', en: 'Tavily' },
+                              { id: 'native', zh: '原生', en: 'Native' },
+                            ] as ReadonlyArray<{ id: WebSearchProvider; zh: string; en: string }>
+                          ).map((opt) => {
+                            const active = settings.webSearch.provider === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSettings({
+                                    ...settings,
+                                    webSearch: { ...settings.webSearch, provider: opt.id },
+                                  })
+                                }
+                                className="fm-pressable py-1.5 rounded-[7px] text-[12px] border cursor-pointer"
+                                style={{
+                                  backgroundColor: active
+                                    ? 'var(--accent-soft)'
+                                    : 'var(--bg-subtle)',
+                                  borderColor: active ? 'var(--accent-border)' : 'transparent',
+                                  color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                                  fontWeight: active ? 600 : 500,
+                                }}
+                              >
+                                {isZh ? opt.zh : opt.en}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Exa API Key */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                          <span style={{ color: 'var(--text-secondary)' }} className="font-medium">
+                            Exa API Key{' '}
+                            <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
+                              ({t('每月 $10 免费 · 免卡', '$10/mo free · no card')})
+                            </span>
+                          </span>
+                          <a
+                            href="https://dashboard.exa.ai/api-keys"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-0.5 text-[11px] hover:underline shrink-0"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            <span>{t('免费获取', 'Get key')}</span>
+                            <ExternalLink strokeWidth={1.85} className="w-3 h-3" />
+                          </a>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <div className="relative min-w-0 flex-1">
+                            <input
+                              type={showExaKey ? 'text' : 'password'}
+                              value={settings.webSearch.exaApiKey}
+                              onChange={(e) =>
+                                onUpdateSettings({
+                                  ...settings,
+                                  webSearch: { ...settings.webSearch, exaApiKey: e.target.value },
+                                })
+                              }
+                              placeholder="exa-..."
+                              className="w-full rounded-[8px] border pl-2.5 pr-8 py-1.5 text-[12px] font-mono-tabular outline-none focus:border-[var(--accent-border)]"
+                              style={{
+                                backgroundColor: 'var(--bg-canvas)',
+                                borderColor: 'var(--border-subtle)',
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowExaKey((v) => !v)}
+                              className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 cursor-pointer"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              {showExaKey ? (
+                                <EyeOff strokeWidth={1.85} className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye strokeWidth={1.85} className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={
+                              testingSearchEngine !== null || !settings.webSearch.exaApiKey.trim()
+                            }
+                            onClick={() => handleTestWebSearch('exa')}
+                            className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium hover:bg-[var(--bg-subtle)] shrink-0 cursor-pointer disabled:opacity-45"
+                            style={{
+                              borderColor: 'var(--border-strong)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            <Wifi strokeWidth={1.85} className="w-3.5 h-3.5" />
+                            <span>
+                              {testingSearchEngine === 'exa'
+                                ? t('测试中', 'Testing')
+                                : t('测试', 'Test')}
+                            </span>
+                          </button>
+                        </div>
+                        {searchTestResult.exa && (
+                          <div
+                            className="text-[11px]"
+                            style={{
+                              color: searchTestResult.exa.ok ? 'var(--success)' : 'var(--danger)',
+                            }}
+                          >
+                            {searchTestResult.exa.message}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Tavily API Key */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                          <span style={{ color: 'var(--text-secondary)' }} className="font-medium">
+                            Tavily API Key{' '}
+                            <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
+                              ({t('每月 1,000 次免费 · 免卡', '1,000/mo free · no card')})
+                            </span>
+                          </span>
+                          <a
+                            href="https://app.tavily.com/home"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-0.5 text-[11px] hover:underline shrink-0"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            <span>{t('免费获取', 'Get key')}</span>
+                            <ExternalLink strokeWidth={1.85} className="w-3 h-3" />
+                          </a>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <div className="relative min-w-0 flex-1">
+                            <input
+                              type={showTavilyKey ? 'text' : 'password'}
+                              value={settings.webSearch.tavilyApiKey}
+                              onChange={(e) =>
+                                onUpdateSettings({
+                                  ...settings,
+                                  webSearch: {
+                                    ...settings.webSearch,
+                                    tavilyApiKey: e.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="tvly-..."
+                              className="w-full rounded-[8px] border pl-2.5 pr-8 py-1.5 text-[12px] font-mono-tabular outline-none focus:border-[var(--accent-border)]"
+                              style={{
+                                backgroundColor: 'var(--bg-canvas)',
+                                borderColor: 'var(--border-subtle)',
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowTavilyKey((v) => !v)}
+                              className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 cursor-pointer"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              {showTavilyKey ? (
+                                <EyeOff strokeWidth={1.85} className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye strokeWidth={1.85} className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={
+                              testingSearchEngine !== null ||
+                              !settings.webSearch.tavilyApiKey.trim()
+                            }
+                            onClick={() => handleTestWebSearch('tavily')}
+                            className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium hover:bg-[var(--bg-subtle)] shrink-0 cursor-pointer disabled:opacity-45"
+                            style={{
+                              borderColor: 'var(--border-strong)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            <Wifi strokeWidth={1.85} className="w-3.5 h-3.5" />
+                            <span>
+                              {testingSearchEngine === 'tavily'
+                                ? t('测试中', 'Testing')
+                                : t('测试', 'Test')}
+                            </span>
+                          </button>
+                        </div>
+                        {searchTestResult.tavily && (
+                          <div
+                            className="text-[11px]"
+                            style={{
+                              color: searchTestResult.tavily.ok
+                                ? 'var(--success)'
+                                : 'var(--danger)',
+                            }}
+                          >
+                            {searchTestResult.tavily.message}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        {t(
+                          '外部搜索（Exa / Tavily）仅在手动追问时触发以节省额度；未填 Key 时，DeepSeek、Gemini 与 OpenRouter 会自动启用原生联网。所有密钥仅存于本机浏览器。',
+                          'External search (Exa / Tavily) runs on follow-up questions to conserve quota; without a key, DeepSeek, Gemini & OpenRouter fall back to native search. Keys stay strictly local.',
                         )}
                       </div>
                     </div>

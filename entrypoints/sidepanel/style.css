@@ -42,6 +42,18 @@
   --icon-deep: #5b5fc7;
   --icon-tech: #0f766e;
   --icon-custom: #a16207;
+  --tool-web-fg: #0284c7;
+  --tool-web-bg: rgba(2, 132, 199, 0.08);
+  --tool-web-border: rgba(2, 132, 199, 0.22);
+  --tool-think-fg: #7c3aed;
+  --tool-think-bg: rgba(124, 58, 237, 0.08);
+  --tool-think-border: rgba(124, 58, 237, 0.22);
+  --tool-iui-fg: #0d9488;
+  --tool-iui-bg: rgba(13, 148, 136, 0.08);
+  --tool-iui-border: rgba(13, 148, 136, 0.22);
+  --tool-tune-fg: #b45309;
+  --tool-tune-bg: rgba(180, 83, 9, 0.08);
+  --tool-tune-border: rgba(180, 83, 9, 0.22);
   --backdrop-scrim: rgba(15, 23, 42, 0.26);
   --shadow-drawer: -12px 0 32px rgba(15, 23, 42, 0.14);
   --shadow-popover: 0 8px 24px -4px rgba(15, 23, 42, 0.1), 0 2px 6px -1px rgba(15, 23, 42, 0.05);
@@ -107,6 +119,18 @@
   --icon-deep: #818cf8;
   --icon-tech: #2dd4bf;
   --icon-custom: #eab308;
+  --tool-web-fg: #38bdf8;
+  --tool-web-bg: rgba(56, 189, 248, 0.13);
+  --tool-web-border: rgba(56, 189, 248, 0.26);
+  --tool-think-fg: #a78bfa;
+  --tool-think-bg: rgba(167, 139, 250, 0.13);
+  --tool-think-border: rgba(167, 139, 250, 0.26);
+  --tool-iui-fg: #2dd4bf;
+  --tool-iui-bg: rgba(45, 212, 191, 0.13);
+  --tool-iui-border: rgba(45, 212, 191, 0.26);
+  --tool-tune-fg: #fbbf24;
+  --tool-tune-bg: rgba(251, 191, 36, 0.12);
+  --tool-tune-border: rgba(251, 191, 36, 0.26);
   --backdrop-scrim: rgba(0, 0, 0, 0.56);
   --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.55);
   --shadow-popover: 0 12px 32px -4px rgba(0, 0, 0, 0.55), 0 2px 8px -1px rgba(0, 0, 0, 0.4);
@@ -170,6 +194,18 @@
     --icon-deep: #818cf8;
     --icon-tech: #2dd4bf;
     --icon-custom: #eab308;
+    --tool-web-fg: #38bdf8;
+    --tool-web-bg: rgba(56, 189, 248, 0.13);
+    --tool-web-border: rgba(56, 189, 248, 0.26);
+    --tool-think-fg: #a78bfa;
+    --tool-think-bg: rgba(167, 139, 250, 0.13);
+    --tool-think-border: rgba(167, 139, 250, 0.26);
+    --tool-iui-fg: #2dd4bf;
+    --tool-iui-bg: rgba(45, 212, 191, 0.13);
+    --tool-iui-border: rgba(45, 212, 191, 0.26);
+    --tool-tune-fg: #fbbf24;
+    --tool-tune-bg: rgba(251, 191, 36, 0.12);
+    --tool-tune-border: rgba(251, 191, 36, 0.26);
     --backdrop-scrim: rgba(0, 0, 0, 0.56);
     --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.55);
     --shadow-popover: 0 12px 32px -4px rgba(0, 0, 0, 0.55), 0 2px 8px -1px rgba(0, 0, 0, 0.4);
@@ -351,6 +387,11 @@ body,
 
 .zephyr-md p {
   margin: 0.85em 0;
+}
+
+.zephyr-md [data-overview-heading="true"] + p {
+  font-weight: 500;
+  color: var(--text-primary);
 }
 
 .zephyr-md ul,

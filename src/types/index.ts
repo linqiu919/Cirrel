@@ -3,6 +3,23 @@ export type FontSizePreset = 'sm' | 'md' | 'lg' | 'xl';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type UILanguageMode = 'system' | 'zh-CN' | 'en';
 export type ResolvedLocale = 'zh-CN' | 'en';
+export type WebSearchProvider = 'auto' | 'exa' | 'tavily' | 'native';
+
+export interface WebSearchSettings {
+  enabled: boolean;
+  provider: WebSearchProvider;
+  exaApiKey: string;
+  tavilyApiKey: string;
+  maxResults: number;
+}
+
+export interface WebSearchSource {
+  title: string;
+  url: string;
+  snippet?: string;
+  siteName?: string;
+  publishedDate?: string;
+}
 
 export interface ProviderProfile {
   id: string;
@@ -46,6 +63,7 @@ export interface AppSettings {
   intelligentUIEnabled: boolean;
   showThinkingTrace: boolean;
   contextMaxChars: number;
+  webSearch: WebSearchSettings;
 }
 
 export interface SessionParamsOverride {
@@ -53,6 +71,7 @@ export interface SessionParamsOverride {
   maxTokens?: number;
   thinkingEnabled?: boolean;
   intelligentUIEnabled?: boolean;
+  webSearchEnabled?: boolean;
 }
 
 export interface PageParagraph {
@@ -91,6 +110,14 @@ export interface VideoMeta {
   issue?: VideoSubtitleIssue;
 }
 
+export interface PageImage {
+  url: string;
+  alt?: string;
+  width?: number;
+  height?: number;
+  role?: 'op' | 'comment';
+}
+
 export interface PageContext {
   tabId: number;
   url: string;
@@ -101,6 +128,7 @@ export interface PageContext {
   excerpt?: string;
   content: string;
   paragraphs: PageParagraph[];
+  images?: PageImage[];
   charCount: number;
   truncated: boolean;
   extractedAt: number;
@@ -134,6 +162,8 @@ export interface ChatMessage {
   displayPromptBuiltin?: boolean;
   thinking?: string;
   steps?: TraceStep[];
+  webSources?: WebSearchSource[];
+  webSearchQuery?: string;
   followUps?: string[];
   status: 'streaming' | 'done' | 'error' | 'aborted';
   error?: string;
@@ -156,9 +186,17 @@ export interface TabSession {
   updatedAt: number;
 }
 
+export interface LLMImageAttachment {
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
+  /** Raw base64 payload (without data:...;base64, prefix) */
+  base64: string;
+  alt?: string;
+}
+
 export interface LLMChatMessage {
   role: 'user' | 'assistant';
   content: string;
+  images?: LLMImageAttachment[];
 }
 
 export interface LLMRequestPayload {
@@ -166,11 +204,16 @@ export interface LLMRequestPayload {
   profile: ProviderProfile;
   systemPrompt: string;
   messages: LLMChatMessage[];
+  webSearch?: {
+    enabled: boolean;
+    native: boolean;
+  };
 }
 
 export type StreamEvent =
   | { type: 'thinking'; delta: string }
   | { type: 'text'; delta: string }
+  | { type: 'web_sources'; sources: WebSearchSource[]; queries?: string[] }
   | { type: 'usage'; usage: TokenUsage }
   | { type: 'done' }
   | {

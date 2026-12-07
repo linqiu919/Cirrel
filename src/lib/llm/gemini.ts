@@ -3,8 +3,12 @@ import type {
   LLMRequestPayload,
   ProviderProfile,
   StreamEvent,
+  WebSearchSource,
 } from '../../types';
 import { classifyHttpError, extractErrorMessage, parseSSEStream } from './sse';
+
+const geminiSearchUnsupportedCache = new Set<string>();
+const geminiVisionUnsupportedCache = new Set<string>();
 
 function resolveApiBase(baseUrl: string): string {
   const trimmed = (baseUrl || 'https://generativelanguage.googleapis.com')
@@ -27,7 +31,11 @@ function buildHeaders(profile: ProviderProfile): Record<string, string> {
   };
 }
 
-function buildBody(payload: LLMRequestPayload): Record<string, unknown> {
+function buildBody(
+  payload: LLMRequestPayload,
+  allowNativeWebSearch = true,
+  allowImages = true,
+): Record<string, unknown> {
   const { profile, systemPrompt, messages } = payload;
   const cleanModel = profile.model.trim().toLowerCase().replace(/^models\//, '');
 
@@ -61,10 +69,27 @@ function buildBody(payload: LLMRequestPayload): Record<string, unknown> {
   }
 
   const body: Record<string, unknown> = {
-    contents: messages.map((m) => ({
-      role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.content }],
-    })),
+    contents: messages.map((m) => {
+      const role = m.role === 'assistant' ? 'model' : 'user';
+      if (allowImages && m.role === 'user' && m.images && m.images.length > 0) {
+        return {
+          role,
+          parts: [
+            ...m.images.map((img) => ({
+              inlineData: {
+                mimeType: img.mimeType,
+                data: img.base64,
+              },
+            })),
+            { text: m.content },
+          ],
+        };
+      }
+      return {
+        role,
+        parts: [{ text: m.content }],
+      };
+    }),
     generationConfig,
   };
 
@@ -72,6 +97,14 @@ function buildBody(payload: LLMRequestPayload): Record<string, unknown> {
     body.systemInstruction = {
       parts: [{ text: systemPrompt }],
     };
+  }
+
+  if (
+    allowNativeWebSearch &&
+    payload.webSearch?.enabled &&
+    payload.webSearch?.native
+  ) {
+    body.tools = [{ googleSearch: {} }];
   }
 
   return body;
@@ -83,16 +116,53 @@ export async function streamGemini(
   signal: AbortSignal,
 ): Promise<void> {
   const endpoint = resolveEndpoint(payload.profile.baseUrl, payload.profile.model, true);
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: buildHeaders(payload.profile),
-    body: JSON.stringify(buildBody(payload)),
-    signal,
-  });
+  const cacheKey = `${endpoint}`;
+  let allowNativeSearch =
+    Boolean(payload.webSearch?.enabled && payload.webSearch?.native) &&
+    !geminiSearchUnsupportedCache.has(cacheKey);
+  const payloadHasImages = payload.messages.some(
+    (m) => m.role === 'user' && Array.isArray(m.images) && m.images.length > 0,
+  );
+  let allowImages = payloadHasImages && !geminiVisionUnsupportedCache.has(cacheKey);
 
-  if (!res.ok) {
-    const message = await extractErrorMessage(res);
-    onEvent({ type: 'error', code: classifyHttpError(res.status), message });
+  let res: Response | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const current = await fetch(endpoint, {
+      method: 'POST',
+      headers: buildHeaders(payload.profile),
+      body: JSON.stringify(buildBody(payload, allowNativeSearch, allowImages)),
+      signal,
+    });
+    if (current.ok) {
+      res = current;
+      break;
+    }
+
+    const message = await extractErrorMessage(current);
+    if (
+      current.status === 400 &&
+      allowImages &&
+      /inlineData|image|vision|mimeType|multimodal|unsupported/i.test(message)
+    ) {
+      geminiVisionUnsupportedCache.add(cacheKey);
+      allowImages = false;
+      continue;
+    }
+    if (
+      current.status === 400 &&
+      allowNativeSearch &&
+      /google_?search|search|tool|grounding|not supported|invalid/i.test(message)
+    ) {
+      geminiSearchUnsupportedCache.add(cacheKey);
+      allowNativeSearch = false;
+      continue;
+    }
+    onEvent({ type: 'error', code: classifyHttpError(current.status), message });
+    return;
+  }
+
+  if (!res) {
+    onEvent({ type: 'error', code: 'UNKNOWN', message: '请求失败' });
     return;
   }
 
@@ -127,8 +197,33 @@ export async function streamGemini(
           content?: {
             parts?: Array<{ text?: string; thought?: boolean }>;
           };
+          groundingMetadata?: {
+            webSearchQueries?: string[];
+            groundingChunks?: Array<{
+              web?: { uri?: string; title?: string };
+            }>;
+          };
         }>
       | undefined;
+
+    const grounding = candidates?.[0]?.groundingMetadata;
+    if (grounding) {
+      const queries = Array.isArray(grounding.webSearchQueries)
+        ? grounding.webSearchQueries.filter((q): q is string => Boolean(q))
+        : undefined;
+      const sources: WebSearchSource[] = [];
+      for (const chunk of grounding.groundingChunks || []) {
+        if (chunk?.web?.uri) {
+          sources.push({
+            title: chunk.web.title || chunk.web.uri,
+            url: chunk.web.uri,
+          });
+        }
+      }
+      if (sources.length > 0 || (queries && queries.length > 0)) {
+        onEvent({ type: 'web_sources', sources, queries });
+      }
+    }
 
     const parts = candidates?.[0]?.content?.parts;
     if (!Array.isArray(parts)) continue;

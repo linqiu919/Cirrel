@@ -1,4 +1,4 @@
-import type { DiscussionMeta, PageParagraph } from '../../types';
+import type { DiscussionMeta, PageImage, PageParagraph } from '../../types';
 
 export interface DiscussionExtractResult {
   title: string;
@@ -6,22 +6,102 @@ export interface DiscussionExtractResult {
   byline?: string;
   content: string;
   paragraphs: PageParagraph[];
+  images?: PageImage[];
   charCount: number;
   truncated: boolean;
-  contentType: 'discussion';
-  discussion: DiscussionMeta;
+  contentType: 'discussion' | 'article';
+  discussion?: DiscussionMeta;
 }
 
 interface RawDiscussionItem {
   role: 'op' | 'comment';
   author?: string;
-  element: Element;
+  element?: Element | null;
   text: string;
   tag: string;
 }
 
 const NOISE_COMMENT_PATTERN =
   /^(回复|引用|赞|点赞|感谢|举报|编辑|删除|分享|收藏|置顶|展开|收起|reply|quote|like|share|report|edit|delete|\d+\s*(楼|小时前|分钟前|天前|个月前|年前|h|m|d|ago))$/i;
+
+const NON_CONTENT_IMAGE_URL_RE =
+  /(\/user_avatar\/|\/letter_avatar|\/images\/emoji\/|\/emoji\/|favicon|\/avatar\/|gravatar\.com\/avatar|\.svg(\?|$)|^data:image\/svg)/i;
+
+function resolveAbsImageUrl(raw: string | null | undefined, baseUrl: string): string | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed.startsWith('data:image/svg')) return null;
+  if (trimmed.startsWith('data:image/')) return trimmed;
+  try {
+    const u = new URL(trimmed, baseUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (NON_CONTENT_IMAGE_URL_RE.test(u.href)) return null;
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
+function isNoiseImageElement(img: Element): boolean {
+  const cls = (img.getAttribute('class') || '').toLowerCase();
+  if (/(avatar|emoji|icon|logo|badge|reaction|smil|thumb-small)/.test(cls)) return true;
+  if (
+    img.closest(
+      '.avatar, .topic-avatar, .user-card-avatar, .reactions, .emoji, aside.quote, .quote, .lightbox-wrapper .meta',
+    )
+  ) {
+    return true;
+  }
+  const attrW = Number(img.getAttribute('width') || 0);
+  const attrH = Number(img.getAttribute('height') || 0);
+  if ((attrW > 0 && attrW < 96) || (attrH > 0 && attrH < 72)) return true;
+  if (img instanceof HTMLImageElement) {
+    const nw = img.naturalWidth;
+    const nh = img.naturalHeight;
+    if ((nw > 0 && nw < 120) || (nh > 0 && nh < 90)) return true;
+    const rect = img.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && (rect.width < 100 || rect.height < 72)) return true;
+  }
+  return false;
+}
+
+function extractImagesFromRoot(
+  root: ParentNode,
+  baseUrl: string,
+  role: 'op' | 'comment',
+  seenUrls: Set<string>,
+  limit: number,
+): PageImage[] {
+  const out: PageImage[] = [];
+  const imgs = Array.from(root.querySelectorAll('img'));
+  for (const img of imgs) {
+    if (out.length >= limit) break;
+    if (isNoiseImageElement(img)) continue;
+    // Prefer Discourse lightbox full-res link when available
+    const lightboxHref = img.closest('a.lightbox')?.getAttribute('href');
+    const rawSrc =
+      lightboxHref ||
+      (img instanceof HTMLImageElement ? img.currentSrc : '') ||
+      img.getAttribute('data-actualsrc') ||
+      img.getAttribute('data-original') ||
+      img.getAttribute('data-src') ||
+      img.getAttribute('src');
+    const url = resolveAbsImageUrl(rawSrc, baseUrl);
+    if (!url || seenUrls.has(url)) continue;
+    seenUrls.add(url);
+
+    const w =
+      (img instanceof HTMLImageElement && img.naturalWidth) ||
+      Number(img.getAttribute('width') || 0) ||
+      undefined;
+    const h =
+      (img instanceof HTMLImageElement && img.naturalHeight) ||
+      Number(img.getAttribute('height') || 0) ||
+      undefined;
+    const alt = normalizeText(img.getAttribute('alt') || '') || undefined;
+    out.push({ url, alt, width: w, height: h, role });
+  }
+  return out;
+}
 
 function normalizeText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
@@ -31,11 +111,14 @@ function isVisible(el: Element): boolean {
   const htmlEl = el as HTMLElement;
   if (htmlEl.hidden) return false;
   const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
     return false;
   }
   const rect = el.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0;
+  if (rect.width === 0 && rect.height === 0) return false;
+  // Exclude 1x1 screen-reader-only visually hidden clips
+  if (rect.width <= 1 && rect.height <= 1 && style.overflow === 'hidden') return false;
+  return true;
 }
 
 /**
@@ -126,19 +209,220 @@ function cleanTitle(raw: string): string {
   return normalizeText(raw) || document.title || '未命名讨论';
 }
 
-// 1. Discourse (linux.do, meta.discourse.org, community.openai.com, etc.)
+function htmlToCleanBlocks(
+  html: string,
+  stripQuotes: boolean,
+): Array<{ text: string; tag: string }> {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const root = doc.body;
+  if (stripQuotes) {
+    root
+      .querySelectorAll(
+        'aside.quote, .quote, .quoted-content, .lightbox-wrapper .meta, .cooked-selection-barrier, script, style, noscript',
+      )
+      .forEach((n) => n.remove());
+  } else {
+    root.querySelectorAll('script, style, noscript').forEach((n) => n.remove());
+  }
+
+  const blockNodes = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, pre'));
+  const blocks: Array<{ text: string; tag: string }> = [];
+  const seen = new Set<string>();
+  for (const el of blockNodes) {
+    if (el.tagName === 'LI' && el.querySelector('p, blockquote, pre')) continue;
+    const text = normalizeText(el.textContent || '');
+    const isHeading = /^H[1-6]$/.test(el.tagName);
+    if (!text || (!isHeading && text.length < 6) || (isHeading && text.length < 2)) continue;
+    if (seen.has(text)) continue;
+    seen.add(text);
+    blocks.push({ text, tag: el.tagName.toLowerCase() });
+  }
+
+  if (blocks.length === 0) {
+    const whole = normalizeText(root.textContent || '');
+    if (whole.length >= 4) {
+      blocks.push({ text: whole, tag: 'div' });
+    }
+  }
+  return blocks;
+}
+
+interface DiscoursePostJson {
+  id: number;
+  post_number: number;
+  username?: string;
+  name?: string;
+  cooked?: string;
+  hidden?: boolean;
+  deleted_at?: string | null;
+}
+
+interface DiscourseTopicJson {
+  title?: string;
+  fancy_title?: string;
+  posts_count?: number;
+  post_stream?: {
+    posts?: DiscoursePostJson[];
+    stream?: number[];
+  };
+}
+
+/**
+ * Fetch full Discourse topic via same-origin JSON API so virtual-scrolled
+ * posts above/below the current viewport are all captured without scrolling.
+ */
+async function tryExtractDiscourseViaApi(maxChars: number): Promise<{
+  platform: string;
+  title: string;
+  opAuthor?: string;
+  items: RawDiscussionItem[];
+  images: PageImage[];
+  allowSinglePost?: boolean;
+} | null> {
+  const isDiscoursePage =
+    Boolean(document.querySelector('.topic-post, #topic-title')) ||
+    Boolean(document.querySelector('meta[name="generator"][content*="Discourse" i]'));
+  if (!isDiscoursePage) return null;
+
+  const topicMatch = window.location.pathname.match(/\/t\/(?:[^/]+\/)?(\d+)(?:\/\d+)?\/?$/);
+  if (!topicMatch) return null;
+  const topicId = topicMatch[1];
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+
+  try {
+    const res = await fetch(`${window.location.origin}/t/${topicId}.json`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as DiscourseTopicJson;
+    const initialPosts = Array.isArray(data.post_stream?.posts) ? data.post_stream!.posts! : [];
+    if (initialPosts.length === 0) return null;
+
+    const postMap = new Map<number, DiscoursePostJson>();
+    for (const p of initialPosts) {
+      if (p && typeof p.id === 'number') postMap.set(p.id, p);
+    }
+
+    // Fetch additional virtualized posts beyond the initial 20 (up to 80 total posts or budget)
+    const streamIds = Array.isArray(data.post_stream?.stream) ? data.post_stream!.stream! : [];
+    const missingIds = streamIds.filter((id) => !postMap.has(id)).slice(0, 60);
+    const batchSize = 20;
+    let roughChars = initialPosts.reduce((sum, p) => sum + (p.cooked?.length || 0), 0);
+
+    for (let i = 0; i < missingIds.length && roughChars < maxChars * 1.4; i += batchSize) {
+      const batch = missingIds.slice(i, i + batchSize);
+      const qs = batch.map((id) => `post_ids[]=${encodeURIComponent(String(id))}`).join('&');
+      const batchRes = await fetch(`${window.location.origin}/t/${topicId}/posts.json?${qs}`, {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      }).catch(() => null);
+      if (!batchRes || !batchRes.ok) break;
+      const batchJson = (await batchRes.json().catch(() => null)) as
+        | { post_stream?: { posts?: DiscoursePostJson[] } }
+        | null;
+      const batchPosts = batchJson?.post_stream?.posts || [];
+      for (const p of batchPosts) {
+        if (p && typeof p.id === 'number') {
+          postMap.set(p.id, p);
+          roughChars += p.cooked?.length || 0;
+        }
+      }
+    }
+
+    const orderedPosts = Array.from(postMap.values()).sort(
+      (a, b) => (a.post_number || 0) - (b.post_number || 0),
+    );
+    if (orderedPosts.length === 0) return null;
+
+    const title = cleanTitle(data.title || document.title);
+    const items: RawDiscussionItem[] = [];
+    const images: PageImage[] = [];
+    const seenImageUrls = new Set<string>();
+    let opAuthor: string | undefined;
+
+    for (const post of orderedPosts) {
+      if (post.deleted_at || post.hidden || !post.cooked) continue;
+      const isOp = post.post_number === 1;
+      const author = post.username || post.name || undefined;
+
+      // Bind live DOM element when this post is currently mounted in the viewport
+      const domCooked = document.querySelector(
+        `article[data-post-id="${post.id}"] .cooked, #post_${post.post_number} .cooked`,
+      );
+
+      // Extract substantive images from OP (up to 6) and comments (up to 8 total)
+      if (images.length < 8) {
+        const doc = new DOMParser().parseFromString(post.cooked, 'text/html');
+        const extractedImgs = extractImagesFromRoot(
+          doc.body,
+          window.location.href,
+          isOp ? 'op' : 'comment',
+          seenImageUrls,
+          isOp ? 6 : 8 - images.length,
+        );
+        images.push(...extractedImgs);
+      }
+
+      if (isOp) {
+        if (!opAuthor && author) opAuthor = author;
+        if (domCooked && isVisible(domCooked)) {
+          items.push(...collectOpBlocks(domCooked, author));
+        } else {
+          const blocks = htmlToCleanBlocks(post.cooked, false);
+          for (const b of blocks) {
+            items.push({ role: 'op', author, element: null, text: b.text, tag: b.tag });
+          }
+        }
+      } else {
+        const labelAuthor = author && opAuthor && author === opAuthor ? `${author} (楼主)` : author;
+        const blocks = htmlToCleanBlocks(post.cooked, true);
+        let combined = normalizeText(blocks.map((b) => b.text).join(' '));
+        if (!combined || combined.length < 4 || NOISE_COMMENT_PATTERN.test(combined)) continue;
+        if (combined.length > 1400) {
+          combined = `${combined.slice(0, 1400).trimEnd()}…`;
+        }
+        items.push({
+          role: 'comment',
+          author: labelAuthor ? normalizeText(labelAuthor).slice(0, 40) : undefined,
+          element: domCooked && isVisible(domCooked) ? domCooked : null,
+          text: combined,
+          tag: 'div',
+        });
+      }
+    }
+
+    if (items.length === 0 && images.length === 0) return null;
+    return { platform: 'Discourse', title, opAuthor, items, images, allowSinglePost: true };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+// 1. Discourse DOM fallback (linux.do, meta.discourse.org, community.openai.com, etc.)
 function tryExtractDiscourse(): {
   platform: string;
   title: string;
   opAuthor?: string;
   items: RawDiscussionItem[];
+  images: PageImage[];
+  allowSinglePost?: boolean;
 } | null {
   const postNodes = Array.from(document.querySelectorAll('.topic-post'));
-  if (postNodes.length < 2) return null;
+  if (postNodes.length === 0) return null;
 
   const titleEl = document.querySelector('#topic-title h1, .fancy-title, h1.topic-title');
   const title = cleanTitle(titleEl?.textContent || document.title);
   const items: RawDiscussionItem[] = [];
+  const images: PageImage[] = [];
+  const seenImageUrls = new Set<string>();
   let opAuthor: string | undefined;
 
   postNodes.forEach((postEl, idx) => {
@@ -157,6 +441,18 @@ function tryExtractDiscourse(): {
           ?.textContent || '',
       ) || undefined;
 
+    if (images.length < 8) {
+      images.push(
+        ...extractImagesFromRoot(
+          cooked,
+          window.location.href,
+          isOp ? 'op' : 'comment',
+          seenImageUrls,
+          isOp ? 6 : 8 - images.length,
+        ),
+      );
+    }
+
     if (isOp) {
       if (!opAuthor && author) opAuthor = author;
       items.push(...collectOpBlocks(cooked, author));
@@ -168,10 +464,9 @@ function tryExtractDiscourse(): {
     }
   });
 
-  const commentCount = items.filter((i) => i.role === 'comment').length;
-  if (commentCount === 0) return null;
+  if (items.length === 0 && images.length === 0) return null;
 
-  return { platform: 'Discourse', title, opAuthor, items };
+  return { platform: 'Discourse', title, opAuthor, items, images, allowSinglePost: true };
 }
 
 // 2. V2EX
@@ -443,7 +738,7 @@ function tryExtractGenericDiscussion(): {
     ) || null;
   if (mainRoot && !commentBodies.some((c) => c === mainRoot || c.contains(mainRoot))) {
     const opBlocks = collectOpBlocks(mainRoot, undefined).filter(
-      (b) => !commentBodies.some((c) => c.contains(b.element)),
+      (b) => !b.element || !commentBodies.some((c) => c.contains(b.element!)),
     );
     items.push(...opBlocks);
   }
@@ -461,8 +756,10 @@ function tryExtractGenericDiscussion(): {
  * Detect and extract structured forum/discussion threads separating OP content from user comments.
  * Returns null for non-discussion pages so the caller falls back to standard article extraction.
  */
-export function extractDiscussionPage(maxChars: number): DiscussionExtractResult | null {
-  const extracted =
+export async function extractDiscussionPage(
+  maxChars: number,
+): Promise<DiscussionExtractResult | null> {
+  const extracted = (await tryExtractDiscourseViaApi(maxChars)) ||
     tryExtractDiscourse() ||
     tryExtractV2EX() ||
     tryExtractGitHubDiscussion() ||
@@ -471,7 +768,13 @@ export function extractDiscussionPage(maxChars: number): DiscussionExtractResult
     tryExtractStackExchange() ||
     tryExtractGenericDiscussion();
 
-  if (!extracted || extracted.items.length === 0) return null;
+  if (!extracted) return null;
+  const extractedImages: PageImage[] =
+    'images' in extracted && Array.isArray(extracted.images) ? extracted.images : [];
+  const allowSinglePost =
+    'allowSinglePost' in extracted && Boolean(extracted.allowSinglePost);
+
+  if (extracted.items.length === 0 && extractedImages.length === 0) return null;
 
   // Clear previous DOM citation indices
   document.querySelectorAll('[data-zephyr-idx]').forEach((el) => {
@@ -480,10 +783,30 @@ export function extractDiscussionPage(maxChars: number): DiscussionExtractResult
 
   const opItems = extracted.items.filter((i) => i.role === 'op');
   const commentItems = extracted.items.filter((i) => i.role === 'comment');
-  if (commentItems.length === 0) return null;
+  if (commentItems.length === 0 && !allowSinglePost) return null;
+
+  // Also collect DOM images for non-Discourse discussion platforms if not already collected
+  const finalImages: PageImage[] = [...extractedImages];
+  if (finalImages.length === 0) {
+    const seen = new Set<string>();
+    for (const item of [...opItems, ...commentItems]) {
+      if (finalImages.length >= 8) break;
+      const container = item.element?.parentElement || item.element;
+      if (!container) continue;
+      finalImages.push(
+        ...extractImagesFromRoot(
+          container,
+          window.location.href,
+          item.role,
+          seen,
+          8 - finalImages.length,
+        ),
+      );
+    }
+  }
 
   // Reserve up to 55% of budget for OP so long OPs never crowd out all user comments
-  const opBudget = Math.max(4000, Math.floor(maxChars * 0.55));
+  const opBudget = commentItems.length > 0 ? Math.max(4000, Math.floor(maxChars * 0.55)) : maxChars;
   const paragraphs: PageParagraph[] = [];
   const seenCommentText = new Set<string>();
   let accChars = 0;
@@ -497,7 +820,7 @@ export function extractDiscussionPage(maxChars: number): DiscussionExtractResult
       break;
     }
     const index = paragraphs.length + 1;
-    item.element.setAttribute('data-zephyr-idx', String(index));
+    item.element?.setAttribute('data-zephyr-idx', String(index));
     paragraphs.push({
       index,
       text: item.text,
@@ -518,7 +841,7 @@ export function extractDiscussionPage(maxChars: number): DiscussionExtractResult
       break;
     }
     const index = paragraphs.length + 1;
-    item.element.setAttribute('data-zephyr-idx', String(index));
+    item.element?.setAttribute('data-zephyr-idx', String(index));
     paragraphs.push({
       index,
       text: item.text,
@@ -530,7 +853,7 @@ export function extractDiscussionPage(maxChars: number): DiscussionExtractResult
     commentCount++;
   }
 
-  if (commentCount === 0) return null;
+  if (commentCount === 0 && opCount === 0 && finalImages.length === 0) return null;
 
   const content = paragraphs
     .map((p) => {
@@ -544,20 +867,24 @@ export function extractDiscussionPage(maxChars: number): DiscussionExtractResult
     })
     .join('\n\n');
 
+  const isThreadWithComments = commentCount > 0;
   return {
     title: extracted.title,
     siteName: window.location.hostname,
     byline: extracted.opAuthor,
     content,
     paragraphs,
+    images: finalImages.length > 0 ? finalImages : undefined,
     charCount: content.length,
     truncated,
-    contentType: 'discussion',
-    discussion: {
-      platform: extracted.platform,
-      opAuthor: extracted.opAuthor,
-      opParagraphCount: opCount,
-      commentCount,
-    },
+    contentType: isThreadWithComments ? 'discussion' : 'article',
+    discussion: isThreadWithComments
+      ? {
+          platform: extracted.platform,
+          opAuthor: extracted.opAuthor,
+          opParagraphCount: opCount,
+          commentCount,
+        }
+      : undefined,
   };
 }

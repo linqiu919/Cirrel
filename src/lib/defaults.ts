@@ -223,6 +223,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   intelligentUIEnabled: true,
   showThinkingTrace: false,
   contextMaxChars: 60000,
+  webSearch: {
+    enabled: true,
+    provider: 'auto',
+    exaApiKey: '',
+    tavilyApiKey: '',
+    maxResults: 5,
+  },
 };
 
 export const PROMPT_VARIABLES = [

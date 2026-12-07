@@ -121,6 +121,10 @@ export async function loadSettings(): Promise<AppSettings> {
     activeProfileId,
     contextMaxChars,
     customPrompts: Array.isArray(stored.customPrompts) ? stored.customPrompts : [],
+    webSearch: {
+      ...DEFAULT_SETTINGS.webSearch,
+      ...(stored.webSearch && typeof stored.webSearch === 'object' ? stored.webSearch : {}),
+    },
   };
 
   if (needsPersist || contextMaxChars !== stored.contextMaxChars) {
@@ -157,6 +161,10 @@ export function subscribeSettings(listener: (next: AppSettings) => void): () => 
       activeProfileId,
       contextMaxChars,
       customPrompts: Array.isArray(stored.customPrompts) ? stored.customPrompts : [],
+      webSearch: {
+        ...DEFAULT_SETTINGS.webSearch,
+        ...(stored.webSearch && typeof stored.webSearch === 'object' ? stored.webSearch : {}),
+      },
     });
   };
   chrome.storage.onChanged.addListener(handler);

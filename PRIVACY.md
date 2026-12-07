@@ -1,6 +1,6 @@
 # Privacy Policy for Zephyr
 
-**Last Updated:** December 1, 2026
+**Last Updated:** December 7, 2026
 
 Zephyr ("the Extension") is an open-source, Bring-Your-Own-Key (BYOK) Chrome Side Panel reading and video companion extension. We are committed to protecting your privacy and minimizing data access to what is strictly required for the Extension to function.
 
@@ -14,9 +14,9 @@ Zephyr ("the Extension") is an open-source, Bring-Your-Own-Key (BYOK) Chrome Sid
 
 All data processing occurs locally in your browser or directly between your browser and the AI API provider you explicitly configure:
 
-- **Website & Video Content (User-Initiated Only):** When you open the Zephyr Side Panel or trigger a summary/chat action, the Extension reads the active tab's title, URL, main article/forum text, or video captions/subtitles (e.g., on Bilibili or YouTube) solely to generate summaries, highlight source citations, jump to video timestamps, and answer your follow-up questions.
-- **Direct Transmission to Your Chosen AI Provider:** When you trigger a summary or send a chat message, the extracted page/video content and your prompt are sent **directly from your browser** to the AI API endpoint you configured (such as DeepSeek, OpenAI, Anthropic, Google Gemini, or a custom compatible endpoint). How that provider handles API requests is governed by that provider's own privacy policy.
-- **Local Configuration & Session Cache:** Your API keys, provider profiles, custom prompt templates, UI preferences, and per-page conversation cache are stored exclusively on your device via Chrome's `chrome.storage.local` API.
+- **Website & Video Content (User-Initiated Only):** When you open the Zephyr Side Panel or trigger a summary/chat action, the Extension reads the active tab's title, URL, main article/forum text, substantive article images (compressed locally for multimodal models), or video captions/subtitles (e.g., on Bilibili or YouTube) solely to generate summaries, highlight source citations, jump to video timestamps, and answer your follow-up questions.
+- **Direct Transmission to Your Chosen AI & Search Providers:** When you trigger a summary or send a chat message, the extracted page/video content (including compressed page images when applicable) and your prompt are sent **directly from your browser** to the AI API endpoint you configured (such as DeepSeek, OpenAI, Anthropic, Google Gemini, or a custom compatible endpoint). If you enable optional external web search and configure a third-party search API key (such as Exa or Tavily), your search query is sent directly from your browser to that search provider. How those providers handle API requests is governed by their respective privacy policies.
+- **Local Configuration & Session Cache:** Your API keys (AI & optional search), provider profiles, custom prompt templates, UI preferences, and per-page conversation cache are stored exclusively on your device via Chrome's `chrome.storage.local` API.
 
 ## 3. Permissions Usage
 
@@ -49,7 +49,7 @@ https://github.com/linqiu919/Zephyr/issues
 
 # Zephyr（轻萃）隐私政策
 
-**最后更新日期：** 2026 年 12 月 1 日
+**最后更新日期：** 2026 年 12 月 7 日
 
 Zephyr（轻萃，以下简称「本扩展」）是一款开源、自带 API Key（BYOK）的 Chrome 侧边栏 AI 网页与视频精读扩展。我们高度重视您的隐私，所有数据处理均坚持最小化与本地优先原则。
 
@@ -63,9 +63,9 @@ Zephyr（轻萃，以下简称「本扩展」）是一款开源、自带 API Key
 
 所有数据处理均在您的浏览器本地完成，或在您主动触发时由浏览器直接与您自行配置的 AI 接口通信：
 
-- **网页与视频内容（仅在用户主动触发时读取）：** 当您打开侧边栏或主动触发总结、提问时，本扩展会读取当前标签页的标题、URL、正文/论坛评论或视频字幕（如 Bilibili、YouTube），仅用于生成结构化总结、原文引用高亮定位、视频时间戳跳转及多轮问答。
-- **直连您配置的 AI 服务商：** 当您发起总结或对话时，提取的文本内容与提示词会**直接从您的浏览器**发送至您自行配置的第三方 AI 接口（如 DeepSeek、OpenAI、Anthropic、Google Gemini 或您自定义的兼容端点）。相关接口的数据处理规则遵循对应服务商自身的隐私政策。
-- **本地配置与会话缓存：** 您的 API Key、模型配置、自定义提示词模板、界面偏好以及按页面缓存的对话记录仅保存在本地浏览器的 `chrome.storage.local` 中。
+- **网页与视频内容（仅在用户主动触发时读取）：** 当您打开侧边栏或主动触发总结、提问时，本扩展会读取当前标签页的标题、URL、正文/论坛评论、正文核心图片（在本地压缩后供多模态模型理解）或视频字幕（如 Bilibili、YouTube），仅用于生成结构化总结、原文引用高亮定位、视频时间戳跳转及多轮问答。
+- **直连您配置的 AI 与搜索服务商：** 当您发起总结或对话时，提取的文本内容（及适用场景下本地压缩的正文图片）与提示词会**直接从您的浏览器**发送至您自行配置的第三方 AI 接口（如 DeepSeek、OpenAI、Anthropic、Google Gemini 或您自定义的兼容端点）。若您开启可选外部联网搜索并自行配置了搜索 API Key（如 Exa 或 Tavily），搜索查询词也会直接从浏览器发送至对应搜索接口。相关接口的数据处理规则遵循对应服务商自身的隐私政策。
+- **本地配置与会话缓存：** 您的 API Key（大模型与可选搜索密钥）、模型配置、自定义提示词模板、界面偏好以及按页面缓存的对话记录仅保存在本地浏览器的 `chrome.storage.local` 中。
 
 ## 3. 权限说明
 

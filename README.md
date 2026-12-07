@@ -3,7 +3,7 @@
   <h1>Zephyr</h1>
   <p><strong>A gentle AI reading companion Chrome extension — distill webpages and converse effortlessly</strong></p>
   <p>
-    Bilibili &amp; YouTube Video Summaries · OpenAI / Anthropic / Gemini Multi-Protocol · Intelligent UI · Clickable Citation &amp; Timestamp Jump · <code>/</code> Prompts
+    Web Search &amp; Fact-Checking · Multimodal Image Reading · Bilibili &amp; YouTube Video Summaries · OpenAI / Anthropic / Gemini · Intelligent UI · Clickable Citations
   </p>
   <p>
     <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
@@ -46,10 +46,16 @@
 
 ## Highlights
 
-- **Effortless Side-by-Side Reading & Citation Jump**
-  - Summon the Chrome Side Panel anytime via toolbar icon or OS-aware shortcuts; clean article content is extracted automatically via `@mozilla/readability` (up to `500k` chars).
-  - Inline `[n]` citation badges scroll smoothly to the exact source paragraph on the page and highlight it with a subtle pulse.
+- **Effortless Side-by-Side Reading, Forums & Multimodal Vision**
+  - Summon the Chrome Side Panel anytime via toolbar icon or OS-aware shortcuts; extracts clean articles (up to `500k` chars, including scroll-reveal & `div`-heavy layouts) and structured forum threads (Discourse full-thread JSON without scrolling, V2EX, GitHub, Reddit, Hacker News, Stack Exchange) with dedicated community comment-direction synthesis.
+  - **Multimodal Image Understanding**: Automatically captures substantive article/post images (including Discourse lightbox & lazy-loaded images), compresses them locally in the background worker, and sends them to vision-capable models (OpenAI/DeepSeek, Anthropic, Gemini) — with automatic plain-text fallback on text-only models.
+  - Inline indigo `[n]` citation badges scroll smoothly to the exact source paragraph on the page and highlight it with a subtle pulse.
   - Per-tab/URL LRU session caching with a non-intrusive tab-switch banner so switching pages never interrupts an active conversation.
+
+- **Web Search & Fact-Checking (Toggleable Anytime)**
+  - Enabled by default with a one-click 🌐 toggle in the composer bar and full controls in **Settings → Preferences**.
+  - Supports **BYOK AI Search** (**Exa** & **Tavily** free monthly tiers, triggered on follow-up questions to conserve quota) plus **native model search** (**DeepSeek** `deepseek_web_search`, **Gemini** `googleSearch`, **OpenRouter** `web`) with automatic 400 fallback.
+  - Displays collapsible **Web Sources** pills below replies so external references never crowd out the summary viewport.
 
 - **Bilibili & YouTube Video Summarization & Timestamp Seeking**
   - Pure client-side transcript extraction with zero backend server: supports **Bilibili** (manual & AI captions with WBI signing, plus multi-part `?p=N` videos) and **YouTube** (`watch`, `shorts`, `live`, `embed` manual & auto-generated captions).

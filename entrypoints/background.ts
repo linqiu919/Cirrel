@@ -1,11 +1,17 @@
 import { fetchProviderModels, streamLLM, testProviderConnection } from '../src/lib/llm';
 import {
+  executeExternalWebSearch,
+  testWebSearchConnection,
+} from '../src/lib/webSearch';
+import { preparePageImageAttachments } from '../src/lib/imageFetch';
+import {
   extractYouTubeVideo,
   parseYouTubeVideoId,
   type YouTubeMainWorldSnapshot,
 } from '../src/lib/extractors/youtube';
 import type {
   PageContext,
+  PageImage,
   ProviderProfile,
   RuntimePortClientMessage,
   RuntimePortServerMessage,
@@ -348,6 +354,50 @@ export default defineBackground(() => {
             message: err instanceof Error ? err.message : String(err),
           }),
         );
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_WEB_SEARCH') {
+      const engine = message.engine === 'tavily' ? 'tavily' : 'exa';
+      const apiKey = typeof message.apiKey === 'string' ? message.apiKey : '';
+      const query = typeof message.query === 'string' ? message.query : '';
+      const maxResults = typeof message.maxResults === 'number' ? message.maxResults : 5;
+      executeExternalWebSearch({ engine, apiKey, query, maxResults })
+        .then(sendResponse)
+        .catch((err) =>
+          sendResponse({
+            ok: false,
+            engine,
+            query,
+            sources: [],
+            latencyMs: 0,
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_TEST_WEB_SEARCH') {
+      const engine = message.engine === 'tavily' ? 'tavily' : 'exa';
+      const apiKey = typeof message.apiKey === 'string' ? message.apiKey : '';
+      testWebSearchConnection(engine, apiKey)
+        .then(sendResponse)
+        .catch((err) =>
+          sendResponse({
+            ok: false,
+            latencyMs: 0,
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_FETCH_PAGE_IMAGES') {
+      const images = Array.isArray(message.images) ? (message.images as PageImage[]) : [];
+      const maxCount = typeof message.maxCount === 'number' ? message.maxCount : 6;
+      preparePageImageAttachments(images, maxCount)
+        .then((attachments) => sendResponse({ ok: true, attachments }))
+        .catch(() => sendResponse({ ok: false, attachments: [] }));
       return true;
     }
 

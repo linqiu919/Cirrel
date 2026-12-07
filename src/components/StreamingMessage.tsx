@@ -12,8 +12,12 @@ import {
   LayoutGrid,
   FileText,
   Play,
+  Globe,
+  ExternalLink,
+  ChevronDown,
 } from 'lucide-react';
 import type { ChatMessage, PageParagraph } from '../types';
+import { extractDomain } from '../lib/webSearch';
 import { extractFollowUps } from '../lib/prompts';
 import {
   hasIntelligentUIBlocks,
@@ -260,6 +264,7 @@ export function StreamingMessage({
   const { locale, isZh, t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [showPlainText, setShowPlainText] = useState(false);
+  const [expandWebSources, setExpandWebSources] = useState(false);
 
   const paragraphMap = useMemo(() => {
     const map = new Map<number, PageParagraph>();
@@ -383,6 +388,13 @@ export function StreamingMessage({
   }
 
   const isStreaming = message.status === 'streaming';
+  const isLoadingImages = Boolean(
+    isStreaming && message.steps?.some((s) => s.id === 'step-images' && s.status === 'running'),
+  );
+  const isSearchingWeb = Boolean(
+    isStreaming && message.steps?.some((s) => s.id === 'step-web-search' && s.status === 'running'),
+  );
+  const webSources = message.webSources || [];
 
   const totalTokens =
     message.usage && (message.usage.inputTokens || message.usage.outputTokens)
@@ -395,6 +407,9 @@ export function StreamingMessage({
     window.setTimeout(() => setCopied(false), 1600);
   };
 
+  const isOverviewHeading = (children: React.ReactNode): boolean =>
+    /^(概述|总览|导语|核心结论|overview|tl;?dr)$/i.test(extractTextContent(children).trim());
+
   const renderMarkdownBlock = (md: string, key: string) => (
     <div key={key} className="zephyr-md">
       <ReactMarkdown
@@ -402,6 +417,21 @@ export function StreamingMessage({
         rehypePlugins={REHYPE_PLUGINS}
         components={{
           pre: ({ children }) => <CodeBlock onCopy={onCopy}>{children}</CodeBlock>,
+          h2: ({ children }) => (
+            <h2 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>
+              {children}
+            </h2>
+          ),
+          h3: ({ children }) => (
+            <h3 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>
+              {children}
+            </h3>
+          ),
+          h4: ({ children }) => (
+            <h4 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>
+              {children}
+            </h4>
+          ),
           p: ({ children }) => (
             <p>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}</p>
           ),
@@ -450,7 +480,17 @@ export function StreamingMessage({
         isStreaming &&
         !cleanText && (
           <div className="mb-2 py-0.5">
-            <PixelLoader label={t('生成中', 'Generating')} startedAt={message.createdAt} compact />
+            <PixelLoader
+              label={
+                isLoadingImages
+                  ? t('读取正文图片中', 'Reading page images')
+                  : isSearchingWeb
+                    ? t('联网检索中', 'Searching web')
+                    : t('生成中', 'Generating')
+              }
+              startedAt={message.createdAt}
+              compact
+            />
           </div>
         )
       )}
@@ -499,6 +539,81 @@ export function StreamingMessage({
           style={{ color: 'var(--text-muted)' }}
         >
           {t('已中止生成', 'Generation stopped')}
+        </div>
+      )}
+
+      {/* External Web Search Sources (collapsed by default to preserve reading viewport) */}
+      {webSources.length > 0 && (
+        <div className="mt-2.5">
+          <button
+            type="button"
+            onClick={() => setExpandWebSources((v) => !v)}
+            className="fm-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] border text-[11.5px] hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
+            style={{
+              backgroundColor: expandWebSources ? 'var(--tool-web-bg)' : 'var(--bg-surface)',
+              borderColor: expandWebSources ? 'var(--tool-web-border)' : 'var(--border-subtle)',
+              color: expandWebSources ? 'var(--tool-web-fg)' : 'var(--text-secondary)',
+            }}
+          >
+            <Globe strokeWidth={1.6} className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-medium">
+              {isZh
+                ? `联网参考来源 (${webSources.length})`
+                : `Web Sources (${webSources.length})`}
+            </span>
+            <ChevronDown
+              strokeWidth={1.75}
+              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                expandWebSources ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {expandWebSources && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {webSources.map((src, sIdx) => {
+                const domain = src.siteName || extractDomain(src.url);
+                return (
+                  <a
+                    key={`${src.url}-${sIdx}`}
+                    href={src.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={src.snippet ? `${src.title}\n${src.snippet}` : src.title}
+                    className="fm-pressable inline-flex items-center gap-1.5 max-w-full px-2 py-1 rounded-[7px] border text-[11.5px] hover:bg-[var(--bg-subtle)] transition-colors"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <span
+                      className="font-mono-tabular text-[10px] font-semibold px-1 py-[0.5px] rounded shrink-0"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      {sIdx + 1}
+                    </span>
+                    <span
+                      className="truncate max-w-[160px]"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {src.title}
+                    </span>
+                    <span
+                      className="text-[10.5px] truncate max-w-[90px] shrink-0"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {domain}
+                    </span>
+                    <ExternalLink strokeWidth={1.75} className="w-3 h-3 shrink-0 opacity-60" />
+                  </a>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

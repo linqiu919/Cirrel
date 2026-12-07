@@ -3,7 +3,9 @@ import type {
   LLMRequestPayload,
   ProviderProfile,
   StreamEvent,
+  WebSearchSource,
 } from '../../types';
+import { isDeepSeekOfficialUrl } from '../defaults';
 import { classifyHttpError, extractErrorMessage, parseSSEStream } from './sse';
 
 function resolveEndpoint(baseUrl: string): string {
@@ -33,21 +35,52 @@ function buildHeaders(profile: ProviderProfile): Record<string, string> {
 }
 
 const anthropicMandatoryThinkingCache = new Set<string>();
+const anthropicNativeSearchUnsupportedCache = new Set<string>();
+const anthropicVisionUnsupportedCache = new Set<string>();
 
 function buildBody(
   payload: LLMRequestPayload,
   stream: boolean,
   omitDisableThinking = false,
+  allowNativeWebSearch = true,
+  allowImages = true,
 ): Record<string, unknown> {
   const { profile, systemPrompt, messages } = payload;
   const body: Record<string, unknown> = {
     model: profile.model,
-    messages: messages.map((m) => ({ role: m.role, content: m.content })),
+    messages: messages.map((m) => {
+      if (allowImages && m.role === 'user' && m.images && m.images.length > 0) {
+        return {
+          role: m.role,
+          content: [
+            ...m.images.map((img) => ({
+              type: 'image',
+              source: {
+                type: 'base64',
+                media_type: img.mimeType,
+                data: img.base64,
+              },
+            })),
+            { type: 'text', text: m.content },
+          ],
+        };
+      }
+      return { role: m.role, content: m.content };
+    }),
     stream,
   };
 
   if (systemPrompt.trim()) {
     body.system = systemPrompt;
+  }
+
+  if (
+    allowNativeWebSearch &&
+    payload.webSearch?.enabled &&
+    payload.webSearch?.native &&
+    isDeepSeekOfficialUrl(profile.baseUrl)
+  ) {
+    body.tools = [{ type: 'deepseek_web_search', name: 'deepseek_web_search' }];
   }
 
   if (profile.thinkingEnabled) {
@@ -78,42 +111,66 @@ export async function streamAnthropic(
 ): Promise<void> {
   const endpoint = resolveEndpoint(payload.profile.baseUrl);
   const cacheKey = `${endpoint}::${payload.profile.model.trim()}`;
-  const initialOmit = !payload.profile.thinkingEnabled && anthropicMandatoryThinkingCache.has(cacheKey);
-  const firstBody = buildBody(payload, true, initialOmit);
+  let omitDisable = !payload.profile.thinkingEnabled && anthropicMandatoryThinkingCache.has(cacheKey);
+  let allowNativeWebSearch =
+    Boolean(payload.webSearch?.enabled && payload.webSearch?.native) &&
+    !anthropicNativeSearchUnsupportedCache.has(cacheKey);
+  const payloadHasImages = payload.messages.some(
+    (m) => m.role === 'user' && Array.isArray(m.images) && m.images.length > 0,
+  );
+  let allowImages = payloadHasImages && !anthropicVisionUnsupportedCache.has(cacheKey);
 
-  let res = await fetch(endpoint, {
-    method: 'POST',
-    headers: buildHeaders(payload.profile),
-    body: JSON.stringify(firstBody),
-    signal,
-  });
+  let res: Response | null = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const reqBody = buildBody(payload, true, omitDisable, allowNativeWebSearch, allowImages);
+    const current = await fetch(endpoint, {
+      method: 'POST',
+      headers: buildHeaders(payload.profile),
+      body: JSON.stringify(reqBody),
+      signal,
+    });
+    if (current.ok) {
+      res = current;
+      break;
+    }
 
-  if (!res.ok) {
-    const message = await extractErrorMessage(res);
-    // Fallback when a mandatory-thinking endpoint rejects thinking: { type: 'disabled' }
+    const message = await extractErrorMessage(current);
     if (
-      res.status === 400 &&
+      current.status === 400 &&
+      allowImages &&
+      /image|vision|multimodal|media_type|source|unsupported/i.test(message)
+    ) {
+      anthropicVisionUnsupportedCache.add(cacheKey);
+      allowImages = false;
+      continue;
+    }
+    if (
+      current.status === 400 &&
+      reqBody.tools &&
+      /tool|deepseek_web_search|search|unsupported|invalid/i.test(message)
+    ) {
+      anthropicNativeSearchUnsupportedCache.add(cacheKey);
+      allowNativeWebSearch = false;
+      continue;
+    }
+    if (
+      current.status === 400 &&
       !payload.profile.thinkingEnabled &&
-      !initialOmit &&
-      firstBody.thinking &&
+      !omitDisable &&
+      reqBody.thinking &&
       /reasoning|thinking|mandatory|disabled/i.test(message)
     ) {
       anthropicMandatoryThinkingCache.add(cacheKey);
-      res = await fetch(endpoint, {
-        method: 'POST',
-        headers: buildHeaders(payload.profile),
-        body: JSON.stringify(buildBody(payload, true, true)),
-        signal,
-      });
-      if (!res.ok) {
-        const retryMsg = await extractErrorMessage(res);
-        onEvent({ type: 'error', code: classifyHttpError(res.status), message: retryMsg });
-        return;
-      }
-    } else {
-      onEvent({ type: 'error', code: classifyHttpError(res.status), message });
-      return;
+      omitDisable = true;
+      continue;
     }
+    onEvent({ type: 'error', code: classifyHttpError(current.status), message });
+    return;
+  }
+
+  if (!res) {
+    onEvent({ type: 'error', code: 'UNKNOWN', message: '请求失败' });
+    return;
   }
 
   if (!res.body) {
@@ -140,19 +197,74 @@ export async function streamAnthropic(
         inputTokens = messageObj.usage.input_tokens;
         onEvent({ type: 'usage', usage: { inputTokens, outputTokens } });
       }
+    } else if (eventType === 'content_block_start') {
+      const block = parsed.content_block as
+        | {
+            type?: string;
+            input?: { queries?: string[] };
+            content?: Array<{
+              type?: string;
+              url?: string;
+              title?: string;
+              snippet?: string;
+              site_name?: string;
+              page_age?: string;
+            }>;
+          }
+        | undefined;
+      if (block?.type === 'server_tool_use' && Array.isArray(block.input?.queries)) {
+        const queries = block.input.queries.filter((q): q is string => Boolean(q));
+        if (queries.length > 0) {
+          onEvent({ type: 'web_sources', sources: [], queries });
+        }
+      } else if (block?.type === 'web_search_tool_result' && Array.isArray(block.content)) {
+        const sources: WebSearchSource[] = [];
+        for (const item of block.content) {
+          if (!item?.url) continue;
+          sources.push({
+            title: (item.title || '').trim() || item.url,
+            url: item.url,
+            snippet: item.snippet || undefined,
+            siteName: item.site_name || undefined,
+            publishedDate: item.page_age || undefined,
+          });
+        }
+        if (sources.length > 0) {
+          onEvent({ type: 'web_sources', sources });
+        }
+      }
     } else if (eventType === 'content_block_delta') {
       const delta = parsed.delta as
-        | { type?: string; text?: string; thinking?: string }
+        | {
+            type?: string;
+            text?: string;
+            thinking?: string;
+            citation?: { url?: string; title?: string | null; cited_text?: string };
+          }
         | undefined;
       if (delta?.type === 'thinking_delta' && delta.thinking) {
         onEvent({ type: 'thinking', delta: delta.thinking });
       } else if (delta?.type === 'text_delta' && delta.text) {
         onEvent({ type: 'text', delta: delta.text });
+      } else if (delta?.type === 'citations_delta' && delta.citation?.url) {
+        onEvent({
+          type: 'web_sources',
+          sources: [
+            {
+              title: delta.citation.title || delta.citation.url,
+              url: delta.citation.url,
+              snippet: delta.citation.cited_text,
+            },
+          ],
+        });
       }
     } else if (eventType === 'message_delta') {
-      const usage = parsed.usage as { output_tokens?: number } | undefined;
-      if (usage?.output_tokens) {
-        outputTokens = usage.output_tokens;
+      const usage = parsed.usage as
+        | { input_tokens?: number; output_tokens?: number }
+        | undefined;
+      if (usage?.input_tokens || usage?.output_tokens) {
+        if (usage.input_tokens) inputTokens = usage.input_tokens;
+        if (usage.output_tokens) outputTokens = usage.output_tokens;
         onEvent({ type: 'usage', usage: { inputTokens, outputTokens } });
       }
     } else if (eventType === 'error') {
