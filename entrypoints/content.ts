@@ -435,6 +435,257 @@ function seekVideoTo(seconds: number): boolean {
   }
 }
 
+const FLOATING_HOST_ID = 'zephyr-floating-modal-host';
+
+interface FloatingModalController {
+  host: HTMLDivElement;
+  backdrop: HTMLDivElement;
+  iframe: HTMLIFrameElement;
+  cleanup: () => void;
+  closeTimer: number | null;
+}
+
+let activeFloatingModal: FloatingModalController | null = null;
+
+function destroyFloatingModal(ctrl: FloatingModalController) {
+  if (ctrl.closeTimer !== null) {
+    window.clearTimeout(ctrl.closeTimer);
+    ctrl.closeTimer = null;
+  }
+  ctrl.cleanup();
+  ctrl.host.remove();
+  if (activeFloatingModal === ctrl) {
+    activeFloatingModal = null;
+  }
+}
+
+function closeFloatingModal(immediate = false): boolean {
+  if (!activeFloatingModal) {
+    const stray = document.getElementById(FLOATING_HOST_ID);
+    if (stray) stray.remove();
+    return false;
+  }
+  const ctrl = activeFloatingModal;
+  if (immediate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    destroyFloatingModal(ctrl);
+    return true;
+  }
+  if (ctrl.closeTimer !== null) return true;
+  // Spatial consistency + interruptible exit (wxad Fluid Interfaces)
+  ctrl.backdrop.classList.remove('open');
+  ctrl.backdrop.style.pointerEvents = 'none';
+  ctrl.closeTimer = window.setTimeout(() => {
+    destroyFloatingModal(ctrl);
+  }, 170);
+  return true;
+}
+
+function openFloatingModal(tabId?: number, windowId?: number): { alreadyOpen: boolean } {
+  if (activeFloatingModal && document.documentElement.contains(activeFloatingModal.host)) {
+    // Interruptible re-open if user clicked again during exit transition
+    if (activeFloatingModal.closeTimer !== null) {
+      window.clearTimeout(activeFloatingModal.closeTimer);
+      activeFloatingModal.closeTimer = null;
+      activeFloatingModal.backdrop.style.pointerEvents = 'auto';
+      window.requestAnimationFrame(() => {
+        activeFloatingModal?.backdrop.classList.add('open');
+      });
+    }
+    activeFloatingModal.iframe.focus();
+    return { alreadyOpen: true };
+  }
+  closeFloatingModal(true);
+
+  const extensionUrl = chrome.runtime.getURL('sidepanel.html');
+  const extensionOrigin = new URL(extensionUrl).origin;
+  const query = new URLSearchParams({ mode: 'floating' });
+  if (typeof tabId === 'number' && tabId > 0) query.set('tabId', String(tabId));
+  if (typeof windowId === 'number' && windowId > 0) query.set('windowId', String(windowId));
+  const iframeSrc = `${extensionUrl}?${query.toString()}`;
+
+  const host = document.createElement('div');
+  host.id = FLOATING_HOST_ID;
+  host.style.cssText =
+    'all: initial; position: fixed; inset: 0; z-index: 2147483647; display: block; pointer-events: auto;';
+
+  const shadow = host.attachShadow({ mode: 'open' });
+
+  const style = document.createElement('style');
+  style.textContent = `
+    :host {
+      all: initial;
+      position: fixed;
+      inset: 0;
+      z-index: 2147483647;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .zephyr-backdrop {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      box-sizing: border-box;
+      background: rgba(15, 23, 42, 0.36);
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+      opacity: 0;
+      transition:
+        opacity 160ms cubic-bezier(0.16, 1, 0.3, 1),
+        padding 200ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .zephyr-backdrop.open {
+      opacity: 1;
+    }
+    .zephyr-backdrop.expanded {
+      padding: 16px;
+    }
+    .zephyr-dialog {
+      position: relative;
+      width: min(760px, calc(100vw - 48px));
+      height: min(82vh, 840px);
+      min-width: 340px;
+      min-height: 440px;
+      border-radius: 16px;
+      overflow: hidden;
+      background: #ffffff;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      box-shadow:
+        0 24px 64px -12px rgba(0, 0, 0, 0.28),
+        0 8px 24px -8px rgba(0, 0, 0, 0.14);
+      transform: translateY(8px) scale(0.975);
+      opacity: 0;
+      transition:
+        transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 160ms cubic-bezier(0.16, 1, 0.3, 1),
+        width 200ms cubic-bezier(0.16, 1, 0.3, 1),
+        height 200ms cubic-bezier(0.16, 1, 0.3, 1),
+        border-radius 200ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .zephyr-dialog.expanded {
+      width: min(1240px, calc(100vw - 32px));
+      height: calc(100vh - 32px);
+      border-radius: 14px;
+    }
+    @media (prefers-color-scheme: dark) {
+      .zephyr-dialog {
+        background: #0d0f14;
+        border-color: rgba(226, 232, 240, 0.14);
+      }
+    }
+    .zephyr-backdrop.open .zephyr-dialog {
+      transform: translateY(0) scale(1);
+      opacity: 1;
+    }
+    .zephyr-frame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+      background: transparent;
+    }
+    @media (max-width: 640px) {
+      .zephyr-backdrop {
+        padding: 12px;
+      }
+      .zephyr-backdrop.expanded {
+        padding: 6px;
+      }
+      .zephyr-dialog {
+        width: calc(100vw - 24px);
+        height: min(88vh, 840px);
+        border-radius: 14px;
+      }
+      .zephyr-dialog.expanded {
+        width: calc(100vw - 12px);
+        height: calc(100vh - 12px);
+        border-radius: 12px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .zephyr-backdrop,
+      .zephyr-dialog {
+        transition: none;
+        transform: none;
+      }
+    }
+  `;
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'zephyr-backdrop';
+
+  const dialog = document.createElement('div');
+  dialog.className = 'zephyr-dialog';
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-label', 'Zephyr');
+
+  const iframe = document.createElement('iframe');
+  iframe.className = 'zephyr-frame';
+  iframe.src = iframeSrc;
+  iframe.setAttribute('allow', 'clipboard-write');
+
+  dialog.appendChild(iframe);
+  backdrop.appendChild(dialog);
+  shadow.appendChild(style);
+  shadow.appendChild(backdrop);
+
+  const onBackdropClick = (e: MouseEvent) => {
+    if (e.target === backdrop) {
+      closeFloatingModal();
+    }
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      closeFloatingModal();
+    }
+  };
+  const onWindowMessage = (e: MessageEvent) => {
+    if (e.origin !== extensionOrigin || e.source !== iframe.contentWindow) return;
+    if (!e.data || typeof e.data !== 'object') return;
+    if (e.data.type === 'ZEPHYR_CLOSE_FLOATING') {
+      closeFloatingModal();
+    } else if (e.data.type === 'ZEPHYR_SET_FLOATING_EXPANDED') {
+      const expanded = Boolean(e.data.expanded);
+      dialog.classList.toggle('expanded', expanded);
+      backdrop.classList.toggle('expanded', expanded);
+    }
+  };
+
+  backdrop.addEventListener('click', onBackdropClick);
+  window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('message', onWindowMessage);
+
+  const cleanup = () => {
+    backdrop.removeEventListener('click', onBackdropClick);
+    window.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('message', onWindowMessage);
+  };
+
+  (document.documentElement || document.body).appendChild(host);
+  activeFloatingModal = { host, backdrop, iframe, cleanup, closeTimer: null };
+
+  window.requestAnimationFrame(() => {
+    backdrop.classList.add('open');
+  });
+
+  return { alreadyOpen: false };
+}
+
+function toggleFloatingModal(tabId?: number, windowId?: number): boolean {
+  if (
+    activeFloatingModal &&
+    document.documentElement.contains(activeFloatingModal.host) &&
+    activeFloatingModal.closeTimer === null
+  ) {
+    closeFloatingModal();
+    return false;
+  }
+  openFloatingModal(tabId, windowId);
+  return true;
+}
+
 export default defineContentScript({
   matches: ['<all_urls>'],
   runAt: 'document_idle',
@@ -446,6 +697,30 @@ export default defineContentScript({
 
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!message || typeof message !== 'object') return false;
+
+      if (message.type === 'ZEPHYR_TOGGLE_FLOATING') {
+        const open = toggleFloatingModal(
+          typeof message.tabId === 'number' ? message.tabId : undefined,
+          typeof message.windowId === 'number' ? message.windowId : undefined,
+        );
+        sendResponse({ ok: true, open });
+        return false;
+      }
+
+      if (message.type === 'ZEPHYR_OPEN_FLOATING') {
+        const { alreadyOpen } = openFloatingModal(
+          typeof message.tabId === 'number' ? message.tabId : undefined,
+          typeof message.windowId === 'number' ? message.windowId : undefined,
+        );
+        sendResponse({ ok: true, open: true, alreadyOpen });
+        return false;
+      }
+
+      if (message.type === 'ZEPHYR_CLOSE_FLOATING') {
+        closeFloatingModal();
+        sendResponse({ ok: true, open: false });
+        return false;
+      }
 
       if (message.type === 'ZEPHYR_EXTRACT_CONTENT') {
         const maxChars = typeof message.maxChars === 'number' ? message.maxChars : 60000;

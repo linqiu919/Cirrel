@@ -33,6 +33,7 @@ export const INTELLIGENT_UI_SYSTEM_PROMPT = [
   '```zephyr-ui',
   '{"type":"tabs","title":"核心要点","items":[{"label":"核心机制","content":"简要说明关键机制","cite":2},{"label":"落地建议","content":"简要说明实践要点","cite":5}]}',
   '```',
+  '再次强调：只要当前回答适合结构化呈现，请务必输出至少 1 个 ```zephyr-ui JSONL 组件块并与精炼 Markdown 混排，无需重复大段文字。',
 ].join('\n');
 
 export const INTELLIGENT_UI_TURN_REMINDER =

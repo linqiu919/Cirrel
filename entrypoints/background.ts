@@ -10,12 +10,68 @@ import {
   type YouTubeMainWorldSnapshot,
 } from '../src/lib/extractors/youtube';
 import type {
+  AppSettings,
+  DisplayMode,
   PageContext,
   PageImage,
   ProviderProfile,
   RuntimePortClientMessage,
   RuntimePortServerMessage,
 } from '../src/types';
+
+const SETTINGS_STORAGE_KEY = 'zephyr:settings:v1';
+
+async function getStoredDisplayMode(): Promise<DisplayMode> {
+  try {
+    const raw = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
+    const stored = raw[SETTINGS_STORAGE_KEY] as Partial<AppSettings> | undefined;
+    return stored?.displayMode === 'floating' ? 'floating' : 'sidepanel';
+  } catch {
+    return 'sidepanel';
+  }
+}
+
+async function syncSidePanelBehavior(mode?: DisplayMode): Promise<void> {
+  const resolved = mode ?? (await getStoredDisplayMode());
+  await chrome.sidePanel
+    .setPanelBehavior({ openPanelOnActionClick: resolved !== 'floating' })
+    .catch((err) => console.warn('[Zephyr] setPanelBehavior error:', err));
+}
+
+async function sendFloatingMessageToTab(
+  tabId: number,
+  type: 'ZEPHYR_TOGGLE_FLOATING' | 'ZEPHYR_OPEN_FLOATING' | 'ZEPHYR_CLOSE_FLOATING',
+  windowId?: number,
+): Promise<{ ok: boolean; open?: boolean; alreadyOpen?: boolean }> {
+  const payload = { type, tabId, windowId };
+  try {
+    const res = (await chrome.tabs.sendMessage(tabId, payload)) as
+      | { ok?: boolean; open?: boolean; alreadyOpen?: boolean }
+      | undefined;
+    if (res && res.ok) {
+      return { ok: true, open: res.open, alreadyOpen: res.alreadyOpen };
+    }
+  } catch {
+    // Content script might not be injected yet
+  }
+
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content-scripts/content.js'],
+    });
+    const retry = (await chrome.tabs.sendMessage(tabId, payload)) as
+      | { ok?: boolean; open?: boolean; alreadyOpen?: boolean }
+      | undefined;
+    if (retry && retry.ok) {
+      return { ok: true, open: retry.open, alreadyOpen: retry.alreadyOpen };
+    }
+  } catch {
+    // Restricted page (e.g. chrome://, Web Store, PDF viewer)
+  }
+
+  return { ok: false };
+}
 
 const RESTRICTED_PREFIXES = [
   'chrome://',
@@ -315,18 +371,38 @@ async function extractFromTab(
 }
 
 export default defineBackground(() => {
-  // Enable clicking the toolbar icon (and _execute_action shortcut Alt+S) to toggle Side Panel
-  chrome.sidePanel
-    .setPanelBehavior({ openPanelOnActionClick: true })
-    .catch((err) => console.warn('[Zephyr] setPanelBehavior error:', err));
+  // Sync toolbar click behavior with user's displayMode ('sidepanel' default vs 'floating' modal)
+  syncSidePanelBehavior();
 
   chrome.runtime.onInstalled.addListener(() => {
-    chrome.sidePanel
-      .setPanelBehavior({ openPanelOnActionClick: true })
-      .catch((err) => console.warn('[Zephyr] setPanelBehavior onInstalled error:', err));
+    syncSidePanelBehavior();
   });
 
-  // Handle secondary command: Alt+Shift+S -> open side panel & trigger immediate summarize
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local' || !changes[SETTINGS_STORAGE_KEY]?.newValue) return;
+    const next = changes[SETTINGS_STORAGE_KEY].newValue as Partial<AppSettings>;
+    syncSidePanelBehavior(next.displayMode === 'floating' ? 'floating' : 'sidepanel');
+  });
+
+  // Fires when openPanelOnActionClick is false (floating modal mode)
+  chrome.action.onClicked.addListener(async (tab) => {
+    if (!tab?.id || !tab.windowId) return;
+    if (isRestrictedUrl(tab.url)) {
+      chrome.sidePanel
+        .open({ windowId: tab.windowId })
+        .catch((err) => console.warn('[Zephyr] fallback sidePanel.open failed:', err));
+      return;
+    }
+
+    const res = await sendFloatingMessageToTab(tab.id, 'ZEPHYR_TOGGLE_FLOATING', tab.windowId);
+    if (!res.ok) {
+      chrome.sidePanel
+        .open({ windowId: tab.windowId })
+        .catch((err) => console.warn('[Zephyr] fallback sidePanel.open failed:', err));
+    }
+  });
+
+  // Handle secondary command: Alt+Shift+Z -> open panel/modal & trigger immediate summarize
   chrome.commands.onCommand.addListener(async (command, tab) => {
     if (command !== 'summarize-current-page') return;
     try {
@@ -344,6 +420,26 @@ export default defineBackground(() => {
           timestamp: Date.now(),
         },
       });
+
+      const mode = await getStoredDisplayMode();
+      if (mode === 'floating' && targetTab.id && !isRestrictedUrl(targetTab.url)) {
+        const openRes = await sendFloatingMessageToTab(
+          targetTab.id,
+          'ZEPHYR_OPEN_FLOATING',
+          targetTab.windowId,
+        );
+        if (openRes.ok) {
+          if (openRes.alreadyOpen) {
+            chrome.runtime
+              .sendMessage({
+                type: 'ZEPHYR_COMMAND_SUMMARIZE',
+                tabId: targetTab.id,
+              })
+              .catch(() => {});
+          }
+          return;
+        }
+      }
 
       await chrome.sidePanel.open({ windowId: targetTab.windowId });
       chrome.runtime
@@ -421,6 +517,29 @@ export default defineBackground(() => {
   // Request-response messages
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message !== 'object') return false;
+
+    if (message.type === 'ZEPHYR_OPEN_FLOATING_NOW') {
+      const targetTabId = typeof message.tabId === 'number' ? message.tabId : undefined;
+      (async () => {
+        let tab: chrome.tabs.Tab | undefined;
+        if (targetTabId !== undefined && targetTabId > 0) {
+          tab = await chrome.tabs.get(targetTabId).catch(() => undefined);
+        }
+        if (!tab) {
+          const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+          tab = active;
+        }
+        if (!tab?.id || isRestrictedUrl(tab.url)) {
+          return { ok: false, restricted: true };
+        }
+        await syncSidePanelBehavior('floating');
+        const res = await sendFloatingMessageToTab(tab.id, 'ZEPHYR_OPEN_FLOATING', tab.windowId);
+        return { ok: res.ok, restricted: !res.ok };
+      })()
+        .then(sendResponse)
+        .catch(() => sendResponse({ ok: false, restricted: true }));
+      return true;
+    }
 
     if (message.type === 'ZEPHYR_TEST_CONNECTION') {
       testProviderConnection(message.profile as ProviderProfile)

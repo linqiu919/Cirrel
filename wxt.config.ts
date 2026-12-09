@@ -11,9 +11,15 @@ export default defineConfig({
     short_name: 'Zephyr',
     default_locale: 'en',
     description: '__MSG_extDescription__',
-    version: '0.1.2',
+    version: '0.1.3',
     permissions: ['sidePanel', 'activeTab', 'scripting', 'storage', 'tabs'],
     host_permissions: ['<all_urls>'],
+    web_accessible_resources: [
+      {
+        resources: ['sidepanel.html'],
+        matches: ['<all_urls>'],
+      },
+    ],
     action: {
       default_title: '__MSG_actionTitle__',
     },

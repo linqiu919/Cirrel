@@ -1,4 +1,6 @@
 export type LLMProtocol = 'openai' | 'anthropic' | 'gemini';
+export type OpenAIApiMode = 'chat' | 'responses';
+export type DisplayMode = 'sidepanel' | 'floating';
 export type FontSizePreset = 'sm' | 'md' | 'lg' | 'xl';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type UILanguageMode = 'system' | 'zh-CN' | 'en';
@@ -25,6 +27,8 @@ export interface ProviderProfile {
   id: string;
   name: string;
   protocol: LLMProtocol;
+  /** OpenAI-compatible wire mode: 'chat' (/chat/completions, default) or 'responses' (/responses) */
+  openaiApiMode?: OpenAIApiMode;
   baseUrl: string;
   apiKey: string;
   model: string;
@@ -59,6 +63,7 @@ export interface AppSettings {
   summaryLanguage: string;
   fontSize: FontSizePreset;
   themeMode: ThemeMode;
+  displayMode: DisplayMode;
   autoSummarizeOnOpen: boolean;
   intelligentUIEnabled: boolean;
   showThinkingTrace: boolean;
@@ -150,6 +155,7 @@ export interface TraceStep {
 export interface TokenUsage {
   inputTokens?: number;
   outputTokens?: number;
+  cachedInputTokens?: number;
 }
 
 export interface ChatMessage {

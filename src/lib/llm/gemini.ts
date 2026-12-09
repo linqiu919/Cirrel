@@ -180,14 +180,21 @@ export async function streamGemini(
     }
 
     const usageMeta = parsed.usageMetadata as
-      | { promptTokenCount?: number; candidatesTokenCount?: number }
+      | {
+          promptTokenCount?: number;
+          candidatesTokenCount?: number;
+          cachedContentTokenCount?: number;
+        }
       | undefined;
     if (usageMeta) {
+      const cachedRaw = usageMeta.cachedContentTokenCount;
       onEvent({
         type: 'usage',
         usage: {
           inputTokens: usageMeta.promptTokenCount,
           outputTokens: usageMeta.candidatesTokenCount,
+          cachedInputTokens:
+            typeof cachedRaw === 'number' && cachedRaw > 0 ? cachedRaw : undefined,
         },
       });
     }

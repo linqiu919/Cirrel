@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  DisplayMode,
   FontSizePreset,
   LLMProtocol,
   PromptTemplate,
@@ -219,6 +220,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   summaryLanguage: detectDefaultSummaryLanguage(),
   fontSize: 'md',
   themeMode: 'system',
+  displayMode: 'sidepanel',
   autoSummarizeOnOpen: true,
   intelligentUIEnabled: true,
   showThinkingTrace: false,
@@ -265,6 +267,15 @@ export const THEME_MODE_OPTIONS: ReadonlyArray<{
   { id: 'system', label: '跟随浏览器', labelEn: 'Follow Browser' },
   { id: 'light', label: '浅色', labelEn: 'Light' },
   { id: 'dark', label: '深色', labelEn: 'Dark' },
+];
+
+export const DISPLAY_MODE_OPTIONS: ReadonlyArray<{
+  id: DisplayMode;
+  label: string;
+  labelEn: string;
+}> = [
+  { id: 'sidepanel', label: '侧边栏', labelEn: 'Side Panel' },
+  { id: 'floating', label: '居中悬浮', labelEn: 'Centered Modal' },
 ];
 
 export const FONT_SIZE_OPTIONS: ReadonlyArray<{

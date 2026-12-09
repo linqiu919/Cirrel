@@ -34,9 +34,15 @@ function buildHeaders(profile: ProviderProfile): Record<string, string> {
   };
 }
 
+type AnthropicCacheMode = 'auto' | 'system-block' | 'none';
 const anthropicMandatoryThinkingCache = new Set<string>();
 const anthropicNativeSearchUnsupportedCache = new Set<string>();
 const anthropicVisionUnsupportedCache = new Set<string>();
+const anthropicCacheModeMap = new Map<string, AnthropicCacheMode>();
+
+function isDeepSeekAnthropic(profile: ProviderProfile): boolean {
+  return /deepseek/i.test(profile.baseUrl) || /deepseek/i.test(profile.model);
+}
 
 function buildBody(
   payload: LLMRequestPayload,
@@ -44,6 +50,7 @@ function buildBody(
   omitDisableThinking = false,
   allowNativeWebSearch = true,
   allowImages = true,
+  cacheMode: AnthropicCacheMode = 'auto',
 ): Record<string, unknown> {
   const { profile, systemPrompt, messages } = payload;
   const body: Record<string, unknown> = {
@@ -70,7 +77,24 @@ function buildBody(
     stream,
   };
 
-  if (systemPrompt.trim()) {
+  if (cacheMode === 'auto') {
+    // Official Anthropic automatic caching: advances breakpoint across multi-turn conversations
+    body.cache_control = { type: 'ephemeral' };
+    if (systemPrompt.trim()) {
+      body.system = systemPrompt;
+    }
+  } else if (cacheMode === 'system-block') {
+    // Block-level fallback for proxies/relays that only support explicit system cache_control
+    if (systemPrompt.trim()) {
+      body.system = [
+        {
+          type: 'text',
+          text: systemPrompt,
+          cache_control: { type: 'ephemeral' },
+        },
+      ];
+    }
+  } else if (systemPrompt.trim()) {
     body.system = systemPrompt;
   }
 
@@ -111,6 +135,7 @@ export async function streamAnthropic(
 ): Promise<void> {
   const endpoint = resolveEndpoint(payload.profile.baseUrl);
   const cacheKey = `${endpoint}::${payload.profile.model.trim()}`;
+  const isDeepSeek = isDeepSeekAnthropic(payload.profile);
   let omitDisable = !payload.profile.thinkingEnabled && anthropicMandatoryThinkingCache.has(cacheKey);
   let allowNativeWebSearch =
     Boolean(payload.webSearch?.enabled && payload.webSearch?.native) &&
@@ -119,10 +144,20 @@ export async function streamAnthropic(
     (m) => m.role === 'user' && Array.isArray(m.images) && m.images.length > 0,
   );
   let allowImages = payloadHasImages && !anthropicVisionUnsupportedCache.has(cacheKey);
+  let cacheMode: AnthropicCacheMode = isDeepSeek
+    ? 'none'
+    : (anthropicCacheModeMap.get(cacheKey) ?? 'auto');
 
   let res: Response | null = null;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const reqBody = buildBody(payload, true, omitDisable, allowNativeWebSearch, allowImages);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const reqBody = buildBody(
+      payload,
+      true,
+      omitDisable,
+      allowNativeWebSearch,
+      allowImages,
+      cacheMode,
+    );
     const current = await fetch(endpoint, {
       method: 'POST',
       headers: buildHeaders(payload.profile),
@@ -130,11 +165,23 @@ export async function streamAnthropic(
       signal,
     });
     if (current.ok) {
+      if (!isDeepSeek && cacheMode !== 'auto') {
+        anthropicCacheModeMap.set(cacheKey, cacheMode);
+      }
       res = current;
       break;
     }
 
     const message = await extractErrorMessage(current);
+    if (
+      current.status === 400 &&
+      cacheMode !== 'none' &&
+      /cache_control|ephemeral|extra inputs|unknown field|not permitted|unexpected/i.test(message)
+    ) {
+      cacheMode = cacheMode === 'auto' ? 'system-block' : 'none';
+      anthropicCacheModeMap.set(cacheKey, cacheMode);
+      continue;
+    }
     if (
       current.status === 400 &&
       allowImages &&
@@ -180,6 +227,39 @@ export async function streamAnthropic(
 
   let inputTokens: number | undefined;
   let outputTokens: number | undefined;
+  let cachedInputTokens: number | undefined;
+
+  const applyAnthropicUsage = (usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_creation_input_tokens?: number;
+    cache_read_input_tokens?: number;
+  }) => {
+    if (!usage) return;
+    const hasInputParts =
+      typeof usage.input_tokens === 'number' ||
+      typeof usage.cache_creation_input_tokens === 'number' ||
+      typeof usage.cache_read_input_tokens === 'number';
+    if (hasInputParts) {
+      const totalIn =
+        (usage.input_tokens || 0) +
+        (usage.cache_creation_input_tokens || 0) +
+        (usage.cache_read_input_tokens || 0);
+      if (totalIn > 0) inputTokens = totalIn;
+    }
+    if (typeof usage.cache_read_input_tokens === 'number' && usage.cache_read_input_tokens > 0) {
+      cachedInputTokens = usage.cache_read_input_tokens;
+    }
+    if (typeof usage.output_tokens === 'number' && usage.output_tokens > 0) {
+      outputTokens = usage.output_tokens;
+    }
+    if (inputTokens || outputTokens || cachedInputTokens) {
+      onEvent({
+        type: 'usage',
+        usage: { inputTokens, outputTokens, cachedInputTokens },
+      });
+    }
+  };
 
   for await (const msg of parseSSEStream(res.body, signal)) {
     let parsed: Record<string, unknown>;
@@ -192,11 +272,17 @@ export async function streamAnthropic(
     const eventType = (parsed.type as string | undefined) || msg.event;
 
     if (eventType === 'message_start') {
-      const messageObj = parsed.message as { usage?: { input_tokens?: number } } | undefined;
-      if (messageObj?.usage?.input_tokens) {
-        inputTokens = messageObj.usage.input_tokens;
-        onEvent({ type: 'usage', usage: { inputTokens, outputTokens } });
-      }
+      const messageObj = parsed.message as
+        | {
+            usage?: {
+              input_tokens?: number;
+              output_tokens?: number;
+              cache_creation_input_tokens?: number;
+              cache_read_input_tokens?: number;
+            };
+          }
+        | undefined;
+      applyAnthropicUsage(messageObj?.usage);
     } else if (eventType === 'content_block_start') {
       const block = parsed.content_block as
         | {
@@ -260,13 +346,14 @@ export async function streamAnthropic(
       }
     } else if (eventType === 'message_delta') {
       const usage = parsed.usage as
-        | { input_tokens?: number; output_tokens?: number }
+        | {
+            input_tokens?: number;
+            output_tokens?: number;
+            cache_creation_input_tokens?: number;
+            cache_read_input_tokens?: number;
+          }
         | undefined;
-      if (usage?.input_tokens || usage?.output_tokens) {
-        if (usage.input_tokens) inputTokens = usage.input_tokens;
-        if (usage.output_tokens) outputTokens = usage.output_tokens;
-        onEvent({ type: 'usage', usage: { inputTokens, outputTokens } });
-      }
+      applyAnthropicUsage(usage);
     } else if (eventType === 'error') {
       const errObj = parsed.error as { message?: string } | undefined;
       onEvent({

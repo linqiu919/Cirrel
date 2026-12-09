@@ -8,6 +8,7 @@ import {
 import type {
   AppSettings,
   ChatMessage,
+  DisplayMode,
   FetchModelsResult,
   LLMChatMessage,
   LLMImageAttachment,
@@ -35,7 +36,6 @@ import {
   localizePromptDisplay,
   resolveUILocale,
 } from '../../src/lib/i18n';
-import { INTELLIGENT_UI_TURN_REMINDER } from '../../src/lib/iui';
 import {
   buildSystemPromptWithContext,
   extractFollowUps,
@@ -88,10 +88,37 @@ function mapSummaryLanguageToCode(lang: string): string {
 }
 
 export default function App() {
+  const { isFloatingMode, pinnedTabId, initialWindowId } = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    const floating = params.get('mode') === 'floating';
+    const rawTabId = Number(params.get('tabId'));
+    const rawWindowId = Number(params.get('windowId'));
+    return {
+      isFloatingMode: floating,
+      pinnedTabId: floating && Number.isFinite(rawTabId) && rawTabId > 0 ? rawTabId : undefined,
+      initialWindowId:
+        floating && Number.isFinite(rawWindowId) && rawWindowId > 0 ? rawWindowId : undefined,
+    };
+  }, []);
+  const currentWindowIdRef = useRef<number | undefined>(initialWindowId);
+
+  useEffect(() => {
+    if (currentWindowIdRef.current) return;
+    chrome.windows
+      ?.getCurrent()
+      .then((win) => {
+        if (typeof win?.id === 'number' && win.id > 0) {
+          currentWindowIdRef.current = win.id;
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'providers' | 'prompts' | 'general'>('providers');
+  const [floatingExpanded, setFloatingExpanded] = useState(false);
 
   const [pageContext, setPageContext] = useState<PageContext | null>(null);
   const [extracting, setExtracting] = useState(false);
@@ -166,14 +193,19 @@ export default function App() {
   );
 
   const pushToast = useCallback((type: ToastType, title: string, description?: string) => {
-    const item: ToastItem = {
-      id: `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      type,
-      title,
-      description,
-      createdAt: Date.now(),
-    };
-    setToasts((prev) => [...prev.slice(-4), item]);
+    const now = Date.now();
+    setToasts((prev) => {
+      // Collapse duplicate consecutive notifications (wxad Spross Message same-category dedupe)
+      const deduped = prev.filter((item) => !(item.type === type && item.title === title));
+      const item: ToastItem = {
+        id: `toast-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        type,
+        title,
+        description,
+        createdAt: now,
+      };
+      return [...deduped.slice(-4), item];
+    });
   }, []);
 
   const dismissToast = useCallback((id: string) => {
@@ -359,6 +391,8 @@ export default function App() {
                   usage: {
                     inputTokens: event.usage.inputTokens ?? m.usage?.inputTokens,
                     outputTokens: event.usage.outputTokens ?? m.usage?.outputTokens,
+                    cachedInputTokens:
+                      event.usage.cachedInputTokens ?? m.usage?.cachedInputTokens,
                   },
                 }
               : m,
@@ -795,23 +829,22 @@ export default function App() {
             const withSearch = webSearchContextBlock ? `${m.content}${webSearchContextBlock}` : m.content;
             return {
               role: m.role,
-              content: effectiveIntelligentUI
-                ? `${withSearch}${INTELLIGENT_UI_TURN_REMINDER}`
-                : withSearch,
+              content: withSearch,
               images: attachedImages.length > 0 ? attachedImages : undefined,
             };
           }
           return { role: m.role, content: m.content };
         });
 
+      // Keep systemPrompt byte-identical across turns (same webSearch & page flags)
+      // so OpenAI / DeepSeek / Gemini / Claude prompt prefix caching hits reliably.
       const systemPrompt = buildSystemPromptWithContext(
         opts.overrideSystem || curSettings.globalSystemPrompt,
         page,
         curSettings.summaryLanguage,
         !opts.embeddedContent,
         effectiveIntelligentUI,
-        shouldEnableNativeSearch || Boolean(webSearchContextBlock),
-        attachedImages.length,
+        effectiveWebSearchEnabled && searchRoute.mode !== 'unconfigured',
       );
 
       const port = ensurePort();
@@ -951,16 +984,18 @@ export default function App() {
       setSettingsLoaded(true);
 
       let forceSummarize = false;
-      let targetTabId: number | undefined;
+      let targetTabId: number | undefined = pinnedTabId;
       try {
         const sessionData = await chrome.storage.session?.get('zephyr:pendingCommand');
         const pending = sessionData?.['zephyr:pendingCommand'] as
           | { type?: string; tabId?: number; timestamp?: number }
           | undefined;
         if (pending && pending.type === 'SUMMARIZE' && Date.now() - (pending.timestamp || 0) < 6000) {
-          forceSummarize = true;
-          targetTabId = pending.tabId;
-          await chrome.storage.session?.remove('zephyr:pendingCommand');
+          if (!pinnedTabId || !pending.tabId || pending.tabId === pinnedTabId) {
+            forceSummarize = true;
+            targetTabId = pinnedTabId ?? pending.tabId;
+            await chrome.storage.session?.remove('zephyr:pendingCommand');
+          }
         }
       } catch {
         // ignore
@@ -977,26 +1012,70 @@ export default function App() {
       mounted = false;
       unsub();
     };
-  }, [extractAndSyncTab]);
+  }, [extractAndSyncTab, pinnedTabId]);
 
-  // Listen to shortcut command while side panel is already open
+  // Listen to shortcut command while side panel or floating window is already open
   useEffect(() => {
     const onMessage = (message: { type?: string; tabId?: number }) => {
       if (message?.type === 'ZEPHYR_COMMAND_SUMMARIZE') {
-        extractAndSyncTab({ tabId: message.tabId, forceSummarize: true, ignoreCache: true });
+        if (pinnedTabId && message.tabId && message.tabId !== pinnedTabId) return;
+        extractAndSyncTab({
+          tabId: pinnedTabId ?? message.tabId,
+          forceSummarize: true,
+          ignoreCache: true,
+        });
       }
     };
     chrome.runtime.onMessage.addListener(onMessage);
     return () => chrome.runtime.onMessage.removeListener(onMessage);
-  }, [extractAndSyncTab]);
+  }, [extractAndSyncTab, pinnedTabId]);
+
+  // Close centered floating modal on Esc (when settings drawer is closed)
+  const handleCloseFloating = useCallback(() => {
+    if (!isFloatingMode) return;
+    try {
+      window.parent.postMessage({ type: 'ZEPHYR_CLOSE_FLOATING' }, '*');
+    } catch {
+      // ignore
+    }
+  }, [isFloatingMode]);
+
+  const handleToggleFloatingExpanded = useCallback(() => {
+    if (!isFloatingMode) return;
+    setFloatingExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.parent.postMessage({ type: 'ZEPHYR_SET_FLOATING_EXPANDED', expanded: next }, '*');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [isFloatingMode]);
+
+  useEffect(() => {
+    if (!isFloatingMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        return;
+      }
+      handleCloseFloating();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFloatingMode, settingsOpen, handleCloseFloating]);
 
   // Tab switch / navigation awareness (including SPA URL changes on Bilibili & YouTube)
   useEffect(() => {
     let debounceTimer: number | undefined;
 
     const handleTabChange = async (tabId: number) => {
+      if (isFloatingMode && pinnedTabId && tabId !== pinnedTabId) return;
       const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-      if (!tab?.active || !tab.url) return;
+      if (!tab?.url) return;
+      if (!isFloatingMode && !tab.active) return;
       const curPage = pageRef.current;
       if (
         curPage &&
@@ -1034,11 +1113,13 @@ export default function App() {
     };
 
     const onActivated = (info: chrome.tabs.OnActivatedInfo) => {
+      if (isFloatingMode) return;
       scheduleTabChange(info.tabId, 0);
     };
 
     const onUpdated = (tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => {
-      if (!tab.active || !tab.url) return;
+      if (isFloatingMode && pinnedTabId && tabId !== pinnedTabId) return;
+      if ((!isFloatingMode && !tab.active) || !tab.url) return;
       if (changeInfo.status === 'complete') {
         scheduleTabChange(tabId, 120);
       } else if (changeInfo.url) {
@@ -1056,7 +1137,7 @@ export default function App() {
       chrome.tabs.onActivated.removeListener(onActivated);
       chrome.tabs.onUpdated.removeListener(onUpdated);
     };
-  }, [extractAndSyncTab]);
+  }, [extractAndSyncTab, isFloatingMode, pinnedTabId]);
 
   const handleSeekVideo = useCallback(
     async (seconds: number) => {
@@ -1363,6 +1444,82 @@ export default function App() {
     [handleUpdateSettings, pushToast],
   );
 
+  const handleChangeDisplayMode = useCallback(
+    (nextMode: DisplayMode) => {
+      const cur = settingsRef.current;
+      const openOptions: chrome.sidePanel.OpenOptions | null =
+        nextMode === 'sidepanel' && isFloatingMode
+          ? currentWindowIdRef.current
+            ? { windowId: currentWindowIdRef.current }
+            : pinnedTabId
+              ? { tabId: pinnedTabId }
+              : null
+          : null;
+
+      // IMPORTANT: Call chrome.sidePanel.open() synchronously BEFORE any await
+      // so Chrome preserves the user click gesture.
+      const sidePanelOpenPromise = openOptions
+        ? chrome.sidePanel.open(openOptions)
+        : null;
+
+      if (cur.displayMode !== nextMode) {
+        handleUpdateSettings({ ...cur, displayMode: nextMode });
+      }
+
+      if (nextMode === 'sidepanel' && isFloatingMode) {
+        chrome.sidePanel
+          .setPanelBehavior({ openPanelOnActionClick: true })
+          .catch(() => {});
+        if (sidePanelOpenPromise) {
+          sidePanelOpenPromise
+            .then(() => {
+              handleCloseFloating();
+            })
+            .catch(() => {
+              pushToast(
+                'info',
+                t('已切换为侧边栏模式', 'Switched to Side Panel'),
+                t('点击扩展图标或按快捷键即可打开侧边栏', 'Click the icon or shortcut to open'),
+              );
+            });
+        } else {
+          handleCloseFloating();
+        }
+        return;
+      }
+
+      if (nextMode === 'floating' && !isFloatingMode) {
+        chrome.runtime
+          .sendMessage({
+            type: 'ZEPHYR_OPEN_FLOATING_NOW',
+            tabId: pageRef.current?.tabId,
+          })
+          .then((res: { ok?: boolean } | undefined) => {
+            if (res?.ok) {
+              window.close();
+            } else {
+              pushToast(
+                'info',
+                t('已切换为居中悬浮模式', 'Switched to Centered Modal'),
+                t(
+                  '当前为受限页面暂留侧边栏，切换到普通网页后点击图标即居中弹出',
+                  'Restricted page stays in side panel; opens centered on regular pages',
+                ),
+              );
+            }
+          })
+          .catch(() => {
+            pushToast(
+              'info',
+              t('已切换为居中悬浮模式', 'Switched to Centered Modal'),
+              t('下次点击图标或快捷键即生效', 'Takes effect on next open'),
+            );
+          });
+      }
+    },
+    [handleCloseFloating, handleUpdateSettings, isFloatingMode, pinnedTabId, pushToast, t],
+  );
+
   const handleSaveOverrideToProfile = () => {
     const nextProfiles = settings.profiles.map((p) => {
       if (p.id !== activeProfile.id) return p;
@@ -1413,7 +1570,9 @@ export default function App() {
         extracting={extracting}
         hasMessages={messages.length > 0}
         pendingTab={pendingTab}
-        onRefresh={() => extractAndSyncTab({ ignoreCache: true, forceSummarize: false })}
+        onRefresh={() =>
+          extractAndSyncTab({ tabId: pinnedTabId, ignoreCache: true, forceSummarize: false })
+        }
         onClearChat={handleClearChat}
         onOpenPrompts={() => {
           setSettingsTab('prompts');
@@ -1432,6 +1591,9 @@ export default function App() {
         }
         onDismissPendingTab={() => setPendingTab(null)}
         onSeekVideo={isVideoPage ? handleSeekVideo : undefined}
+        floatingExpanded={isFloatingMode ? floatingExpanded : undefined}
+        onToggleFloatingExpanded={isFloatingMode ? handleToggleFloatingExpanded : undefined}
+        onCloseFloating={isFloatingMode ? handleCloseFloating : undefined}
       />
 
       {/* Main Scrollable Area */}
@@ -1701,6 +1863,7 @@ export default function App() {
         initialTab={settingsTab}
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={handleSettingsDrawerUpdate}
+        onChangeDisplayMode={handleChangeDisplayMode}
         onNotify={pushToast}
       />
     </div>

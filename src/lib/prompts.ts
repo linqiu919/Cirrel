@@ -92,7 +92,6 @@ export function buildSystemPromptWithContext(
   includePageContent: boolean,
   intelligentUIEnabled = false,
   webSearchEnabled = false,
-  attachedImageCount = 0,
 ): string {
   const sections: string[] = [
     baseSystemPrompt.trim(),
@@ -100,9 +99,9 @@ export function buildSystemPromptWithContext(
   ];
 
   const hasText = Boolean(page && !page.restricted && page.content.trim());
-  const hasImages = attachedImageCount > 0;
+  const hasPageImages = Boolean(page && !page.restricted && page.images && page.images.length > 0);
 
-  if (page && includePageContent && !page.restricted && (hasText || hasImages)) {
+  if (page && includePageContent && !page.restricted && (hasText || hasPageImages)) {
     const isVideo = page.contentType === 'video' && Boolean(page.video);
 
     if (isVideo && page.video) {
@@ -145,9 +144,7 @@ export function buildSystemPromptWithContext(
         `讨论标题：${page.title}`,
         `页面链接：${page.url}`,
         page.discussion.opAuthor ? `发帖人 / 楼主：@${page.discussion.opAuthor}` : '',
-        `内容构成：主帖 ${page.discussion.opParagraphCount} 段 + 用户评论 ${page.discussion.commentCount} 条${
-          hasImages ? ` + 附带 ${attachedImageCount} 张正文图片` : ''
-        }`,
+        `内容构成：主帖 ${page.discussion.opParagraphCount} 段 + 用户评论 ${page.discussion.commentCount} 条`,
         page.truncated ? '说明：讨论较长，部分靠后评论已按上限截断。' : '',
       ].filter(Boolean);
 
@@ -160,6 +157,11 @@ export function buildSystemPromptWithContext(
           '  2. 按立场或高频话题归纳代表性评论内容（含实测反馈、补充方案、质疑理由或不同观点），并在句末标注对应评论的段落角标 [n] 以便点击跳转核对；',
           '  3. 若评论区对主帖内容存在关键补充、辟谣或反转，请重点突出标明。',
           '- 若启用了 Intelligent UI，可优先结合 `proscons`（正反观点/支持与质疑）或 `tabs`（按立场/主题切换查看评论要点）直观呈现评论风向。',
+          ...(hasPageImages
+            ? [
+                '- 若用户消息中随附了帖子核心图片/截图，请务必结合图片中的文字、数据与界面细节一并分析。',
+              ]
+            : []),
           '',
           '--- 当前浏览讨论帖上下文 ---',
           ...metaLines,
@@ -179,9 +181,9 @@ export function buildSystemPromptWithContext(
       sections.push(
         [
           '补充规则：若网页中包含用户评论或社区回复，请明确区分原文内容与评论区的核心反馈及观点方向。',
-          ...(hasImages
+          ...(hasPageImages
             ? [
-                `多模态图片说明：本次已一并附上该网页正文中的 ${attachedImageCount} 张核心图片/截图，请务必结合图片中的文字、图表、界面细节与网页正文一起完成完整总结与回答。`,
+                '多模态图片说明：若用户消息中随附了当前网页的核心图片/截图，请务必结合图片中的文字、图表、界面细节与网页正文一起完成完整总结与回答。',
               ]
             : []),
           '',

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
   Copy,
@@ -15,6 +15,7 @@ import {
   Globe,
   ExternalLink,
   ChevronDown,
+  Info,
 } from 'lucide-react';
 import type { ChatMessage, PageParagraph } from '../types';
 import { extractDomain } from '../lib/webSearch';
@@ -24,7 +25,7 @@ import {
   messageToCleanMarkdown,
   parseMessageSegments,
 } from '../lib/iui';
-import { LIST_ITEM_VARIANTS } from '../lib/motion';
+import { EASE_FUNCTIONAL, LIST_ITEM_VARIANTS, POPOVER_VARIANTS } from '../lib/motion';
 import { localizePromptNameById, useI18n } from '../lib/i18n';
 import { formatTimestamp, parseTimestampToSeconds } from '../lib/extractors/common';
 import { PixelLoader } from './PixelLoader';
@@ -265,6 +266,7 @@ export function StreamingMessage({
   const [copied, setCopied] = useState(false);
   const [showPlainText, setShowPlainText] = useState(false);
   const [expandWebSources, setExpandWebSources] = useState(false);
+  const [showTelemetry, setShowTelemetry] = useState(false);
 
   const paragraphMap = useMemo(() => {
     const map = new Map<number, PageParagraph>();
@@ -400,6 +402,20 @@ export function StreamingMessage({
     message.usage && (message.usage.inputTokens || message.usage.outputTokens)
       ? (message.usage.inputTokens || 0) + (message.usage.outputTokens || 0)
       : undefined;
+  const cachedTokens =
+    message.usage?.cachedInputTokens && message.usage.cachedInputTokens > 0
+      ? message.usage.cachedInputTokens
+      : undefined;
+  const cacheHitPct =
+    cachedTokens && message.usage?.inputTokens && message.usage.inputTokens > 0
+      ? Math.min(100, Math.round((cachedTokens / message.usage.inputTokens) * 100))
+      : undefined;
+  const hasTelemetry = Boolean(
+    message.modelLabel ||
+      totalTokens !== undefined ||
+      cachedTokens !== undefined ||
+      message.durationMs !== undefined,
+  );
 
   const handleCopy = () => {
     onCopy(plainMarkdown);
@@ -569,51 +585,75 @@ export function StreamingMessage({
             />
           </button>
 
-          {expandWebSources && (
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {webSources.map((src, sIdx) => {
-                const domain = src.siteName || extractDomain(src.url);
-                return (
-                  <a
-                    key={`${src.url}-${sIdx}`}
-                    href={src.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    title={src.snippet ? `${src.title}\n${src.snippet}` : src.title}
-                    className="fm-pressable inline-flex items-center gap-1.5 max-w-full px-2 py-1 rounded-[7px] border text-[11.5px] hover:bg-[var(--bg-subtle)] transition-colors"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-subtle)',
-                      color: 'var(--text-secondary)',
-                    }}
-                  >
-                    <span
-                      className="font-mono-tabular text-[10px] font-semibold px-1 py-[0.5px] rounded shrink-0"
-                      style={{
-                        backgroundColor: 'var(--bg-subtle)',
-                        color: 'var(--text-muted)',
-                      }}
-                    >
-                      {sIdx + 1}
-                    </span>
-                    <span
-                      className="truncate max-w-[160px]"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {src.title}
-                    </span>
-                    <span
-                      className="text-[10.5px] truncate max-w-[90px] shrink-0"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {domain}
-                    </span>
-                    <ExternalLink strokeWidth={1.75} className="w-3 h-3 shrink-0 opacity-60" />
-                  </a>
-                );
-              })}
-            </div>
-          )}
+          <AnimatePresence initial={false}>
+            {expandWebSources && (
+              <motion.div
+                key="web-sources-list"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{
+                  height: 'auto',
+                  opacity: 1,
+                  transition: {
+                    height: { duration: 0.2, ease: EASE_FUNCTIONAL },
+                    opacity: { duration: 0.16, delay: 0.04 },
+                  },
+                }}
+                exit={{
+                  height: 0,
+                  opacity: 0,
+                  transition: {
+                    opacity: { duration: 0.1 },
+                    height: { duration: 0.16, delay: 0.04, ease: EASE_FUNCTIONAL },
+                  },
+                }}
+                className="overflow-hidden"
+              >
+                <div className="pt-2 flex flex-wrap gap-1.5">
+                  {webSources.map((src, sIdx) => {
+                    const domain = src.siteName || extractDomain(src.url);
+                    return (
+                      <a
+                        key={`${src.url}-${sIdx}`}
+                        href={src.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={src.snippet ? `${src.title}\n${src.snippet}` : src.title}
+                        className="fm-pressable inline-flex items-center gap-1.5 max-w-full px-2 py-1 rounded-[7px] border text-[11.5px] hover:bg-[var(--bg-subtle)] transition-colors"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <span
+                          className="font-mono-tabular text-[10px] font-semibold px-1 py-[0.5px] rounded shrink-0"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            color: 'var(--text-muted)',
+                          }}
+                        >
+                          {sIdx + 1}
+                        </span>
+                        <span
+                          className="truncate max-w-[160px]"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {src.title}
+                        </span>
+                        <span
+                          className="text-[10.5px] truncate max-w-[90px] shrink-0"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {domain}
+                        </span>
+                        <ExternalLink strokeWidth={1.75} className="w-3 h-3 shrink-0 opacity-60" />
+                      </a>
+                    );
+                  })}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       )}
 
@@ -670,15 +710,105 @@ export function StreamingMessage({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 text-[11.5px] font-mono-tabular min-w-0 truncate">
-            {message.modelLabel && (
-              <span className="truncate max-w-[100px]">{message.modelLabel}</span>
-            )}
-            {totalTokens !== undefined && <span>· {totalTokens.toLocaleString()} tok</span>}
-            {message.durationMs !== undefined && (
-              <span>· {(message.durationMs / 1000).toFixed(1)}s</span>
-            )}
-          </div>
+          {hasTelemetry && (
+            <div
+              className="relative shrink-0"
+              onMouseEnter={() => setShowTelemetry(true)}
+              onMouseLeave={() => setShowTelemetry(false)}
+            >
+              <button
+                type="button"
+                onClick={() => setShowTelemetry((v) => !v)}
+                onFocus={() => setShowTelemetry(true)}
+                onBlur={() => setShowTelemetry(false)}
+                aria-label={t('查看调用统计', 'View generation stats')}
+                className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                style={{
+                  color: showTelemetry ? 'var(--text-primary)' : 'var(--text-muted)',
+                  backgroundColor: showTelemetry ? 'var(--bg-subtle)' : 'transparent',
+                }}
+              >
+                <Info strokeWidth={1.75} className="w-3.5 h-3.5 shrink-0" />
+              </button>
+
+              <AnimatePresence>
+                {showTelemetry && (
+                  <motion.div
+                    key="telemetry-popover"
+                    role="tooltip"
+                    variants={POPOVER_VARIANTS}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    className="origin-bottom-right absolute right-0 bottom-full mb-1.5 z-30 min-w-[204px] rounded-[10px] border px-3 py-2 text-[11.5px] space-y-1.5 pointer-events-none"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-strong)',
+                      boxShadow: 'var(--shadow-popover)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                  {message.modelLabel && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span style={{ color: 'var(--text-muted)' }}>{t('模型', 'Model')}</span>
+                      <span
+                        className="font-mono-tabular font-medium truncate max-w-[140px]"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {message.modelLabel}
+                      </span>
+                    </div>
+                  )}
+                  {totalTokens !== undefined && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span style={{ color: 'var(--text-muted)' }}>{t('总用量', 'Total')}</span>
+                      <span
+                        className="font-mono-tabular font-medium"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {totalTokens.toLocaleString()} tok
+                      </span>
+                    </div>
+                  )}
+                  {message.usage?.inputTokens !== undefined && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        {t('输入 / 输出', 'In / Out')}
+                      </span>
+                      <span className="font-mono-tabular">
+                        {message.usage.inputTokens.toLocaleString()} /{' '}
+                        {(message.usage.outputTokens || 0).toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  {cachedTokens !== undefined && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span style={{ color: 'var(--text-muted)' }}>{t('缓存命中', 'Cache Hit')}</span>
+                      <span
+                        className="font-mono-tabular font-medium"
+                        style={{ color: 'var(--success)' }}
+                      >
+                        {cachedTokens.toLocaleString()} tok
+                        {cacheHitPct !== undefined ? ` (${cacheHitPct}%)` : ''}
+                      </span>
+                    </div>
+                  )}
+                  {message.durationMs !== undefined && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span style={{ color: 'var(--text-muted)' }}>{t('耗时', 'Latency')}</span>
+                      <span
+                        className="font-mono-tabular"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {(message.durationMs / 1000).toFixed(1)}s
+                      </span>
+                    </div>
+                  )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          )}
         </div>
       )}
     </motion.div>

@@ -117,6 +117,7 @@ export async function loadSettings(): Promise<AppSettings> {
   const resolved: AppSettings = {
     ...DEFAULT_SETTINGS,
     ...stored,
+    displayMode: stored.displayMode === 'floating' ? 'floating' : 'sidepanel',
     profiles,
     activeProfileId,
     contextMaxChars,
@@ -157,6 +158,7 @@ export function subscribeSettings(listener: (next: AppSettings) => void): () => 
     listener({
       ...DEFAULT_SETTINGS,
       ...stored,
+      displayMode: stored.displayMode === 'floating' ? 'floating' : 'sidepanel',
       profiles,
       activeProfileId,
       contextMaxChars,

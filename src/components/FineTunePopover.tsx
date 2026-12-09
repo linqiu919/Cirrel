@@ -48,7 +48,7 @@ export function FineTunePopover({
       initial="initial"
       animate="animate"
       exit="exit"
-      className="absolute bottom-full right-0 mb-2 w-[276px] rounded-[12px] border p-3 z-30"
+      className="origin-bottom-right absolute bottom-full right-0 mb-2 w-[276px] rounded-[12px] border p-3 z-30"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-strong)',
@@ -192,13 +192,13 @@ export function FineTunePopover({
                 thinkingEnabled: !thinkingEnabled,
               })
             }
-            className="relative w-8 h-[18px] rounded-full transition-colors cursor-pointer"
+            className="fm-switch fm-switch-sm relative w-8 h-[18px] rounded-full cursor-pointer"
             style={{
               backgroundColor: thinkingEnabled ? 'var(--switch-on-bg)' : 'var(--switch-off-bg)',
             }}
           >
             <span
-              className="block w-3.5 h-3.5 rounded-full shadow transition-transform"
+              className="fm-switch-thumb block w-3.5 h-3.5 rounded-full shadow"
               style={{
                 backgroundColor: thinkingEnabled
                   ? 'var(--switch-on-thumb)'

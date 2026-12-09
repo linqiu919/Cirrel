@@ -364,15 +364,31 @@ export function PromptBar({
         borderColor: 'var(--border-subtle)',
       }}
     >
-      {/* Cross-protocol switch guard banner */}
-      <AnimatePresence>
+      {/* Cross-protocol switch guard banner (staggered height/opacity Functional Motion) */}
+      <AnimatePresence initial={false}>
         {pendingProtocolSwitch && (
           <motion.div
             key="protocol-switch-guard"
-            variants={POPOVER_VARIANTS}
-            initial="initial"
-            animate="animate"
-            exit="exit"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{
+              height: 'auto',
+              opacity: 1,
+              transition: {
+                height: { duration: 0.2, ease: [0.16, 1, 0.3, 1] },
+                opacity: { duration: 0.16, delay: 0.04 },
+              },
+            }}
+            exit={{
+              height: 0,
+              opacity: 0,
+              transition: {
+                opacity: { duration: 0.11 },
+                height: { duration: 0.18, delay: 0.04, ease: [0.16, 1, 0.3, 1] },
+              },
+            }}
+            className="overflow-hidden"
+          >
+          <div
             className="mb-2 rounded-[11px] border px-3 py-2.5 space-y-2"
             style={{
               backgroundColor: 'var(--bg-surface)',
@@ -431,6 +447,7 @@ export function PromptBar({
                 {t('从头开始并切换', 'Start fresh & switch')}
               </button>
             </div>
+          </div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -445,7 +462,7 @@ export function PromptBar({
             initial="initial"
             animate="animate"
             exit="exit"
-            className="absolute bottom-full left-0 right-0 mb-2 rounded-[12px] border overflow-hidden z-30"
+            className="origin-bottom-left absolute bottom-full left-0 right-0 mb-2 rounded-[12px] border overflow-hidden z-30"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-strong)',
@@ -465,7 +482,7 @@ export function PromptBar({
               </span>
             </div>
 
-            <div className="max-h-[220px] overflow-y-auto p-1">
+            <div className="max-h-[min(220px,38vh)] overflow-y-auto p-1">
               {filteredPrompts.length === 0 ? (
                 <div
                   className="px-3 py-4 text-center text-[12px]"
@@ -544,7 +561,7 @@ export function PromptBar({
             initial="initial"
             animate="animate"
             exit="exit"
-            className="absolute bottom-full left-0 mb-2 w-[280px] max-w-full rounded-[12px] border overflow-hidden z-30"
+            className="origin-bottom-left absolute bottom-full left-0 mb-2 w-[280px] max-w-full rounded-[12px] border overflow-hidden z-30"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-strong)',
@@ -581,7 +598,7 @@ export function PromptBar({
               </div>
             )}
 
-            <div className="max-h-[260px] overflow-y-auto p-1.5 space-y-1.5">
+            <div className="max-h-[min(260px,42vh)] overflow-y-auto p-1.5 space-y-1.5">
               {modelGroups.length === 0 ? (
                 <div
                   className="px-3 py-4 text-center text-[12px]"
@@ -772,7 +789,7 @@ export function PromptBar({
                 initial="initial"
                 animate="animate"
                 exit="exit"
-                className="absolute bottom-full right-2.5 mb-1.5 w-[264px] max-w-[calc(100%-20px)] rounded-[12px] border p-3 z-30 space-y-2.5"
+                className="origin-bottom-right absolute bottom-full right-2.5 mb-1.5 w-[264px] max-w-[calc(100%-20px)] rounded-[12px] border p-3 z-30 space-y-2.5"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-strong)',

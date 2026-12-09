@@ -6,6 +6,8 @@ import {
   Globe,
   RefreshCw,
   Lock,
+  Maximize2,
+  Minimize2,
   ArrowRight,
   X,
   Trash2,
@@ -39,6 +41,9 @@ interface ContextCardProps {
   onSwitchToPendingTab: (autoSummarize: boolean) => void;
   onDismissPendingTab: () => void;
   onSeekVideo?: (seconds: number) => void;
+  floatingExpanded?: boolean;
+  onToggleFloatingExpanded?: () => void;
+  onCloseFloating?: () => void;
 }
 
 function formatSubtitleBadge(source: VideoSubtitleSource, isZh: boolean): string {
@@ -85,6 +90,9 @@ export function ContextCard({
   onSwitchToPendingTab,
   onDismissPendingTab,
   onSeekVideo,
+  floatingExpanded,
+  onToggleFloatingExpanded,
+  onCloseFloating,
 }: ContextCardProps) {
   const { isZh, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -359,6 +367,44 @@ export function ContextCard({
             >
               <Settings strokeWidth={1.8} className="w-[18px] h-[18px]" />
             </button>
+
+            {onToggleFloatingExpanded && (
+              <button
+                type="button"
+                onClick={onToggleFloatingExpanded}
+                title={
+                  floatingExpanded
+                    ? t('还原窗口大小', 'Restore window size')
+                    : t('扩大窗口', 'Expand window')
+                }
+                aria-label={
+                  floatingExpanded
+                    ? t('还原窗口大小', 'Restore window size')
+                    : t('扩大窗口', 'Expand window')
+                }
+                className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {floatingExpanded ? (
+                  <Minimize2 strokeWidth={1.8} className="w-[17px] h-[17px]" />
+                ) : (
+                  <Maximize2 strokeWidth={1.8} className="w-[17px] h-[17px]" />
+                )}
+              </button>
+            )}
+
+            {onCloseFloating && (
+              <button
+                type="button"
+                onClick={onCloseFloating}
+                title={t('关闭悬浮窗 (Esc)', 'Close floating window (Esc)')}
+                aria-label={t('关闭悬浮窗', 'Close floating window')}
+                className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <X strokeWidth={1.85} className="w-[18px] h-[18px]" />
+              </button>
+            )}
           </div>
         </div>
 

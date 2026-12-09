@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AppWindow,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -14,6 +15,7 @@ import {
   KeyRound,
   Monitor,
   Moon,
+  PanelRight,
   Pin,
   Plus,
   RefreshCw,
@@ -33,9 +35,11 @@ import {
 import type {
   AppSettings,
   ConnectionTestResult,
+  DisplayMode,
   FetchedModelItem,
   FetchModelsResult,
   LLMProtocol,
+  OpenAIApiMode,
   PromptTemplate,
   ProviderProfile,
   WebSearchProvider,
@@ -52,6 +56,7 @@ import {
   DEEPSEEK_PROTOCOL_URLS,
   DEFAULT_GLOBAL_SYSTEM_PROMPT,
   DEFAULT_MAX_OUTPUT_TOKENS,
+  DISPLAY_MODE_OPTIONS,
   FONT_SIZE_OPTIONS,
   LANGUAGE_OPTIONS,
   MAX_OUTPUT_TOKEN_PRESETS,
@@ -102,6 +107,7 @@ interface SettingsDrawerProps {
   initialTab?: 'providers' | 'prompts' | 'general';
   onClose: () => void;
   onUpdateSettings: (next: AppSettings) => void;
+  onChangeDisplayMode: (mode: DisplayMode) => void;
   onNotify: (type: 'info' | 'success' | 'error', title: string, description?: string) => void;
 }
 
@@ -113,6 +119,7 @@ export function SettingsDrawer({
   initialTab = 'providers',
   onClose,
   onUpdateSettings,
+  onChangeDisplayMode,
   onNotify,
 }: SettingsDrawerProps) {
   const { locale, isZh, t } = useI18n();
@@ -131,7 +138,7 @@ export function SettingsDrawer({
   const handleTestWebSearch = async (engine: 'exa' | 'tavily') => {
     const apiKey =
       engine === 'exa' ? settings.webSearch.exaApiKey : settings.webSearch.tavilyApiKey;
-    if (!apiKey.trim()) {
+    if (engine === 'tavily' && !apiKey.trim()) {
       onNotify(
         'info',
         t('请先填写 API Key', 'Enter an API Key first'),
@@ -699,7 +706,7 @@ export function SettingsDrawer({
           />
           <motion.div
             variants={DRAWER_VARIANTS}
-            className="relative w-full h-full flex flex-col overflow-hidden"
+            className="relative w-full max-w-[460px] h-full flex flex-col overflow-hidden"
             style={{
               backgroundColor: 'var(--bg-canvas)',
               boxShadow: 'var(--shadow-drawer)',
@@ -869,6 +876,9 @@ export function SettingsDrawer({
                                       }}
                                     >
                                       {PROTOCOL_META[p.protocol].shortLabel}
+                                      {p.protocol === 'openai' && p.openaiApiMode === 'responses'
+                                        ? ' · Responses'
+                                        : ''}
                                     </span>
                                     {active && (
                                       <span
@@ -1080,6 +1090,73 @@ export function SettingsDrawer({
                                           );
                                         })()}
                                       </div>
+
+                                      {/* OpenAI API Wire Mode (Chat Completions vs Responses API) */}
+                                      {draftProfile.protocol === 'openai' && (
+                                        <div className="space-y-1">
+                                          <div className="flex items-center justify-between gap-2">
+                                            <label
+                                              className="text-[11.5px] font-medium"
+                                              style={{ color: 'var(--text-secondary)' }}
+                                            >
+                                              {t('接口模式', 'API Mode')}
+                                            </label>
+                                            <span
+                                              className="text-[10.5px] font-mono-tabular"
+                                              style={{ color: 'var(--text-muted)' }}
+                                            >
+                                              {(draftProfile.openaiApiMode || 'chat') === 'responses'
+                                                ? 'POST /responses'
+                                                : 'POST /chat/completions'}
+                                            </span>
+                                          </div>
+                                          <div className="grid grid-cols-2 gap-1.5">
+                                            {(
+                                              [
+                                                {
+                                                  id: 'chat',
+                                                  label: 'Chat Completions',
+                                                },
+                                                {
+                                                  id: 'responses',
+                                                  label: 'Responses API',
+                                                },
+                                              ] as ReadonlyArray<{ id: OpenAIApiMode; label: string }>
+                                            ).map((opt) => {
+                                              const active =
+                                                (draftProfile.openaiApiMode || 'chat') === opt.id;
+                                              return (
+                                                <button
+                                                  key={opt.id}
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setTestResult(null);
+                                                    setDraftProfile({
+                                                      ...draftProfile,
+                                                      openaiApiMode: opt.id,
+                                                    });
+                                                  }}
+                                                  className="fm-pressable py-1.5 rounded-[8px] border text-[12px] cursor-pointer"
+                                                  style={{
+                                                    backgroundColor: active
+                                                      ? 'var(--accent-soft)'
+                                                      : 'var(--bg-surface)',
+                                                    borderColor: active
+                                                      ? 'var(--accent-border)'
+                                                      : 'var(--border-subtle)',
+                                                    color: active
+                                                      ? 'var(--text-primary)'
+                                                      : 'var(--text-secondary)',
+                                                    fontWeight: active ? 600 : 500,
+                                                  }}
+                                                >
+                                                  {opt.label}
+                                                </button>
+                                              );
+                                            })}
+                                          </div>
+                                        </div>
+                                      )}
 
                                       {/* Base URL */}
                                       <div className="space-y-1">
@@ -1640,7 +1717,7 @@ export function SettingsDrawer({
                                                   thinkingEnabled: !draftProfile.thinkingEnabled,
                                                 })
                                               }
-                                              className="relative w-8 h-[18px] rounded-full transition-colors cursor-pointer"
+                                              className="fm-switch fm-switch-sm relative w-8 h-[18px] rounded-full cursor-pointer"
                                               style={{
                                                 backgroundColor: draftProfile.thinkingEnabled
                                                   ? 'var(--switch-on-bg)'
@@ -1648,7 +1725,7 @@ export function SettingsDrawer({
                                               }}
                                             >
                                               <span
-                                                className="block w-3.5 h-3.5 rounded-full shadow transition-transform"
+                                                className="fm-switch-thumb block w-3.5 h-3.5 rounded-full shadow"
                                                 style={{
                                                   backgroundColor: draftProfile.thinkingEnabled
                                                     ? 'var(--switch-on-thumb)'
@@ -2246,6 +2323,61 @@ export function SettingsDrawer({
                       </div>
                     </div>
 
+                    {/* Display Mode (Side Panel default vs Centered Floating Modal) */}
+                    <div
+                      className="rounded-[10px] border p-3 space-y-2"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-semibold">
+                          {t('显示方式', 'Display Mode')}
+                        </span>
+                        <span
+                          className="text-[11px]"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {t('切换后立即生效', 'Switches immediately')}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {DISPLAY_MODE_OPTIONS.map((opt) => {
+                          const active = (settings.displayMode || 'sidepanel') === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => onChangeDisplayMode(opt.id)}
+                              className="fm-pressable inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[7px] text-[12px] border cursor-pointer"
+                              style={{
+                                backgroundColor: active
+                                  ? 'var(--accent-soft)'
+                                  : 'var(--bg-subtle)',
+                                borderColor: active ? 'var(--accent-border)' : 'transparent',
+                                color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                                fontWeight: active ? 600 : 500,
+                              }}
+                            >
+                              {opt.id === 'sidepanel' ? (
+                                <PanelRight strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <AppWindow strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>{isZh ? opt.label : opt.labelEn}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        {t(
+                          '默认使用浏览器侧边栏；切换为「居中悬浮」后将在网页中央弹出浮层（按 Esc 或点空白处关闭，受限页面自动回退侧边栏）。',
+                          'Side panel by default. Centered modal floats over the page (Esc or click backdrop to close; falls back to side panel on restricted pages).',
+                        )}
+                      </div>
+                    </div>
+
                     {/* Appearance / Theme Mode */}
                     <div
                       className="rounded-[10px] border p-3 space-y-2"
@@ -2417,8 +2549,8 @@ export function SettingsDrawer({
                           </div>
                           <div className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                             {t(
-                              '默认开启，可随时在输入栏 🌐 按钮开关；支持免费 Exa / Tavily 及模型原生联网',
-                              'Enabled by default (toggle via 🌐 in composer). Supports free Exa / Tavily & native search.',
+                              '默认开启，可随时在输入栏 🌐 按钮开关；支持 Exa 免 Key 免费检索、Tavily 及模型原生联网',
+                              'Enabled by default (toggle via 🌐 in composer). Supports keyless Exa, Tavily & native search.',
                             )}
                           </div>
                         </div>
@@ -2435,7 +2567,7 @@ export function SettingsDrawer({
                               },
                             })
                           }
-                          className="relative w-9 h-5 rounded-full transition-colors shrink-0 cursor-pointer"
+                          className="fm-switch relative w-9 h-5 rounded-full shrink-0 cursor-pointer"
                           style={{
                             backgroundColor: settings.webSearch.enabled
                               ? 'var(--switch-on-bg)'
@@ -2443,7 +2575,7 @@ export function SettingsDrawer({
                           }}
                         >
                           <span
-                            className="block w-4 h-4 rounded-full shadow transition-transform"
+                            className="fm-switch-thumb block w-4 h-4 rounded-full shadow"
                             style={{
                               backgroundColor: settings.webSearch.enabled
                                 ? 'var(--switch-on-thumb)'
@@ -2507,7 +2639,7 @@ export function SettingsDrawer({
                           <span style={{ color: 'var(--text-secondary)' }} className="font-medium">
                             Exa API Key{' '}
                             <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
-                              ({t('每月 $10 免费 · 免卡', '$10/mo free · no card')})
+                              ({t('可选 · 留空默认免 Key 免费', 'Optional · Keyless free by default')})
                             </span>
                           </span>
                           <a
@@ -2517,7 +2649,7 @@ export function SettingsDrawer({
                             className="inline-flex items-center gap-0.5 text-[11px] hover:underline shrink-0"
                             style={{ color: 'var(--text-primary)' }}
                           >
-                            <span>{t('免费获取', 'Get key')}</span>
+                            <span>{t('获取高额度 Key', 'Get key')}</span>
                             <ExternalLink strokeWidth={1.85} className="w-3 h-3" />
                           </a>
                         </div>
@@ -2532,7 +2664,10 @@ export function SettingsDrawer({
                                   webSearch: { ...settings.webSearch, exaApiKey: e.target.value },
                                 })
                               }
-                              placeholder="exa-..."
+                              placeholder={t(
+                                'exa-...（留空自动使用 Exa 免 Key 检索）',
+                                'exa-... (empty = keyless free Exa MCP)',
+                              )}
                               className="w-full rounded-[8px] border pl-2.5 pr-8 py-1.5 text-[12px] font-mono-tabular outline-none focus:border-[var(--accent-border)]"
                               style={{
                                 backgroundColor: 'var(--bg-canvas)',
@@ -2554,9 +2689,7 @@ export function SettingsDrawer({
                           </div>
                           <button
                             type="button"
-                            disabled={
-                              testingSearchEngine !== null || !settings.webSearch.exaApiKey.trim()
-                            }
+                            disabled={testingSearchEngine !== null}
                             onClick={() => handleTestWebSearch('exa')}
                             className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium hover:bg-[var(--bg-subtle)] shrink-0 cursor-pointer disabled:opacity-45"
                             style={{
@@ -2675,8 +2808,8 @@ export function SettingsDrawer({
 
                       <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                         {t(
-                          '外部搜索（Exa / Tavily）仅在手动追问时触发以节省额度；未填 Key 时，DeepSeek、Gemini 与 OpenRouter 会自动启用原生联网。所有密钥仅存于本机浏览器。',
-                          'External search (Exa / Tavily) runs on follow-up questions to conserve quota; without a key, DeepSeek, Gemini & OpenRouter fall back to native search. Keys stay strictly local.',
+                          '外部搜索（Exa / Tavily）仅在手动追问时触发以节省额度；自动策略下未填 Key 时，支持原生联网的模型优先走原生，其余模型自动走 Exa 免 Key 官方托管检索。所有密钥仅存于本机浏览器。',
+                          'External search runs on follow-up questions to conserve quota. In Auto mode without keys, native-search models use native search while other models automatically use keyless Exa MCP. Keys stay strictly local.',
                         )}
                       </div>
                     </div>
@@ -2710,7 +2843,7 @@ export function SettingsDrawer({
                             intelligentUIEnabled: !settings.intelligentUIEnabled,
                           })
                         }
-                        className="relative w-9 h-5 rounded-full transition-colors shrink-0 cursor-pointer"
+                        className="fm-switch relative w-9 h-5 rounded-full shrink-0 cursor-pointer"
                         style={{
                           backgroundColor: settings.intelligentUIEnabled
                             ? 'var(--switch-on-bg)'
@@ -2718,7 +2851,7 @@ export function SettingsDrawer({
                         }}
                       >
                         <span
-                          className="block w-4 h-4 rounded-full shadow transition-transform"
+                          className="fm-switch-thumb block w-4 h-4 rounded-full shadow"
                           style={{
                             backgroundColor: settings.intelligentUIEnabled
                               ? 'var(--switch-on-thumb)'
@@ -2760,7 +2893,7 @@ export function SettingsDrawer({
                             showThinkingTrace: !settings.showThinkingTrace,
                           })
                         }
-                        className="relative w-9 h-5 rounded-full transition-colors shrink-0 cursor-pointer"
+                        className="fm-switch relative w-9 h-5 rounded-full shrink-0 cursor-pointer"
                         style={{
                           backgroundColor: settings.showThinkingTrace
                             ? 'var(--switch-on-bg)'
@@ -2768,7 +2901,7 @@ export function SettingsDrawer({
                         }}
                       >
                         <span
-                          className="block w-4 h-4 rounded-full shadow transition-transform"
+                          className="fm-switch-thumb block w-4 h-4 rounded-full shadow"
                           style={{
                             backgroundColor: settings.showThinkingTrace
                               ? 'var(--switch-on-thumb)'
@@ -2791,7 +2924,7 @@ export function SettingsDrawer({
                     >
                       <div>
                         <div className="text-[12.5px] font-semibold">
-                          {t('打开侧边栏自动总结', 'Auto-Summarize on Open')}
+                          {t('打开面板自动总结', 'Auto-Summarize on Open')}
                         </div>
                         <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                           {t(
@@ -2810,7 +2943,7 @@ export function SettingsDrawer({
                             autoSummarizeOnOpen: !settings.autoSummarizeOnOpen,
                           })
                         }
-                        className="relative w-9 h-5 rounded-full transition-colors shrink-0 cursor-pointer"
+                        className="fm-switch relative w-9 h-5 rounded-full shrink-0 cursor-pointer"
                         style={{
                           backgroundColor: settings.autoSummarizeOnOpen
                             ? 'var(--switch-on-bg)'
@@ -2818,7 +2951,7 @@ export function SettingsDrawer({
                         }}
                       >
                         <span
-                          className="block w-4 h-4 rounded-full shadow transition-transform"
+                          className="fm-switch-thumb block w-4 h-4 rounded-full shadow"
                           style={{
                             backgroundColor: settings.autoSummarizeOnOpen
                               ? 'var(--switch-on-thumb)'
@@ -2937,7 +3070,7 @@ export function SettingsDrawer({
                         {(
                           [
                             {
-                              label: t('打开 / 关闭侧边栏', 'Toggle side panel'),
+                              label: t('打开 / 关闭面板', 'Toggle panel'),
                               keys: shortcuts.togglePanel,
                             },
                             {
@@ -3230,7 +3363,7 @@ export function SettingsDrawer({
                         onClick={() =>
                           setEditingPrompt({ ...editingPrompt, pinned: !editingPrompt.pinned })
                         }
-                        className="relative w-8 h-[18px] rounded-full transition-colors cursor-pointer"
+                        className="fm-switch fm-switch-sm relative w-8 h-[18px] rounded-full cursor-pointer"
                         style={{
                           backgroundColor: editingPrompt.pinned
                             ? 'var(--switch-on-bg)'
@@ -3238,7 +3371,7 @@ export function SettingsDrawer({
                         }}
                       >
                         <span
-                          className="block w-3.5 h-3.5 rounded-full shadow transition-transform"
+                          className="fm-switch-thumb block w-3.5 h-3.5 rounded-full shadow"
                           style={{
                             backgroundColor: editingPrompt.pinned
                               ? 'var(--switch-on-thumb)'

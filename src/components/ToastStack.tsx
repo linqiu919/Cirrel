@@ -45,8 +45,8 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
       <div className="relative w-full max-w-[380px] pointer-events-auto">
         <AnimatePresence initial={false}>
           {visible.map((toast, idx) => {
-            const depth = visible.length - 1 - idx; // 0 = front-most
-            const offsetY = hovered ? idx * 54 : depth * 8;
+            const depth = visible.length - 1 - idx; // 0 = front-most (newest)
+            const offsetY = hovered ? depth * 64 : depth * 8;
             const scale = hovered ? 1 : 1 - depth * 0.04;
             const opacity = hovered ? 1 : 1 - depth * 0.18;
 
