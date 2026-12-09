@@ -155,6 +155,22 @@ Load the extension in Chrome:
 
 ---
 
+## Friends & Community
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="https://linux.do/" target="_blank" rel="noopener noreferrer">
+        <img src="./docs/assets/linux-do.svg" alt="LINUX DO" width="44" height="44" /><br />
+        <strong>LINUX DO</strong>
+      </a><br />
+      <sub>Where possible begins · Tech &amp; AI Community</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Star History
 
 [![Star History Chart](https://api.star-history.com/svg?repos=linqiu919/Zephyr&type=Date)](https://www.star-history.com/#linqiu919/Zephyr&Date)
