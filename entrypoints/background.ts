@@ -35,9 +35,13 @@ function isRestrictedUrl(url?: string): boolean {
 
 /**
  * Runs inside the YouTube tab's MAIN world to read SPA-fresh player metadata
- * and caption track lists safely (verified against targetVideoId).
+ * and fetch non-WEB InnerTube caption tracks same-origin (so `Origin` is
+ * `https://www.youtube.com` instead of `chrome-extension://...`, avoiding 403).
+ * Must remain strictly self-contained (no module-scope closures).
  */
-function readYouTubeMainWorldSnapshot(targetVideoId: string): YouTubeMainWorldSnapshot {
+async function readYouTubeMainWorldSnapshot(
+  targetVideoId: string,
+): Promise<YouTubeMainWorldSnapshot> {
   const out: YouTubeMainWorldSnapshot = {};
   try {
     const w = window as unknown as {
@@ -90,6 +94,94 @@ function readYouTubeMainWorldSnapshot(targetVideoId: string): YouTubeMainWorldSn
     const apiKey = w.ytcfg?.get?.('INNERTUBE_API_KEY');
     if (typeof apiKey === 'string' && apiKey) {
       out.apiKey = apiKey;
+    }
+
+    // Same-origin InnerTube player fetch (IOS -> ANDROID, keyless & cookie-less)
+    // Returns non-PoToken-gated timedtext URLs without triggering extension-Origin 403.
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'www.youtube.com' || host === 'm.youtube.com' || host === 'youtube.com') {
+      const endpoint = `${window.location.origin}/youtubei/v1/player?prettyPrint=false`;
+      const clients = [
+        {
+          clientName: 'IOS',
+          clientVersion: '20.10.4',
+          deviceModel: 'iPhone16,2',
+          osName: 'iOS',
+          osVersion: '18.3.0',
+        },
+        {
+          clientName: 'ANDROID',
+          clientVersion: '20.10.38',
+          androidSdkVersion: 35,
+          osName: 'Android',
+          osVersion: '15',
+        },
+      ];
+
+      for (const client of clients) {
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 8000);
+        try {
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            credentials: 'omit',
+            signal: ctrl.signal,
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              videoId: targetVideoId,
+              context: {
+                client: {
+                  hl: 'en',
+                  gl: 'US',
+                  ...client,
+                },
+              },
+            }),
+          });
+          if (!res.ok) continue;
+          const json = (await res.json()) as {
+            videoDetails?: {
+              videoId?: string;
+              title?: string;
+              author?: string;
+              lengthSeconds?: string;
+              shortDescription?: string;
+            };
+            captions?: {
+              playerCaptionsTracklistRenderer?: {
+                captionTracks?: YouTubeMainWorldSnapshot['captionTracks'];
+              };
+            };
+          };
+          if (json?.videoDetails?.videoId && json.videoDetails.videoId !== targetVideoId) {
+            continue;
+          }
+          if (json?.videoDetails) {
+            if (!out.videoId && json.videoDetails.videoId) out.videoId = json.videoDetails.videoId;
+            if (!out.title && json.videoDetails.title) out.title = json.videoDetails.title;
+            if (!out.author && json.videoDetails.author) out.author = json.videoDetails.author;
+            const d = Number(json.videoDetails.lengthSeconds);
+            if (!out.durationSec && Number.isFinite(d) && d > 0) out.durationSec = d;
+            if (
+              json.videoDetails.shortDescription &&
+              (!out.description || json.videoDetails.shortDescription.length > out.description.length)
+            ) {
+              out.description = json.videoDetails.shortDescription;
+            }
+          }
+          const innerTracks = json?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+          if (Array.isArray(innerTracks) && innerTracks.length > 0) {
+            out.innertubeCaptionTracks = innerTracks;
+            break;
+          }
+        } catch {
+          // Try next client
+        } finally {
+          window.clearTimeout(timer);
+        }
+      }
     }
 
     // Optional fallback: if the user already opened YouTube's transcript panel in DOM

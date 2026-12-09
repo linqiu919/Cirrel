@@ -11,7 +11,7 @@ export default defineConfig({
     short_name: 'Zephyr',
     default_locale: 'en',
     description: '__MSG_extDescription__',
-    version: '0.1.1',
+    version: '0.1.2',
     permissions: ['sidePanel', 'activeTab', 'scripting', 'storage', 'tabs'],
     host_permissions: ['<all_urls>'],
     action: {

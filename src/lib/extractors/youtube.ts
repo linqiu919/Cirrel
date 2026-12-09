@@ -24,6 +24,9 @@ export interface YouTubeMainWorldSnapshot {
   durationSec?: number;
   description?: string;
   apiKey?: string;
+  /** Caption tracks fetched same-origin via non-WEB InnerTube (IOS/ANDROID) inside the YouTube tab */
+  innertubeCaptionTracks?: YouTubeCaptionTrack[];
+  /** Caption tracks read from the WEB playerResponse (often PoToken-gated; used as fallback) */
   captionTracks?: YouTubeCaptionTrack[];
   domTranscriptCues?: SubtitleCue[];
 }
@@ -91,14 +94,42 @@ function rankYouTubeTrack(track: YouTubeCaptionTrack, preferredLang?: string): n
   return 7;
 }
 
-function pickBestYouTubeTrack(
+function isPoTokenGatedUrl(rawUrl?: string): boolean {
+  if (!rawUrl) return false;
+  return /[?&]exp=xp[ev](?:&|$)/i.test(rawUrl);
+}
+
+function rankYouTubeTracks(
   tracks: YouTubeCaptionTrack[],
   preferredLang?: string,
-): YouTubeCaptionTrack | null {
+): YouTubeCaptionTrack[] {
   const usable = tracks.filter((t) => Boolean(t?.baseUrl && t.baseUrl.trim()));
-  if (usable.length === 0) return null;
-  usable.sort((a, b) => rankYouTubeTrack(a, preferredLang) - rankYouTubeTrack(b, preferredLang));
-  return usable[0];
+  if (usable.length === 0) return [];
+  usable.sort((a, b) => {
+    // Prefer non-PoToken-gated tracks first, then language & manual-over-ASR ranking
+    const poDiff = Number(isPoTokenGatedUrl(a.baseUrl)) - Number(isPoTokenGatedUrl(b.baseUrl));
+    if (poDiff !== 0) return poDiff;
+    return rankYouTubeTrack(a, preferredLang) - rankYouTubeTrack(b, preferredLang);
+  });
+  return usable;
+}
+
+async function fetchBestTracksCues(
+  tracks: YouTubeCaptionTrack[],
+  preferredLang?: string,
+  includeCredentials = false,
+): Promise<{ cues: SubtitleCue[]; track: YouTubeCaptionTrack | null }> {
+  const ranked = rankYouTubeTracks(tracks, preferredLang);
+  const maxAttempts = Math.min(ranked.length, 3);
+  for (let i = 0; i < maxAttempts; i++) {
+    const track = ranked[i];
+    if (!track?.baseUrl) continue;
+    const cues = await fetchTrackCues(track.baseUrl, includeCredentials);
+    if (cues.length > 0) {
+      return { cues, track };
+    }
+  }
+  return { cues: [], track: null };
 }
 
 /**
@@ -227,29 +258,28 @@ interface InnerTubeClientSpec {
 
 const INNERTUBE_CLIENTS: InnerTubeClientSpec[] = [
   {
-    clientName: 'ANDROID',
-    clientVersion: '20.10.38',
-    extra: { androidSdkVersion: 35, osName: 'Android', osVersion: '15' },
-  },
-  {
     clientName: 'IOS',
     clientVersion: '20.10.4',
     extra: { deviceModel: 'iPhone16,2', osName: 'iOS', osVersion: '18.3.0' },
+  },
+  {
+    clientName: 'ANDROID',
+    clientVersion: '20.10.38',
+    extra: { androidSdkVersion: 35, osName: 'Android', osVersion: '15' },
   },
 ];
 
 async function fetchInnerTubePlayer(
   videoId: string,
   client: InnerTubeClientSpec,
-  apiKey?: string,
 ): Promise<InnerTubePlayerResponse | null> {
-  const endpoint = apiKey
-    ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(apiKey)}&prettyPrint=false`
-    : 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
+  // Never pass the WEB INNERTUBE_API_KEY to IOS/ANDROID clients — it triggers LOGIN_REQUIRED
+  const endpoint = 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
 
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
+      credentials: 'omit',
       headers: {
         'Content-Type': 'application/json',
       },
@@ -317,20 +347,30 @@ export async function extractYouTubeVideo(opts: {
   let chosenTrack: YouTubeCaptionTrack | null = null;
   let sawAnyTrack = false;
 
-  // Channel 1 & 2: InnerTube non-WEB clients (ANDROID -> IOS) whose timedtext URLs are not PoToken-gated
-  for (const client of INNERTUBE_CLIENTS) {
-    const playerRes = await fetchInnerTubePlayer(videoId, client, snapshot?.apiKey);
-    if (!playerRes) continue;
-    mergeDetails(playerRes.videoDetails);
-    const tracks = playerRes.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
-    if (tracks.length > 0) {
-      sawAnyTrack = true;
-      const track = pickBestYouTubeTrack(tracks, preferredLang);
-      if (track?.baseUrl) {
-        const fetched = await fetchTrackCues(track.baseUrl, false);
-        if (fetched.length > 0) {
-          cues = fetched;
-          chosenTrack = track;
+  // Channel 1: Same-origin InnerTube tracks (IOS -> ANDROID) collected inside the YouTube tab
+  // Avoids Chrome attaching `Origin: chrome-extension://...` (which triggers HTTP 403 on YouTube)
+  if (Array.isArray(snapshot?.innertubeCaptionTracks) && snapshot.innertubeCaptionTracks.length > 0) {
+    sawAnyTrack = true;
+    const picked = await fetchBestTracksCues(snapshot.innertubeCaptionTracks, preferredLang, false);
+    if (picked.cues.length > 0) {
+      cues = picked.cues;
+      chosenTrack = picked.track;
+    }
+  }
+
+  // Channel 2: Background InnerTube fallback (IOS -> ANDROID, keyless & cookie-less)
+  if (cues.length === 0) {
+    for (const client of INNERTUBE_CLIENTS) {
+      const playerRes = await fetchInnerTubePlayer(videoId, client);
+      if (!playerRes) continue;
+      mergeDetails(playerRes.videoDetails);
+      const tracks = playerRes.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+      if (tracks.length > 0) {
+        sawAnyTrack = true;
+        const picked = await fetchBestTracksCues(tracks, preferredLang, false);
+        if (picked.cues.length > 0) {
+          cues = picked.cues;
+          chosenTrack = picked.track;
           break;
         }
       }
@@ -340,13 +380,10 @@ export async function extractYouTubeVideo(opts: {
   // Channel 3: WEB captionTracks from MAIN-world playerResponse snapshot (works when PoToken is absent or cookie-authenticated)
   if (cues.length === 0 && Array.isArray(snapshot?.captionTracks) && snapshot.captionTracks.length > 0) {
     sawAnyTrack = true;
-    const track = pickBestYouTubeTrack(snapshot.captionTracks, preferredLang);
-    if (track?.baseUrl) {
-      const fetched = await fetchTrackCues(track.baseUrl, true);
-      if (fetched.length > 0) {
-        cues = fetched;
-        chosenTrack = track;
-      }
+    const picked = await fetchBestTracksCues(snapshot.captionTracks, preferredLang, true);
+    if (picked.cues.length > 0) {
+      cues = picked.cues;
+      chosenTrack = picked.track;
     }
   }
 
