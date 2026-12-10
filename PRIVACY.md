@@ -1,26 +1,26 @@
-# Privacy Policy for Zephyr
+# Privacy Policy for Cirrel
 
 **Last Updated:** December 10, 2026
 
-Zephyr ("the Extension") is an open-source, Bring-Your-Own-Key (BYOK) Chrome Side Panel and Centered Floating Modal reading and video companion extension. We are committed to protecting your privacy and minimizing data access to what is strictly required for the Extension to function.
+Cirrel ("the Extension") is an open-source, Bring-Your-Own-Key (BYOK) Chrome Side Panel and Centered Floating Modal reading and video companion extension. We are committed to protecting your privacy and minimizing data access to what is strictly required for the Extension to function.
 
 ## 1. No Developer Server & Zero Tracking
 
-- Zephyr does **not** operate any developer-owned backend server.
-- Zephyr does **not** collect, log, store, sell, or share your personal information, browsing history, API keys, or conversation content with the developer or any advertising/analytics third party.
-- Zephyr contains **no** third-party analytics, telemetry, crash reporting SDKs, or ad trackers.
+- Cirrel does **not** operate any developer-owned backend server.
+- Cirrel does **not** collect, log, store, sell, or share your personal information, browsing history, API keys, or conversation content with the developer or any advertising/analytics third party.
+- Cirrel contains **no** third-party analytics, telemetry, crash reporting SDKs, or ad trackers.
 
 ## 2. Data Accessed and How It Is Used
 
 All data processing occurs locally in your browser or directly between your browser and the AI API provider you explicitly configure:
 
-- **Website & Video Content:** When you open Zephyr (Side Panel or Centered Modal) or trigger a summary/chat action — or switch tabs while the panel is open with an empty conversation and "Auto-summarize on open" enabled (can be turned off in Settings) — the Extension reads the active tab's title, URL, main article/forum text, substantive same-origin/public article images (compressed locally for multimodal models), or video captions/subtitles (e.g., on Bilibili or YouTube) solely to generate summaries, highlight source citations, jump to video timestamps, and answer your follow-up questions.
+- **Website & Video Content:** When you open Cirrel (Side Panel or Centered Modal) or trigger a summary/chat action — or switch tabs while the panel is open with an empty conversation and "Auto-summarize on open" enabled (can be turned off in Settings) — the Extension reads the active tab's title, URL, main article/forum text, substantive same-origin/public article images (compressed locally for multimodal models), or video captions/subtitles (e.g., on Bilibili or YouTube) solely to generate summaries, highlight source citations, jump to video timestamps, and answer your follow-up questions.
 - **Direct Transmission to Your Chosen AI & Search Providers:** When you trigger a summary or send a chat message, the extracted page/video content (including compressed page images when applicable) and your prompt are sent **directly from your browser** to the AI API endpoint you configured (such as DeepSeek, OpenAI, Anthropic, Google Gemini, or a custom compatible endpoint). Web search is enabled by default in tool-calling mode (and can be toggled off anytime in the prompt bar or Settings): only when the AI model decides external verification or up-to-date facts are needed does it invoke web search using your configured search provider (native provider search, your Exa/Tavily API key, or Exa's official keyless hosted MCP endpoint `https://mcp.exa.ai/mcp`), sending only the model's concise search query directly from your browser. How those providers handle API requests is governed by their respective privacy policies.
 - **Local Configuration & Session Cache:** Your API keys (AI & optional search), provider profiles, custom prompt templates, UI preferences, and per-page conversation cache are stored exclusively on your device via Chrome's `chrome.storage.local` API. Model capability specs use an offline built-in catalog and metadata already returned by your configured `/models` endpoint with zero extra external requests.
 
 ## 3. Permissions Usage
 
-- `sidePanel`: Displays Zephyr's reading and conversation interface alongside the current tab.
+- `sidePanel`: Displays Cirrel's reading and conversation interface alongside the current tab.
 - `activeTab` & `scripting` (plus content script on `<all_urls>`): Extracts readable content/comments/subtitles from the active page, hosts the optional Centered Floating Modal UI, highlights cited paragraphs, and seeks video playback when you click a citation or timestamp.
 - `storage`: Persists your API settings, prompt templates, preferences, and local conversation cache inside `chrome.storage.local` (and short-lived session state in `chrome.storage.session`).
 - `tabs`: Detects active tab switches and page navigations so the Side Panel can sync or prompt you when moving to a new page.
@@ -35,7 +35,7 @@ All data processing occurs locally in your browser or directly between your brow
 
 ## 5. Chrome Web Store User Data Policy
 
-Zephyr's use and transfer of information received from Chrome APIs strictly adheres to the [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq), including the Limited Use requirements.
+Cirrel's use and transfer of information received from Chrome APIs strictly adheres to the [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq), including the Limited Use requirements.
 
 ## 6. Changes to This Policy
 
@@ -44,15 +44,15 @@ If this privacy policy is updated, the revised version and updated date will be 
 ## 7. Contact
 
 If you have any questions about this privacy policy, please open an issue in the repository:
-https://github.com/linqiu919/Zephyr/issues
+https://github.com/linqiu919/Cirrel/issues
 
 ---
 
-# Zephyr（轻萃）隐私政策
+# Cirrel（轻萃）隐私政策
 
 **最后更新日期：** 2026 年 12 月 10 日
 
-Zephyr（轻萃，以下简称「本扩展」）是一款开源、自带 API Key（BYOK）的 Chrome 侧边栏与居中悬浮窗 AI 网页与视频精读扩展。我们高度重视您的隐私，所有数据处理均坚持最小化与本地优先原则。
+Cirrel（轻萃，以下简称「本扩展」）是一款开源、自带 API Key（BYOK）的 Chrome 侧边栏与居中悬浮窗 AI 网页与视频精读扩展。我们高度重视您的隐私，所有数据处理均坚持最小化与本地优先原则。
 
 ## 1. 无开发者服务器与零追踪
 
@@ -94,4 +94,4 @@ Zephyr（轻萃，以下简称「本扩展」）是一款开源、自带 API Key
 ## 7. 联系方式
 
 如对本隐私政策有任何疑问，请通过 GitHub Issues 联系我们：
-https://github.com/linqiu919/Zephyr/issues
+https://github.com/linqiu919/Cirrel/issues

@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="./public/icon/128.png" alt="Zephyr" width="76" height="76" />
-  <h1>Zephyr</h1>
+  <img src="./public/icon/128.png" alt="Cirrel" width="76" height="76" />
+  <h1>Cirrel</h1>
   <p><strong>轻萃 · 优雅的 AI 网页精读与随行对话 Chrome 扩展</strong></p>
   <p>
     联网搜索与事实核查 · 多模态图文理解 · B 站 / YouTube 视频字幕跳播 · 论坛评论风向 · OpenAI / Anthropic / Gemini · Intelligent UI
@@ -9,7 +9,7 @@
     <a href="./README.md">English</a> | <strong>简体中文</strong>
   </p>
   <p>
-    <a href="https://chromewebstore.google.com/detail/zephyr/oekgapjommoehlclbfcflcneanapllkc">
+    <a href="https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc">
       <img src="https://img.shields.io/badge/Chrome_Web_Store-%E7%AB%8B%E5%8D%B3%E5%AE%89%E8%A3%85-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="从 Chrome 网上应用店安装" />
     </a>
   </p>
@@ -88,7 +88,7 @@
 
 ## 快捷键
 
-Zephyr 会按操作系统自动适配显示键帽，默认快捷键如下：
+Cirrel 会按操作系统自动适配显示键帽，默认快捷键如下：
 
 | 功能 | macOS | Windows / Linux |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ Zephyr 会按操作系统自动适配显示键帽，默认快捷键如下：
 
 ### 从 Chrome 网上应用店安装（推荐）
 
-直接前往 **[Chrome 网上应用店](https://chromewebstore.google.com/detail/zephyr/oekgapjommoehlclbfcflcneanapllkc)** 一键安装（需要 Chrome `116+` 以支持 Side Panel API）。
+直接前往 **[Chrome 网上应用店](https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc)** 一键安装（需要 Chrome `116+` 以支持 Side Panel API）。
 
 ### 本地源码构建（开发者选项）
 
@@ -111,8 +111,8 @@ Zephyr 会按操作系统自动适配显示键帽，默认快捷键如下：
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/linqiu919/Zephyr.git
-cd Zephyr
+git clone https://github.com/linqiu919/Cirrel.git
+cd Cirrel
 
 # 2. 安装依赖
 npm install
@@ -129,7 +129,7 @@ npm run build
 
 ### 首次配置模型
 
-1. 点击工具栏中的 Zephyr 图标（或按 `Alt+Z` / `⌥ Z`）打开侧边栏，进入右上角 **设置 → 模型与协议**。
+1. 点击工具栏中的 Cirrel 图标（或按 `Alt+Z` / `⌥ Z`）打开侧边栏，进入右上角 **设置 → 模型与协议**。
 2. 展开首位 **DeepSeek** 预设，直接填入 API Key 保存即可开始使用；或展开 **OpenAI / Anthropic / Gemini**（也可点击「新建配置」）配置其他渠道（本地 Ollama 等接口可留空 Key）。
 3. 点击「**获取模型**」拉取并选择模型（或手动填写 Model ID），点击「**测试连通性**」确认可用后保存。
 
@@ -173,7 +173,7 @@ npm run build
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/image?repos=linqiu919/zephyr&type=date&legend=top-left)](https://www.star-history.com/?repos=linqiu919%2Fzephyr&type=date&legend=top-left)
+[![Star History Chart](https://api.star-history.com/image?repos=linqiu919/cirrel&type=date&legend=top-left)](https://www.star-history.com/?repos=linqiu919%2Fcirrel&type=date&legend=top-left)
 
 ---
 

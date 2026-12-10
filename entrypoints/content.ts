@@ -714,7 +714,7 @@ function openFloatingModal(
   applyFloatingDialogTheme(dialog, persistedThemeMode);
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-label', 'Zephyr');
+  dialog.setAttribute('aria-label', 'Cirrel');
 
   const iframe = document.createElement('iframe');
   iframe.className = 'zephyr-frame';

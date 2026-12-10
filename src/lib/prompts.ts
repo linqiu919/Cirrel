@@ -304,7 +304,7 @@ export function exportCustomPromptsJson(prompts: PromptTemplate[]): string {
     pinned,
     order,
   }));
-  return JSON.stringify({ version: 1, app: 'zephyr', prompts: clean }, null, 2);
+  return JSON.stringify({ version: 1, app: 'cirrel', prompts: clean }, null, 2);
 }
 
 export function parseImportedPromptsJson(raw: string): PromptTemplate[] {

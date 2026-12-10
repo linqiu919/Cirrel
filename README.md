@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="./public/icon/128.png" alt="Zephyr" width="76" height="76" />
-  <h1>Zephyr</h1>
+  <img src="./public/icon/128.png" alt="Cirrel" width="76" height="76" />
+  <h1>Cirrel</h1>
   <p><strong>A gentle AI reading companion Chrome extension — distill webpages and converse effortlessly</strong></p>
   <p>
     Web Search &amp; Fact-Checking · Multimodal Image Reading · Bilibili &amp; YouTube Video Summaries · OpenAI / Anthropic / Gemini · Intelligent UI · Clickable Citations
@@ -9,7 +9,7 @@
     <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
   </p>
   <p>
-    <a href="https://chromewebstore.google.com/detail/zephyr/oekgapjommoehlclbfcflcneanapllkc">
+    <a href="https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc">
       <img src="https://img.shields.io/badge/Chrome_Web_Store-Install_Now-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="Install on Chrome Web Store" />
     </a>
   </p>
@@ -88,14 +88,14 @@
 
 ## Keyboard Shortcuts
 
-Zephyr adapts keycap labels to your OS automatically:
+Cirrel adapts keycap labels to your OS automatically:
 
 | Action | macOS | Windows / Linux |
 | --- | --- | --- |
 | Open / Close Side Panel | `⌥ Z` | `Alt + Z` |
 | Open Side Panel & Summarize Page | `⌥ ⇧ Z` | `Alt + Shift + Z` |
 
-> If a shortcut conflicts with another extension, customize it anytime at `chrome://extensions/shortcuts` — Zephyr syncs live bindings automatically.
+> If a shortcut conflicts with another extension, customize it anytime at `chrome://extensions/shortcuts` — Cirrel syncs live bindings automatically.
 
 ---
 
@@ -103,7 +103,7 @@ Zephyr adapts keycap labels to your OS automatically:
 
 ### Install from Chrome Web Store (Recommended)
 
-Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/zephyr/oekgapjommoehlclbfcflcneanapllkc)** (requires Chrome `116+` for the Side Panel API).
+Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc)** (requires Chrome `116+` for the Side Panel API).
 
 ### Build & Load Locally (For Developers)
 
@@ -111,8 +111,8 @@ Requires Node.js `v22+` / npm `10+` and Chrome `116+`:
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/linqiu919/Zephyr.git
-cd Zephyr
+git clone https://github.com/linqiu919/Cirrel.git
+cd Cirrel
 
 # 2. Install dependencies
 npm install
@@ -129,7 +129,7 @@ Load the extension in Chrome:
 
 ### First-Time Model Setup
 
-1. Click the Zephyr icon in Chrome's toolbar (or press `Alt+Z` / `⌥ Z`) and open **Settings → Models**.
+1. Click the Cirrel icon in Chrome's toolbar (or press `Alt+Z` / `⌥ Z`) and open **Settings → Models**.
 2. Expand the top **DeepSeek** preset and paste your API Key to start right away, or expand **OpenAI / Anthropic / Gemini** (or click **Add Profile**) to configure another provider (leave Key blank for local Ollama / vLLM).
 3. Click **Fetch Models** to pick a model (or type a Model ID manually), click **Test Connection**, and **Save Profile**.
 
@@ -173,7 +173,7 @@ Load the extension in Chrome:
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/image?repos=linqiu919/zephyr&type=date&legend=top-left)](https://www.star-history.com/?repos=linqiu919%2Fzephyr&type=date&legend=top-left)
+[![Star History Chart](https://api.star-history.com/image?repos=linqiu919/cirrel&type=date&legend=top-left)](https://www.star-history.com/?repos=linqiu919%2Fcirrel&type=date&legend=top-left)
 
 ---
 

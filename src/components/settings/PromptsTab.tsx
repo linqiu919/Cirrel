@@ -100,7 +100,7 @@ export function PromptsTab({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `zephyr-prompts-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `cirrel-prompts-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     onNotify('success', t('已导出自定义提示词 JSON', 'Exported custom prompts JSON'));

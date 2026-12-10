@@ -1,17 +1,17 @@
 {
   "extName": {
-    "message": "Zephyr - AI Page & Video Summarizer"
+    "message": "Cirrel - AI Page & Video Summarizer"
   },
   "extDescription": {
     "message": "AI reading companion for Chrome Side Panel — summarize pages, videos & forums, locate citations & chat with your API key."
   },
   "actionTitle": {
-    "message": "Open Zephyr Side Panel"
+    "message": "Open Cirrel Side Panel"
   },
   "cmdToggleDesc": {
-    "message": "Open or close Zephyr Side Panel"
+    "message": "Open or close Cirrel Side Panel"
   },
   "cmdSummarizeDesc": {
-    "message": "Open Zephyr and summarize the current page"
+    "message": "Open Cirrel and summarize the current page"
   }
 }

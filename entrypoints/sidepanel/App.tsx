@@ -666,8 +666,8 @@ export default function App() {
         if (!extracted || typeof extracted.tabId !== 'number') {
           throw new Error(
             t(
-              '后台服务暂未响应，请在扩展管理页刷新 Zephyr 后重试',
-              'Background service did not respond. Reload Zephyr in chrome://extensions and retry.',
+              '后台服务暂未响应，请在扩展管理页刷新 Cirrel 后重试',
+              'Background service did not respond. Reload Cirrel in chrome://extensions and retry.',
             ),
           );
         }

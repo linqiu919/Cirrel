@@ -12,10 +12,10 @@ export default defineConfig({
   }),
   manifest: {
     name: '__MSG_extName__',
-    short_name: 'Zephyr',
+    short_name: 'Cirrel',
     default_locale: 'en',
     description: '__MSG_extDescription__',
-    version: '0.1.4',
+    version: '0.1.5',
     permissions: ['sidePanel', 'activeTab', 'scripting', 'storage', 'tabs', 'favicon'],
     host_permissions: ['<all_urls>'],
     // Defense in depth against prompt-injection exfiltration: extension pages may not load remote images
