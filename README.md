@@ -173,7 +173,7 @@ Load the extension in Chrome:
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=linqiu919/Zephyr&type=Date)](https://www.star-history.com/#linqiu919/Zephyr&Date)
+[![Star History Chart](https://api.star-history.com/image?repos=linqiu919/zephyr&type=date&legend=top-left)](https://www.star-history.com/?repos=linqiu919%2Fzephyr&type=date&legend=top-left)
 
 ---
 
