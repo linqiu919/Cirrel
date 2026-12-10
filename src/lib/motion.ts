@@ -21,13 +21,6 @@ export const SPRING_SURFACE: Transition = {
   mass: 0.9,
 };
 
-export const SPRING_GENTLE_BOUNCE: Transition = {
-  type: 'spring',
-  stiffness: 260,
-  damping: 22,
-  mass: 0.95,
-};
-
 export const EASE_FUNCTIONAL: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 /**

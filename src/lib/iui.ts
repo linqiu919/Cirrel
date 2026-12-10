@@ -8,6 +8,7 @@ import type {
   IUITimelineWidget,
   IUIWidget,
 } from '../types';
+import { rt } from './locale';
 
 /**
  * Concise, token-efficient component catalog specification injected at the end of the system prompt
@@ -15,7 +16,7 @@ import type {
  */
 export const INTELLIGENT_UI_SYSTEM_PROMPT = [
   '【Intelligent UI 智能视图模式：已开启】',
-  '请将 Markdown 精炼总结与 ```zephyr-ui 交互组件块混排输出。凡是总结网页、拆解文档、梳理步骤、对比方案、提取参数/数据或回答多要点问题，**务必输出至少 1 个（建议 1~2 个）```zephyr-ui 组件块**承载核心结构化信息，再配合简短 Markdown 概述（避免与组件大段重复）；仅在极简单一事实问答时才可仅输出纯文本。',
+  '可将 Markdown 与 ```zephyr-ui 交互组件块混排输出。组件只用于本身就有结构的信息：多方案/参数对比、步骤流程、数值数据、正反观点、多维度并列要点。普通文章总结、叙述性内容与简单问答请直接写连贯的 Markdown，不要为了使用组件而拆散内容；一次回答最多 1~2 个组件，且组件与 Markdown 正文不要重复同样的内容。',
   '场景选型建议：',
   '- 任意长文/要点拆解 → tabs（按维度分标签）或 metrics（核心结论/参数卡）',
   '- 教程/API 调用/流程 → timeline 或 checklist',
@@ -29,15 +30,12 @@ export const INTELLIGENT_UI_SYSTEM_PROMPT = [
   '5. 正反观点/利弊卡 proscons：{"type":"proscons","title":"标题","prosTitle":"优势","consTitle":"局限","pros":["要点1"],"cons":["要点1"]}',
   '6. 轻量数据图 chart：{"type":"chart","title":"标题","kind":"bar|line","unit":"%","items":[{"label":"项名","value":42,"note":"可选"}]}',
   '7. 交互行动清单 checklist：{"type":"checklist","title":"标题","items":[{"text":"步骤描述","detail":"补充","checked":false,"cite":4}]}',
-  '输出示例：先写简短概述，再输出：',
+  '输出示例（仅在适合时）：',
   '```zephyr-ui',
   '{"type":"tabs","title":"核心要点","items":[{"label":"核心机制","content":"简要说明关键机制","cite":2},{"label":"落地建议","content":"简要说明实践要点","cite":5}]}',
   '```',
-  '再次强调：只要当前回答适合结构化呈现，请务必输出至少 1 个 ```zephyr-ui JSONL 组件块并与精炼 Markdown 混排，无需重复大段文字。',
+  '再次强调：组件是可选的增强，只有信息天然适合表格/流程/数据/对比呈现时才使用；拿不准时用纯 Markdown。',
 ].join('\n');
-
-export const INTELLIGENT_UI_TURN_REMINDER =
-  '\n\n[视图模式：已开启智能视图，请在回答中至少使用 1 个 ```zephyr-ui JSONL 组件块呈现最核心的结构化信息，并与精炼 Markdown 混排，无需重复大段文字。]';
 
 export type MessageSegment =
   | { kind: 'markdown'; content: string }
@@ -761,9 +759,10 @@ function widgetToMarkdown(widget: IUIWidget): string {
     }
     case 'table': {
       const header = widget.title ? `### ${widget.title}\n` : '';
-      const cols = `| ${widget.columns.join(' | ')} |`;
+      const cell = (v: string) => String(v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+      const cols = `| ${widget.columns.map(cell).join(' | ')} |`;
       const sep = `| ${widget.columns.map(() => '---').join(' | ')} |`;
-      const rows = widget.rows.map((r) => `| ${r.join(' | ')} |`).join('\n');
+      const rows = widget.rows.map((r) => `| ${r.map(cell).join(' | ')} |`).join('\n');
       return `${header}${cols}\n${sep}\n${rows}`;
     }
     case 'timeline': {
@@ -777,10 +776,10 @@ function widgetToMarkdown(widget: IUIWidget): string {
     case 'proscons': {
       const header = widget.title ? `### ${widget.title}\n` : '';
       const pros = widget.pros.length
-        ? `**${widget.prosTitle || '优势'}**\n${widget.pros.map((p) => `- ${p}`).join('\n')}`
+        ? `**${widget.prosTitle || rt('优势', 'Pros')}**\n${widget.pros.map((p) => `- ${p}`).join('\n')}`
         : '';
       const cons = widget.cons.length
-        ? `**${widget.consTitle || '局限'}**\n${widget.cons.map((c) => `- ${c}`).join('\n')}`
+        ? `**${widget.consTitle || rt('局限', 'Cons')}**\n${widget.cons.map((c) => `- ${c}`).join('\n')}`
         : '';
       return `${header}${[pros, cons].filter(Boolean).join('\n\n')}`;
     }
@@ -803,13 +802,15 @@ function widgetToMarkdown(widget: IUIWidget): string {
   }
 }
 
-export function messageToCleanMarkdown(raw: string): string {
-  const segments = parseMessageSegments(raw);
+export function segmentsToCleanMarkdown(segments: MessageSegment[]): string {
   return segments
     .map((seg) => {
       if (seg.kind === 'markdown') return seg.content.trim();
+      // Unparseable block: keep the raw payload instead of silently dropping model output
+      if (seg.widgets.length === 0) return seg.raw.trim() ? `\`\`\`json\n${seg.raw.trim()}\n\`\`\`` : '';
       return seg.widgets.map(widgetToMarkdown).join('\n\n');
     })
     .filter(Boolean)
     .join('\n\n');
 }
+

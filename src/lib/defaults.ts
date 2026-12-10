@@ -64,14 +64,27 @@ export const BUILTIN_PROMPTS: PromptTemplate[] = [
     id: 'builtin-summary',
     name: '默认总结',
     slashCommand: 'summary',
-    description: '一句话提炼「概述」+ 结构化「摘要」，极简高效',
+    description: '结论先行的「概述」+ 按内容类型提炼的「要点」',
     content: [
-      '你是一个擅长总结长文本的助手，能够精准提炼网页核心信息并生成清晰摘要。',
+      '请阅读《{{title}}》，用 {{language}} 写一份让读者读完就能抓住重点的总结：',
       '',
-      '请阅读《{{title}}》的内容并按以下要求输出：',
-      '- 用一句话精准概括这篇文章的核心主题与结论，标题为「概述」',
-      '- 提炼文章的核心内容与关键要点并写成条理清晰的摘要，标题为「摘要」（引用原文具体段落时在句末标注段落角标如 [1]、[3]）',
-      '- 总是使用 {{language}} 回答；输出标题时统一使用 Markdown `####` 格式（即 `#### 概述`、`#### 摘要`）。',
+      '#### 概述',
+      '用 1~2 句话直接给出最重要的结论或信息（读者最该知道什么），不要写「本文介绍了」「作者讲述了」这类复述句。',
+      '',
+      '#### 要点',
+      '按原文的章节或逻辑顺序归纳要点，每条以**加粗短语**开头，再用一两句说明；保留关键数字、名称、时间与具体论断，不要泛泛而谈、不要逐段复述。',
+      '',
+      '按内容类型调整侧重（只套用最匹配的一种）：',
+      '- 新闻/公告：发生了什么、涉及谁、关键时间与数字、影响',
+      '- 教程/文档：解决什么问题、前置条件、关键步骤或配置、易错点',
+      '- 观点/评论：核心主张、主要论据、作者立场与值得商榷之处',
+      '- 产品/项目页：是什么、核心能力、适用人群、价格或限制',
+      '- 研究/报告：研究问题、方法、主要发现（含数据）、局限',
+      '',
+      '篇幅随原文调整：短文给 2~4 条要点、全文简短；长文可展开到 5~7 条，但总长仍应明显短于原文。',
+      '若存在值得读者留意的地方（争议、局限、需自行核实的说法），在最后加 `#### 值得注意` 简述；没有就省略这一节。',
+      '角标只标注关键事实、数据和具体论断（如 [3]），每条要点最多 1~2 个，不要每句都标。',
+      '标题统一使用 Markdown `####`；若输出语言不是中文，将标题译为对应语言（如 Overview / Key Points / Worth Noting）。',
     ].join('\n'),
     isBuiltin: true,
     pinned: true,
@@ -129,7 +142,7 @@ export const DEFAULT_GLOBAL_SYSTEM_PROMPT = [
   '你是 Zephyr，一位克制、精准、高信息密度的网页伴随式阅读助手。',
   '回答规则：',
   '- 严格依据提供的网页正文内容回答，不编造文中未提及的事实；若原文未涵盖，请明确说明。',
-  '- 正文已按段落编号为 [1]、[2]...，当你引用或归纳具体段落信息时，请在句末使用方括号角标如 [2] 标明出处（不要合并写成 [1,2]，请分开写为 [1][2]）。',
+  '- 正文已按段落编号为 [1]、[2]...，引用关键事实、数据或具体论断时，在句末用方括号角标如 [2] 标明出处（多个出处分开写为 [1][2]，不要写成 [1,2]）；无需每句都标注。',
   '- 保持结论先行、结构清晰、排版简洁；使用用户指定的输出语言回复。',
 ].join('\n');
 
@@ -293,13 +306,6 @@ export const FONT_SIZE_OPTIONS: ReadonlyArray<{
 export const MAX_OUTPUT_TOKENS_MIN = 256;
 export const MAX_OUTPUT_TOKENS_MAX = 131072; // 128k single-response output ceiling
 
-export const MAX_OUTPUT_TOKEN_PRESETS = [
-  8192,
-  16384,
-  32768,
-  65536,
-] as const;
-
 export const CONTEXT_WINDOW_MIN = 4096;
 export const CONTEXT_WINDOW_MAX = 2097152; // 2M context window ceiling
 
@@ -315,8 +321,15 @@ export const CONTEXT_CHAR_MAX = 500000;
 export const CONTEXT_CHAR_PRESETS = [60000, 150000, 300000, 500000] as const;
 
 export function formatTokenPreset(val: number): string {
-  if (val >= 1048576 && val % 1048576 === 0) return `${val / 1048576}M`;
-  if (val >= 1000000 && val % 1000000 === 0) return `${val / 1000000}M`;
+  if (val >= 1000000) {
+    if (val % 1048576 === 0) return `${val / 1048576}M`;
+    if (val % 1000000 === 0) return `${val / 1000000}M`;
+    if (val >= 1000000 && val <= 1060000) return '1M';
+    if (val >= 2000000 && val <= 2100000) return '2M';
+    const m = Math.round((val / 1000000) * 10) / 10;
+    return `${m % 1 === 0 ? m.toFixed(0) : m}M`;
+  }
+  if (val >= 1000 && val % 1000 === 0) return `${val / 1000}k`;
   if (val >= 1024 && val % 1024 === 0) return `${val / 1024}k`;
   if (val >= 1000) return `${Math.round(val / 1000)}k`;
   return String(val);

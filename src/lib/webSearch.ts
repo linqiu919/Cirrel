@@ -1,20 +1,26 @@
 import type {
-  PageContext,
-  ProviderProfile,
-  WebSearchSettings,
+  LLMWebSearchConfig,
+  StreamEvent,
   WebSearchSource,
 } from '../types';
-import { isDeepSeekOfficialUrl } from './defaults';
 import { extractErrorMessage } from './llm/sse';
+import { rt } from './locale';
+import { getSessionCache, hydrateSessionCache, setSessionCache } from './sessionCache';
+import { extractDomain, mergeWebSources } from './webSearchRouting';
 
-export type NativeWebSearchVendor = 'deepseek' | 'gemini' | 'openrouter' | 'openai';
-
-export interface ResolvedWebSearchRoute {
-  mode: 'exa' | 'tavily' | 'native' | 'unconfigured';
-  nativeVendor?: NativeWebSearchVendor;
-  /** True when Exa uses the official keyless hosted MCP endpoint (https://mcp.exa.ai/mcp) */
-  exaKeyless?: boolean;
-}
+export {
+  extractDomain,
+  getWebSearchRouteLabel,
+  isGoogleGeminiOfficialUrl,
+  isOfficialOpenAIUrl,
+  isOpenRouterUrl,
+  mergeWebSources,
+  resolveWebSearchRoute,
+  sanitizeHttpUrl,
+  supportsNativeWebSearch,
+  type NativeWebSearchVendor,
+  type ResolvedWebSearchRoute,
+} from './webSearchRouting';
 
 export interface WebSearchResult {
   ok: boolean;
@@ -25,221 +31,126 @@ export interface WebSearchResult {
   message?: string;
 }
 
-function isOpenRouterUrl(baseUrl: string): boolean {
-  return /^https?:\/\/([^/]+\.)?openrouter\.ai(\/|$)/i.test(baseUrl.trim());
-}
+export const WEB_SEARCH_TOOL_NAME = 'web_search';
+export const MAX_WEB_SEARCH_TOOL_ROUNDS = 2;
 
-function isGoogleGeminiOfficialUrl(baseUrl: string): boolean {
-  return /^https?:\/\/generativelanguage\.googleapis\.com(\/|$)/i.test(baseUrl.trim());
-}
+export const WEB_SEARCH_TOOL_DESCRIPTION =
+  'Search the public web whenever the user asks a factual question that is not answered by the current webpage context (such as project tech stack/programming language, GitHub repo details, author background, pricing, versions, comparisons, latest updates, or fact-checking). Do NOT reply "not mentioned in the article" when you can look it up with this tool. Skip this tool only for greetings/acknowledgments (e.g. "thanks", "ok"), pure text transformations (translation, rewriting, formatting), or questions already answered by the webpage.';
 
-function isOfficialOpenAIUrl(baseUrl: string): boolean {
-  return /^https?:\/\/api\.openai\.com(\/|$)/i.test(baseUrl.trim());
-}
+export const WEB_SEARCH_TOOL_PARAMETERS = {
+  type: 'object',
+  properties: {
+    query: {
+      type: 'string',
+      description: 'Concise search query keywords (3-12 words).',
+    },
+  },
+  required: ['query'],
+  additionalProperties: false,
+} as const;
 
-/**
- * Determine whether the active provider profile supports native server-side web search.
- */
-export function supportsNativeWebSearch(
-  profile: ProviderProfile,
-): NativeWebSearchVendor | null {
-  if (profile.protocol === 'gemini' && isGoogleGeminiOfficialUrl(profile.baseUrl)) {
-    return 'gemini';
-  }
-  if (
-    (profile.protocol === 'openai' || profile.protocol === 'anthropic') &&
-    isDeepSeekOfficialUrl(profile.baseUrl)
-  ) {
-    return 'deepseek';
-  }
-  if (profile.protocol === 'openai' && isOpenRouterUrl(profile.baseUrl)) {
-    return 'openrouter';
-  }
-  if (
-    profile.protocol === 'openai' &&
-    isOfficialOpenAIUrl(profile.baseUrl) &&
-    (profile.openaiApiMode === 'responses' ||
-      profile.baseUrl.trim().replace(/\/+$/, '').endsWith('/responses'))
-  ) {
-    return 'openai';
-  }
-  return null;
-}
+/** Gemini OpenAPI 3.0 subset does not accept `additionalProperties`. */
+export const GEMINI_WEB_SEARCH_TOOL_PARAMETERS = {
+  type: 'OBJECT',
+  properties: {
+    query: {
+      type: 'STRING',
+      description: 'Concise search query keywords (3-12 words).',
+    },
+  },
+  required: ['query'],
+} as const;
 
-/**
- * Resolve which web search engine should handle the current request.
- * Exa supports both BYOK API Key (api.exa.ai) and official keyless hosted MCP (mcp.exa.ai/mcp).
- */
-export function resolveWebSearchRoute(
-  settings: WebSearchSettings,
-  profile: ProviderProfile,
-): ResolvedWebSearchRoute {
-  const hasExa = settings.exaApiKey.trim().length > 0;
-  const hasTavily = settings.tavilyApiKey.trim().length > 0;
-  const nativeVendor = supportsNativeWebSearch(profile);
+const TOOL_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const TOOL_SEARCH_CACHE_NS = 'web_search_tool';
 
-  if (settings.provider === 'exa') {
-    return { mode: 'exa', exaKeyless: !hasExa };
-  }
-
-  if (settings.provider === 'tavily') {
-    if (hasTavily) return { mode: 'tavily' };
-    if (hasExa) return { mode: 'exa', exaKeyless: false };
-    if (nativeVendor) return { mode: 'native', nativeVendor };
-    return { mode: 'exa', exaKeyless: true };
-  }
-
-  if (settings.provider === 'native') {
-    if (nativeVendor) return { mode: 'native', nativeVendor };
-    if (hasExa) return { mode: 'exa', exaKeyless: false };
-    if (hasTavily) return { mode: 'tavily' };
-    return { mode: 'exa', exaKeyless: true };
-  }
-
-  // 'auto': prefer user's own search key -> native search -> Exa keyless MCP fallback
-  if (hasExa) return { mode: 'exa', exaKeyless: false };
-  if (hasTavily) return { mode: 'tavily' };
-  if (nativeVendor) return { mode: 'native', nativeVendor };
-  return { mode: 'exa', exaKeyless: true };
-}
-
-export function getWebSearchRouteLabel(
-  route: ResolvedWebSearchRoute,
-  isZh: boolean,
-): string {
-  if (route.mode === 'exa') {
-    return route.exaKeyless ? (isZh ? 'Exa 免 Key' : 'Exa Keyless') : 'Exa';
-  }
-  if (route.mode === 'tavily') return 'Tavily';
-  if (route.mode === 'native') {
-    if (route.nativeVendor === 'deepseek') {
-      return isZh ? 'DeepSeek 原生联网' : 'DeepSeek Native';
+export function parseWebSearchToolQuery(rawArgs: unknown): string {
+  if (typeof rawArgs === 'string') {
+    const trimmed = rawArgs.trim();
+    if (!trimmed) return '';
+    try {
+      const parsed = JSON.parse(trimmed) as { query?: unknown; q?: unknown };
+      if (typeof parsed?.query === 'string') return parsed.query.trim();
+      if (typeof parsed?.q === 'string') return parsed.q.trim();
+    } catch {
+      return trimmed.replace(/^["']|["']$/g, '').trim();
     }
-    if (route.nativeVendor === 'gemini') {
-      return isZh ? 'Gemini Google 搜索' : 'Gemini Google Search';
-    }
-    if (route.nativeVendor === 'openrouter') {
-      return isZh ? 'OpenRouter 联网' : 'OpenRouter Web';
-    }
-    if (route.nativeVendor === 'openai') {
-      return isZh ? 'OpenAI 原生联网' : 'OpenAI Web Search';
-    }
-    return isZh ? '模型原生联网' : 'Model Native';
+    return '';
   }
-  return isZh ? '未配置' : 'Unconfigured';
+  if (rawArgs && typeof rawArgs === 'object') {
+    const obj = rawArgs as { query?: unknown; q?: unknown };
+    if (typeof obj.query === 'string') return obj.query.trim();
+    if (typeof obj.q === 'string') return obj.q.trim();
+  }
+  return '';
 }
 
-export function extractDomain(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    return url;
+function formatToolSearchOutput(query: string, sources: WebSearchSource[]): string {
+  if (sources.length === 0) {
+    return `No web search results found for query: "${query}". Answer based on existing context and note the lack of external results if relevant.`;
   }
-}
-
-export function mergeWebSources(
-  existing: WebSearchSource[] | undefined,
-  incoming: WebSearchSource[],
-): WebSearchSource[] {
-  const map = new Map<string, WebSearchSource>();
-  for (const src of existing || []) {
-    if (!src.url) continue;
-    map.set(src.url, src);
-  }
-  for (const src of incoming) {
-    if (!src.url) continue;
-    const prev = map.get(src.url);
-    if (!prev) {
-      map.set(src.url, {
-        ...src,
-        title: (src.title || '').trim() || extractDomain(src.url),
-        siteName: src.siteName || extractDomain(src.url),
-      });
-    } else {
-      map.set(src.url, {
-        ...prev,
-        title:
-          prev.title && prev.title !== extractDomain(prev.url)
-            ? prev.title
-            : (src.title || '').trim() || prev.title,
-        snippet: prev.snippet || src.snippet,
-        siteName: prev.siteName || src.siteName || extractDomain(src.url),
-        publishedDate: prev.publishedDate || src.publishedDate,
-      });
-    }
-  }
-  return Array.from(map.values());
-}
-
-const CONTEXT_REF_RE =
-  /(这个|这篇|文中|文章|帖子|视频|作者|博主|楼主|他|她|它|上面|刚才|真伪|真的吗|靠谱吗|是不是|准确吗|可信吗|核实|核查|求证|查证|最新|现状|背景|来源|出处|this|that|article|post|video|author|claim|true|real|fake|verify|fact[\s-]?check|accurate|latest|update|they|he|she|it)/i;
-
-/**
- * Construct a high-precision search query combining the user's question with
- * page title context when the question references the page being read.
- */
-export function buildWebSearchQuery(
-  userQuestion: string,
-  page: PageContext | null,
-): string {
-  const cleanQuestion = userQuestion.replace(/\s+/g, ' ').trim();
-  if (!page || page.restricted || !page.title) {
-    return cleanQuestion.slice(0, 240);
-  }
-
-  // Strip common site suffixes like " - 知乎", " | GitHub", " _哔哩哔哩_bilibili"
-  const cleanTitle = page.title
-    .replace(/\s*[-_|–—·]\s*(哔哩哔哩|bilibili|YouTube|知乎|V2EX|Reddit|GitHub|Stack Overflow|Medium|Substack|Hacker News).*$/i, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (!cleanTitle) return cleanQuestion.slice(0, 240);
-
-  const needsPageContext =
-    cleanQuestion.length < 48 || CONTEXT_REF_RE.test(cleanQuestion);
-
-  if (!needsPageContext) {
-    return cleanQuestion.slice(0, 240);
-  }
-
-  const titleSnippet = cleanTitle.slice(0, 90);
-  // Avoid duplicating if the user already typed the title
-  if (cleanQuestion.toLowerCase().includes(titleSnippet.toLowerCase().slice(0, 18))) {
-    return cleanQuestion.slice(0, 240);
-  }
-
-  return `${titleSnippet} ${cleanQuestion}`.slice(0, 240);
-}
-
-/**
- * Format external search results into a clean, structured evidence block
- * injected alongside the user's question without colliding with page [n] citations.
- */
-export function formatWebSearchContext(
-  query: string,
-  sources: WebSearchSource[],
-): string {
-  if (sources.length === 0) return '';
-  const items = sources.map((src, idx) => {
-    const header = `[W${idx + 1}] ${src.title}${src.siteName ? ` (${src.siteName})` : ''}${
-      src.publishedDate ? ` · ${src.publishedDate.slice(0, 10)}` : ''
-    }`;
-    const snippet = src.snippet ? `\n摘要: ${src.snippet.slice(0, 480)}` : '';
-    return `${header}\nURL: ${src.url}${snippet}`;
+  const lines = sources.slice(0, 6).map((src, idx) => {
+    const meta = [src.siteName || extractDomain(src.url), src.publishedDate]
+      .filter(Boolean)
+      .join(' · ');
+    const snippet = src.snippet ? `\n   Snippet: ${src.snippet.slice(0, 320)}` : '';
+    return `[${idx + 1}] ${src.title}${meta ? ` (${meta})` : ''}\n   URL: ${src.url}${snippet}`;
   });
+  return `Web search results for "${query}":\n${lines.join('\n')}`;
+}
 
-  return [
-    '',
-    '---',
-    `[实时联网检索参考资料 | 查询词: "${query}"]`,
-    '以下为本次追问自动检索到的外部公开网页证据（与当前正在阅读的网页相互独立，可用于核查事实真伪、补充背景或确认最新进展）：',
-    ...items,
-    '',
-    '联网证据引用规范：',
-    '- 引用当前正在阅读的网页原文时，仍使用 [1]、[2] 等原网页段落编号；',
-    '- 引用上述外部联网检索来源时，请用 Markdown 链接（如 [来源名](URL)）明确标明出处，不要与原网页 [1]、[2] 段落编号混用；',
-    '- 若外部来源与当前网页说法存在冲突或无法证实，请客观指出差异与依据。',
-  ].join('\n');
+/**
+ * Execute an external `web_search` function call requested by the LLM, emitting live
+ * `web_sources` stream events so the UI shows real-time search progress and citations.
+ */
+export async function executeWebSearchToolCall(params: {
+  config: LLMWebSearchConfig;
+  rawArgs: unknown;
+  onEvent: (event: StreamEvent) => void;
+  signal: AbortSignal;
+}): Promise<string> {
+  const { config, rawArgs, onEvent, signal } = params;
+  const engine = config.toolEngine;
+  if (!engine) {
+    return 'External web search tool is not configured.';
+  }
+
+  const query = parseWebSearchToolQuery(rawArgs);
+  if (!query) {
+    return 'Missing required parameter "query".';
+  }
+
+  // Emit search-start event immediately so UI reflects the model's actual query
+  onEvent({ type: 'web_sources', sources: [], queries: [query] });
+
+  await hydrateSessionCache();
+  const maxResults = config.maxResults || 5;
+  const cacheKey = `${engine}::${maxResults}::${query.toLowerCase()}`;
+  const cached = getSessionCache<WebSearchResult>(TOOL_SEARCH_CACHE_NS, cacheKey);
+  let res: WebSearchResult;
+
+  if (cached) {
+    res = cached;
+  } else {
+    res = await executeExternalWebSearch({
+      engine,
+      apiKey: config.toolApiKey || '',
+      query,
+      maxResults,
+      signal,
+    });
+    if (res.ok && res.sources.length > 0) {
+      setSessionCache(TOOL_SEARCH_CACHE_NS, cacheKey, res, TOOL_SEARCH_CACHE_TTL_MS);
+    }
+  }
+
+  if (res.ok) {
+    onEvent({ type: 'web_sources', sources: res.sources, queries: [query], completed: true });
+    return formatToolSearchOutput(query, res.sources);
+  }
+
+  onEvent({ type: 'web_sources', sources: [], queries: [query], completed: true });
+  return `Web search failed (${res.message || 'unknown error'}). Continue answering using existing context without fabricating external facts.`;
 }
 
 async function searchWithExa(
@@ -517,10 +428,20 @@ async function searchWithExaMcp(
   });
 
   if (res.status === 429) {
-    throw new Error('Exa 免 Key 免费额度已达上限 (429)，可填写 Exa API Key 提升额度');
+    throw new Error(
+      rt(
+        'Exa 免 Key 免费额度已达上限 (429)，可填写 Exa API Key 提升额度',
+        'Exa keyless rate limit reached (429). Add an Exa API key for higher limits.',
+      ),
+    );
   }
   if (res.status === 403) {
-    throw new Error('Exa 免 Key 模式当前网络受限 (403，需 IPv4 直连)，请填写 Exa API Key 或切换其他引擎');
+    throw new Error(
+      rt(
+        'Exa 免 Key 模式当前网络受限 (403，需 IPv4 直连)，请填写 Exa API Key 或切换其他引擎',
+        'Exa keyless mode blocked on this network (403). Add an Exa API key or switch engine.',
+      ),
+    );
   }
   if (!res.ok) {
     throw new Error(await extractErrorMessage(res));
@@ -530,12 +451,12 @@ async function searchWithExaMcp(
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   const rpc = extractJsonRpcPayload(rawText, contentType);
   if (!rpc) {
-    throw new Error('Exa MCP 返回格式异常');
+    throw new Error(rt('Exa MCP 返回格式异常', 'Unexpected Exa MCP response format'));
   }
 
   const rpcErr = rpc.error as { message?: string } | undefined;
   if (rpcErr) {
-    throw new Error(rpcErr.message || 'Exa MCP 调用失败');
+    throw new Error(rpcErr.message || rt('Exa MCP 调用失败', 'Exa MCP call failed'));
   }
 
   const result = rpc.result as
@@ -552,7 +473,7 @@ async function searchWithExaMcp(
     : '';
 
   if (result?.isError) {
-    throw new Error(joinedText.trim() || 'Exa MCP 检索失败');
+    throw new Error(joinedText.trim() || rt('Exa MCP 检索失败', 'Exa MCP search failed'));
   }
 
   return parseExaMcpText(joinedText);
@@ -598,7 +519,7 @@ export async function executeExternalWebSearch(opts: {
         query: opts.query,
         sources: [],
         latencyMs,
-        message: '联网检索超时 (14s)',
+        message: rt('联网检索超时 (14s)', 'Web search timed out (14s)'),
       };
     }
     const msg = err instanceof Error ? err.message : String(err);
@@ -608,7 +529,7 @@ export async function executeExternalWebSearch(opts: {
       query: opts.query,
       sources: [],
       latencyMs,
-      message: msg || '联网检索失败',
+      message: msg || rt('联网检索失败', 'Web search failed'),
     };
   } finally {
     clearTimeout(timer);
@@ -622,7 +543,7 @@ export async function testWebSearchConnection(
 ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
   const trimmedKey = apiKey.trim();
   if (engine === 'tavily' && !trimmedKey) {
-    return { ok: false, latencyMs: 0, message: '请先填写 API Key' };
+    return { ok: false, latencyMs: 0, message: rt('请先填写 API Key', 'Please enter an API key first') };
   }
   const result = await executeExternalWebSearch({
     engine,
@@ -631,16 +552,19 @@ export async function testWebSearchConnection(
     maxResults: 2,
   });
   if (result.ok) {
-    const modeLabel = engine === 'exa' && !trimmedKey ? '免 Key ' : '';
+    const modeLabel = engine === 'exa' && !trimmedKey ? rt('免 Key ', 'Keyless ') : '';
     return {
       ok: true,
       latencyMs: result.latencyMs,
-      message: `${modeLabel}连接成功 (${result.latencyMs}ms · 返回 ${result.sources.length} 条结果)`,
+      message: rt(
+        `${modeLabel}连接成功 (${result.latencyMs}ms · 返回 ${result.sources.length} 条结果)`,
+        `${modeLabel}Connected (${result.latencyMs}ms · ${result.sources.length} results)`,
+      ),
     };
   }
   return {
     ok: false,
     latencyMs: result.latencyMs,
-    message: result.message || '连接失败',
+    message: result.message || rt('连接失败', 'Connection failed'),
   };
 }

@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, m } from 'motion/react';
 import {
+  ArrowDown,
+  ArrowUp,
   KeyRound,
+  Lock,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
@@ -10,14 +13,11 @@ import type {
   ChatMessage,
   DisplayMode,
   FetchModelsResult,
-  LLMChatMessage,
   LLMImageAttachment,
   LLMProtocol,
   PageContext,
   PromptTemplate,
   ProviderProfile,
-  RuntimePortClientMessage,
-  RuntimePortServerMessage,
   SessionParamsOverride,
   ToastItem,
   ToastType,
@@ -25,12 +25,12 @@ import type {
 import {
   BUILTIN_PROMPTS,
   DEFAULT_SETTINGS,
-  FONT_SIZE_OPTIONS,
   PROTOCOL_META,
   formatTokenPreset,
   isProfileConfigured,
 } from '../../src/lib/defaults';
-import { formatWindowLabel, inferModelContextWindow } from '../../src/lib/contextUsage';
+import { estimateTokens, formatWindowLabel, inferModelContextWindow } from '../../src/lib/contextUsage';
+import { resolveModelSwitchPatch } from '../../src/lib/modelSpecs';
 import {
   I18nProvider,
   localizePromptDisplay,
@@ -38,13 +38,12 @@ import {
 } from '../../src/lib/i18n';
 import {
   buildSystemPromptWithContext,
-  extractFollowUps,
   getAllPrompts,
   renderPromptTemplate,
 } from '../../src/lib/prompts';
 import {
   deleteSession,
-  loadSessions,
+  loadSession,
   loadSettings,
   makeSessionKey,
   normalizeComparableUrl,
@@ -54,22 +53,23 @@ import {
 } from '../../src/lib/storage';
 import { SPRING_SNAPPY } from '../../src/lib/motion';
 import { formatTimestamp } from '../../src/lib/extractors/common';
-import { fetchProviderModels } from '../../src/lib/llm';
 import {
-  buildWebSearchQuery,
-  executeExternalWebSearch,
-  formatWebSearchContext,
   getWebSearchRouteLabel,
-  mergeWebSources,
   resolveWebSearchRoute,
-  type WebSearchResult,
-} from '../../src/lib/webSearch';
-import { preparePageImageAttachments } from '../../src/lib/imageFetch';
+} from '../../src/lib/webSearchRouting';
 import { ContextCard } from '../../src/components/ContextCard';
 import { StreamingMessage } from '../../src/components/StreamingMessage';
 import { PromptBar, type PendingProtocolSwitch } from '../../src/components/PromptBar';
-import { SettingsDrawer } from '../../src/components/SettingsDrawer';
 import { ToastStack } from '../../src/components/ToastStack';
+import { useThemeAndFont } from './hooks/useThemeAndFont';
+import { useChatStream } from './hooks/useChatStream';
+import { cleanHistoryForRequest, toLLMMessages, trimHistoryToBudget } from './chatState';
+import { useFloatingWindow } from './hooks/useFloatingWindow';
+import { useScrollNav } from './hooks/useScrollNav';
+
+const SettingsDrawer = lazy(() =>
+  import('../../src/components/SettingsDrawer').then((mod) => ({ default: mod.SettingsDrawer })),
+);
 
 interface PendingTabNotice {
   tabId: number;
@@ -88,37 +88,28 @@ function mapSummaryLanguageToCode(lang: string): string {
 }
 
 export default function App() {
-  const { isFloatingMode, pinnedTabId, initialWindowId } = useMemo(() => {
-    const params = new URLSearchParams(window.location.search);
-    const floating = params.get('mode') === 'floating';
-    const rawTabId = Number(params.get('tabId'));
-    const rawWindowId = Number(params.get('windowId'));
-    return {
-      isFloatingMode: floating,
-      pinnedTabId: floating && Number.isFinite(rawTabId) && rawTabId > 0 ? rawTabId : undefined,
-      initialWindowId:
-        floating && Number.isFinite(rawWindowId) && rawWindowId > 0 ? rawWindowId : undefined,
-    };
-  }, []);
-  const currentWindowIdRef = useRef<number | undefined>(initialWindowId);
-
-  useEffect(() => {
-    if (currentWindowIdRef.current) return;
-    chrome.windows
-      ?.getCurrent()
-      .then((win) => {
-        if (typeof win?.id === 'number' && win.id > 0) {
-          currentWindowIdRef.current = win.id;
-        }
-      })
-      .catch(() => {});
-  }, []);
-
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsMounted, setSettingsMounted] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'providers' | 'prompts' | 'general'>('providers');
-  const [floatingExpanded, setFloatingExpanded] = useState(false);
+
+  const {
+    isFloatingMode,
+    pinnedTabId,
+    currentWindowIdRef,
+    embedBlocked,
+    floatingExpanded,
+    verifyFloatingLaunchToken,
+    handleCloseFloating,
+    handleToggleFloatingExpanded,
+  } = useFloatingWindow(settingsOpen, settingsLoaded ? settings.themeMode : undefined);
+
+  useEffect(() => {
+    if (settingsOpen && !settingsMounted) {
+      setSettingsMounted(true);
+    }
+  }, [settingsOpen, settingsMounted]);
 
   const [pageContext, setPageContext] = useState<PageContext | null>(null);
   const [extracting, setExtracting] = useState(false);
@@ -133,14 +124,13 @@ export default function App() {
   const [refreshingProfileId, setRefreshingProfileId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  const portRef = useRef<chrome.runtime.Port | null>(null);
-  const activeRequestIdRef = useRef<string | null>(null);
-  const activeAssistantIdRef = useRef<string | null>(null);
   const activeSessionKeyRef = useRef<string>('');
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const prevMsgCountRef = useRef(0);
+  const extractSeqRef = useRef<number>(0);
+  const sessionOverrideSystemRef = useRef<string | undefined>(undefined);
+  const sessionEmbeddedContentRef = useRef<boolean>(false);
   const pageImagesCacheRef = useRef<Map<string, LLMImageAttachment[]>>(new Map());
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const { scrollContainerRef, scrollNavDirection, handleScrollNavClick } = useScrollNav(messages);
 
   // Refs synced to latest state for async callbacks / port handlers
   const settingsRef = useRef(settings);
@@ -235,18 +225,13 @@ export default function App() {
         messages: nextMessages,
         paramsOverride: nextOverride ?? paramsOverrideRef.current,
         sessionProtocol: resolvedProtocol ?? undefined,
+        overrideSystem: sessionOverrideSystemRef.current,
+        embeddedContent: sessionEmbeddedContentRef.current || undefined,
         updatedAt: Date.now(),
       }).catch(() => {});
     },
     [],
   );
-
-  // Apply reading font size CSS token live
-  useEffect(() => {
-    const matched =
-      FONT_SIZE_OPTIONS.find((opt) => opt.id === settings.fontSize) || FONT_SIZE_OPTIONS[1];
-    document.documentElement.style.setProperty('--zephyr-content-font-size', `${matched.px}px`);
-  }, [settings.fontSize]);
 
   const resolvedLocale = useMemo(
     () => resolveUILocale(settings.uiLanguage),
@@ -260,243 +245,45 @@ export default function App() {
     [],
   );
 
-  // Sync <html lang> to resolved UI locale
-  useEffect(() => {
-    document.documentElement.lang = resolvedLocale;
-  }, [resolvedLocale]);
+  useThemeAndFont(settings.fontSize, settings.themeMode, resolvedLocale);
 
-  // Follow Chrome / OS dark-light mode live (or apply manual light/dark override)
-  useEffect(() => {
-    const mode = settings.themeMode || 'system';
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const isZhRef = useRef(isZh);
+  isZhRef.current = isZh;
 
-    const applyTheme = () => {
-      const resolved = mode === 'system' ? (mq.matches ? 'dark' : 'light') : mode;
-      document.documentElement.dataset.theme = resolved;
-      document.documentElement.style.colorScheme = resolved;
-    };
-
-    applyTheme();
-    if (mode !== 'system') return;
-
-    mq.addEventListener('change', applyTheme);
-    return () => mq.removeEventListener('change', applyTheme);
-  }, [settings.themeMode]);
-
-  // Keep first-turn summaries anchored at the top so the user starts reading from the overview,
-  // and only scroll down on multi-turn follow-ups when a new turn starts or user is already at bottom.
-  useEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-
-    const prevCount = prevMsgCountRef.current;
-    prevMsgCountRef.current = messages.length;
-
-    const visibleMessages = messages.filter((m) => !m.hidden);
-    if (visibleMessages.length <= 1) {
-      if (prevCount === 0 && messages.length > 0) {
-        el.scrollTop = 0;
-      }
-      return;
-    }
-
-    const isNewTurn = messages.length > prevCount;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (isNewTurn || distanceFromBottom < 48) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [messages]);
-
-  // Connect persistent streaming port to background service worker
-  const ensurePort = useCallback((): chrome.runtime.Port => {
-    if (portRef.current) return portRef.current;
-    const port = chrome.runtime.connect({ name: 'zephyr-llm-stream' });
-
-    port.onMessage.addListener((msg: RuntimePortServerMessage) => {
-      if (msg.type !== 'STREAM_EVENT') return;
-      if (msg.requestId !== activeRequestIdRef.current) return;
-
-      const assistantId = activeAssistantIdRef.current;
-      if (!assistantId) return;
-
-      const { event } = msg;
-
-      if (event.type === 'thinking') {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? { ...m, thinking: (m.thinking || '') + event.delta }
-              : m,
-          ),
-        );
-      } else if (event.type === 'text') {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? { ...m, content: m.content + event.delta }
-              : m,
-          ),
-        );
-      } else if (event.type === 'web_sources') {
-        setMessages((prev) =>
-          prev.map((m) => {
-            if (m.id !== assistantId) return m;
-            const mergedSources = mergeWebSources(m.webSources, event.sources);
-            const queryText =
-              event.queries && event.queries.length > 0
-                ? event.queries.join(' · ')
-                : m.webSearchQuery;
-            const prevSteps = m.steps || [];
-            const hasSearchStep = prevSteps.some((s) => s.id === 'step-web-search');
-            const detailText =
-              mergedSources.length > 0
-                ? localeRef.current === 'zh-CN'
-                  ? `${mergedSources.length} 篇外部来源${queryText ? ` · ${queryText.slice(0, 40)}` : ''}`
-                  : `${mergedSources.length} web sources${queryText ? ` · ${queryText.slice(0, 40)}` : ''}`
-                : queryText;
-            const nextSteps = hasSearchStep
-              ? prevSteps.map((s) =>
-                  s.id === 'step-web-search'
-                    ? {
-                        ...s,
-                        detail: detailText,
-                        status: mergedSources.length > 0 ? ('done' as const) : s.status,
-                      }
-                    : s,
-                )
-              : [
-                  ...prevSteps.slice(0, Math.max(0, prevSteps.length - 1)),
-                  {
-                    id: 'step-web-search',
-                    label: localeRef.current === 'zh-CN' ? '模型联网检索' : 'Native web search',
-                    detail: detailText,
-                    status: mergedSources.length > 0 ? ('done' as const) : ('running' as const),
-                  },
-                  ...prevSteps.slice(Math.max(0, prevSteps.length - 1)),
-                ];
-            return {
-              ...m,
-              webSources: mergedSources,
-              webSearchQuery: queryText,
-              steps: nextSteps,
-            };
-          }),
-        );
-      } else if (event.type === 'usage') {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  usage: {
-                    inputTokens: event.usage.inputTokens ?? m.usage?.inputTokens,
-                    outputTokens: event.usage.outputTokens ?? m.usage?.outputTokens,
-                    cachedInputTokens:
-                      event.usage.cachedInputTokens ?? m.usage?.cachedInputTokens,
-                  },
-                }
-              : m,
-          ),
-        );
-      } else if (event.type === 'done') {
-        activeRequestIdRef.current = null;
-        activeAssistantIdRef.current = null;
-        setMessages((prev) => {
-          const updated = prev.map((m) => {
-            if (m.id !== assistantId) return m;
-            const { cleanText, followUps } = extractFollowUps(m.content);
-            const durationMs = Date.now() - m.createdAt;
-            return {
-              ...m,
-              content: cleanText,
-              followUps,
-              status: 'done' as const,
-              durationMs,
-              steps: m.steps?.map((s) =>
-                s.status === 'running' ? { ...s, status: 'done' as const, durationMs } : s,
-              ),
-            };
-          });
-          persistCurrentSession(updated);
-          return updated;
-        });
-      } else if (event.type === 'error') {
-        activeRequestIdRef.current = null;
-        activeAssistantIdRef.current = null;
-        const isAborted = event.code === 'ABORTED';
-        setMessages((prev) => {
-          const updated = prev.map((m) => {
-            if (m.id !== assistantId) return m;
-            const durationMs = Date.now() - m.createdAt;
-            return {
-              ...m,
-              status: isAborted ? ('aborted' as const) : ('error' as const),
-              error: isAborted ? undefined : event.message,
-              durationMs,
-              steps: m.steps?.map((s) =>
-                s.status === 'running'
-                  ? { ...s, status: isAborted ? ('done' as const) : ('error' as const), durationMs }
-                  : s,
-              ),
-            };
-          });
-          persistCurrentSession(updated);
-          return updated;
-        });
-      }
-    });
-
-    port.onDisconnect.addListener(() => {
-      portRef.current = null;
-    });
-
-    portRef.current = port;
-    return port;
-  }, [persistCurrentSession]);
-
-  useEffect(() => {
-    return () => {
-      portRef.current?.disconnect();
-      portRef.current = null;
-    };
+  // Session persistence is requested from stream reducers and flushed after commit (never inside a
+  // state updater, which React may invoke twice).
+  const persistPendingRef = useRef(false);
+  const requestPersist = useCallback(() => {
+    persistPendingRef.current = true;
   }, []);
+  useEffect(() => {
+    if (!persistPendingRef.current) return;
+    persistPendingRef.current = false;
+    persistCurrentSession(messages);
+  }, [messages, persistCurrentSession]);
 
-  const abortActiveStream = useCallback(() => {
-    const reqId = activeRequestIdRef.current;
-    const assistantId = activeAssistantIdRef.current;
-    if (!reqId) return;
-    activeRequestIdRef.current = null;
-    activeAssistantIdRef.current = null;
-    try {
-      const msg: RuntimePortClientMessage = { type: 'ABORT_STREAM', requestId: reqId };
-      portRef.current?.postMessage(msg);
-    } catch {
-      // ignore
-    }
-    if (assistantId) {
-      setMessages((prev) => {
-        const updated = prev.map((m) =>
-          m.id === assistantId && m.status === 'streaming'
-            ? {
-                ...m,
-                status: 'aborted' as const,
-                durationMs: Date.now() - m.createdAt,
-                steps: m.steps?.map((s) =>
-                  s.status === 'running' ? { ...s, status: 'done' as const } : s,
-                ),
-              }
-            : m,
+  const {
+    abortActiveStream,
+    beginRequest,
+    isRequestActive,
+    hasActiveRequest,
+    sendStreamRequest,
+  } = useChatStream({ setMessages, requestPersist, isZhRef });
+
+  const handleUpdateSettings = useCallback(
+    (next: AppSettings) => {
+      setSettings(next);
+      saveSettings(next).catch((err) => {
+        // In-memory state is ahead of storage now; tell the user instead of silently losing config on reopen
+        pushToast(
+          'error',
+          t('设置保存失败', 'Failed to save settings'),
+          err instanceof Error ? err.message : String(err),
         );
-        persistCurrentSession(updated);
-        return updated;
       });
-    }
-  }, [persistCurrentSession]);
-
-  const handleUpdateSettings = useCallback((next: AppSettings) => {
-    setSettings(next);
-    saveSettings(next).catch(() => {});
-  }, []);
+    },
+    [pushToast, t],
+  );
 
   const runChatTurn = useCallback(
     async (opts: {
@@ -546,12 +333,48 @@ export default function App() {
         setSessionProtocol(effectiveProfile.protocol);
         sessionProtocolRef.current = effectiveProfile.protocol;
       }
+      if (history.length === 0) {
+        sessionOverrideSystemRef.current = opts.overrideSystem;
+        sessionEmbeddedContentRef.current = Boolean(opts.embeddedContent);
+      } else {
+        if (opts.overrideSystem !== undefined) {
+          sessionOverrideSystemRef.current = opts.overrideSystem;
+        }
+        if (opts.embeddedContent !== undefined) {
+          sessionEmbeddedContentRef.current = opts.embeddedContent;
+        }
+      }
+      const effectiveOverrideSystem = opts.overrideSystem ?? sessionOverrideSystemRef.current;
+      const effectiveEmbeddedContent =
+        opts.embeddedContent !== undefined
+          ? opts.embeddedContent
+          : sessionEmbeddedContentRef.current;
+
+      const pageImageList = page && !page.restricted ? page.images || [] : [];
+      const isImageHeavyPage = pageImageList.length > 0 && (page?.charCount || 0) < 1500;
+      const asksAboutVisual =
+        /(图|截|画|照片|海报|表格|图表|看下|上面|image|img|pic|picture|screenshot|chart|photo|diagram|visual)/i.test(
+          opts.userContent,
+        );
+      // Anchor page images to the first user message that carried them so multi-turn
+      // requests keep a byte-identical multimodal prefix and hit provider prompt caches.
+      const anchoredHistoryMsg = history.find((m) => m.role === 'user' && m.hasPageImages);
+      const shouldAnchorImagesOnCurrentTurn =
+        !anchoredHistoryMsg &&
+        pageImageList.length > 0 &&
+        (history.length === 0 || Boolean(opts.hiddenUser) || isImageHeavyPage || asksAboutVisual);
+      const shouldLoadPageImages =
+        pageImageList.length > 0 &&
+        (Boolean(anchoredHistoryMsg) || shouldAnchorImagesOnCurrentTurn);
+      const maxImagesToAttach = isImageHeavyPage ? 6 : 4;
+
       const now = Date.now();
       const userMsg: ChatMessage = {
         id: `user-${now}`,
         role: 'user',
         content: opts.userContent,
         hidden: opts.hiddenUser,
+        hasPageImages: shouldAnchorImagesOnCurrentTurn ? true : undefined,
         displayPromptId: opts.displayPromptId,
         displayPromptName: opts.displayPromptName,
         displayPromptBuiltin: opts.displayPromptBuiltin,
@@ -567,26 +390,24 @@ export default function App() {
       const effectiveWebSearchEnabled =
         override.webSearchEnabled ?? curSettings.webSearch.enabled;
       const searchRoute = resolveWebSearchRoute(curSettings.webSearch, effectiveProfile);
-      const shouldRunExternalSearch =
-        effectiveWebSearchEnabled &&
-        !opts.hiddenUser &&
-        (searchRoute.mode === 'exa' || searchRoute.mode === 'tavily');
-      const shouldEnableNativeSearch =
-        effectiveWebSearchEnabled && searchRoute.mode === 'native';
-      const externalQuery = shouldRunExternalSearch
-        ? buildWebSearchQuery(opts.userContent, page)
-        : '';
-
-      const pageImageList = page && !page.restricted ? page.images || [] : [];
-      const isImageHeavyPage = pageImageList.length > 0 && (page?.charCount || 0) < 1500;
-      const asksAboutVisual =
-        /(图|截|画|照片|海报|表格|图表|看下|上面|image|img|pic|picture|screenshot|chart|photo|diagram|visual)/i.test(
-          opts.userContent,
-        );
-      const shouldAttachImages =
-        pageImageList.length > 0 &&
-        (history.length === 0 || Boolean(opts.hiddenUser) || isImageHeavyPage || asksAboutVisual);
-      const maxImagesToAttach = isImageHeavyPage ? 6 : 4;
+      const llmWebSearchConfig = (() => {
+        if (!effectiveWebSearchEnabled || searchRoute.mode === 'unconfigured') {
+          return undefined;
+        }
+        if (searchRoute.mode === 'native') {
+          return { enabled: true, native: true };
+        }
+        return {
+          enabled: true,
+          native: false,
+          toolEngine: searchRoute.mode,
+          toolApiKey:
+            searchRoute.mode === 'exa'
+              ? curSettings.webSearch.exaApiKey
+              : curSettings.webSearch.tavilyApiKey,
+          maxResults: curSettings.webSearch.maxResults || 5,
+        };
+      })();
 
       const hasPageContext = Boolean(
         page && !page.restricted && (page.charCount > 0 || pageImageList.length > 0),
@@ -621,7 +442,7 @@ export default function App() {
               },
             ]
           : []),
-        ...(shouldAttachImages
+        ...(shouldAnchorImagesOnCurrentTurn
           ? [
               {
                 id: 'step-images',
@@ -630,19 +451,6 @@ export default function App() {
                   localeRef.current === 'zh-CN'
                     ? `准备 ${Math.min(pageImageList.length, maxImagesToAttach)} 张图片用于多模态理解`
                     : `Preparing ${Math.min(pageImageList.length, maxImagesToAttach)} images for vision`,
-                status: 'running' as const,
-              },
-            ]
-          : []),
-        ...(shouldRunExternalSearch
-          ? [
-              {
-                id: 'step-web-search',
-                label:
-                  localeRef.current === 'zh-CN'
-                    ? `联网检索 (${searchRoute.mode === 'exa' ? 'Exa' : 'Tavily'})`
-                    : `Searching web (${searchRoute.mode === 'exa' ? 'Exa' : 'Tavily'})`,
-                detail: externalQuery.slice(0, 60),
                 status: 'running' as const,
               },
             ]
@@ -664,7 +472,6 @@ export default function App() {
         content: '',
         thinking: '',
         steps,
-        webSearchQuery: externalQuery || undefined,
         status: 'streaming',
         createdAt: Date.now(),
         modelLabel: effectiveProfile.model,
@@ -672,23 +479,33 @@ export default function App() {
 
       const nextMessages = [...history, userMsg, assistantMsg];
       setMessages(nextMessages);
-      activeRequestIdRef.current = requestId;
-      activeAssistantIdRef.current = assistantId;
+      beginRequest(requestId, assistantId);
 
       // Load & compress page images (cached per page URL + count) when multimodal context is needed
       let attachedImages: LLMImageAttachment[] = [];
-      if (shouldAttachImages && page) {
-        const imgCacheKey = `${normalizeComparableUrl(page.url)}::${maxImagesToAttach}::${pageImageList.length}`;
+      if (shouldLoadPageImages && page) {
+        // Key on the actual image URLs: same page URL with a changed image set must not reuse stale attachments
+        const imgCacheKey = `${normalizeComparableUrl(page.url)}::${maxImagesToAttach}::${pageImageList
+          .slice(0, maxImagesToAttach)
+          .map((img) => img.url)
+          .join('|')}`;
         const cachedImgs = pageImagesCacheRef.current.get(imgCacheKey);
         if (cachedImgs) {
           attachedImages = cachedImgs;
         } else {
           let imgRes: { ok?: boolean; attachments?: LLMImageAttachment[] } | undefined;
+          let pageOrigin: string | undefined;
+          try {
+            pageOrigin = new URL(page.url).origin;
+          } catch {
+            pageOrigin = undefined;
+          }
           try {
             imgRes = (await chrome.runtime.sendMessage({
               type: 'ZEPHYR_FETCH_PAGE_IMAGES',
               images: pageImageList,
               maxCount: maxImagesToAttach,
+              pageOrigin,
             })) as { ok?: boolean; attachments?: LLMImageAttachment[] } | undefined;
           } catch {
             imgRes = undefined;
@@ -696,7 +513,12 @@ export default function App() {
           if (imgRes?.ok && Array.isArray(imgRes.attachments)) {
             attachedImages = imgRes.attachments;
           } else {
-            attachedImages = await preparePageImageAttachments(pageImageList, maxImagesToAttach);
+            const { preparePageImageAttachments } = await import('../../src/lib/imageFetch');
+            attachedImages = await preparePageImageAttachments(
+              pageImageList,
+              maxImagesToAttach,
+              pageOrigin,
+            );
           }
           if (attachedImages.length > 0) {
             if (pageImagesCacheRef.current.size >= 8) {
@@ -707,160 +529,97 @@ export default function App() {
           }
         }
 
-        if (activeRequestIdRef.current !== requestId) {
+        if (!isRequestActive(requestId)) {
           return;
         }
 
+        if (shouldAnchorImagesOnCurrentTurn) {
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id === userMsg.id && attachedImages.length === 0) {
+                return { ...m, hasPageImages: undefined };
+              }
+              if (m.id !== assistantId) return m;
+              return {
+                ...m,
+                steps: m.steps?.map((s) =>
+                  s.id === 'step-images'
+                    ? {
+                        ...s,
+                        status: 'done' as const,
+                        detail:
+                          attachedImages.length > 0
+                            ? localeRef.current === 'zh-CN'
+                              ? `已载入 ${attachedImages.length} 张图片`
+                              : `Loaded ${attachedImages.length} images`
+                            : t(
+                                '未能读取到可用图片，仅按文本继续',
+                                'No readable images; continuing with text',
+                              ),
+                      }
+                    : s,
+                ),
+              };
+            }),
+          );
+        }
+      }
+
+      const cleanHistory = cleanHistoryForRequest(history);
+      const imageAnchorId = anchoredHistoryMsg?.id ?? (shouldAnchorImagesOnCurrentTurn ? userMsg.id : undefined);
+
+      // Keep systemPrompt & tool schema byte-identical across turns
+      // so OpenAI / DeepSeek / Gemini / Claude prompt prefix caching hits reliably.
+      const systemPrompt = buildSystemPromptWithContext(
+        effectiveOverrideSystem || curSettings.globalSystemPrompt,
+        page,
+        curSettings.summaryLanguage,
+        !effectiveEmbeddedContent,
+        effectiveIntelligentUI,
+        Boolean(llmWebSearchConfig),
+      );
+
+      const contextWindow =
+        effectiveProfile.contextWindow && effectiveProfile.contextWindow >= 4096
+          ? effectiveProfile.contextWindow
+          : inferModelContextWindow(
+              effectiveProfile.model,
+              effectiveProfile.protocol,
+              effectiveProfile.availableModels,
+            );
+      const historyBudget =
+        Math.floor(contextWindow * 0.9) -
+        effectiveProfile.maxTokens -
+        estimateTokens(systemPrompt) -
+        estimateTokens(userMsg.content) -
+        attachedImages.length * 1500;
+      const droppedTurns = trimHistoryToBudget(cleanHistory, historyBudget, [
+        imageAnchorId,
+        // Templates with embedded page content carry the page in the first user turn — never drop it
+        effectiveEmbeddedContent ? cleanHistory.find((m) => m.role === 'user')?.id : undefined,
+      ]);
+      if (droppedTurns > 0) {
+        const notice =
+          localeRef.current === 'zh-CN'
+            ? `对话已超出上下文窗口，本轮省略了最早的 ${droppedTurns} 轮问答`
+            : `Conversation exceeded the context window; omitted the ${droppedTurns} oldest turn(s)`;
         setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  steps: m.steps?.map((s) =>
-                    s.id === 'step-images'
-                      ? {
-                          ...s,
-                          status: 'done' as const,
-                          detail:
-                            attachedImages.length > 0
-                              ? localeRef.current === 'zh-CN'
-                                ? `已载入 ${attachedImages.length} 张图片`
-                                : `Loaded ${attachedImages.length} images`
-                              : t('未能读取到可用图片，仅按文本继续', 'No readable images; continuing with text'),
-                        }
-                      : s,
-                  ),
-                }
-              : m,
-          ),
+          prev.map((m) => (m.id === assistantId ? { ...m, notices: [...(m.notices || []), notice] } : m)),
         );
       }
 
-      let webSearchContextBlock = '';
-      if (shouldRunExternalSearch && (searchRoute.mode === 'exa' || searchRoute.mode === 'tavily')) {
-        const engine = searchRoute.mode;
-        const searchApiKey =
-          engine === 'exa' ? curSettings.webSearch.exaApiKey : curSettings.webSearch.tavilyApiKey;
-        let searchRes: WebSearchResult | undefined;
-        try {
-          searchRes = (await chrome.runtime.sendMessage({
-            type: 'ZEPHYR_WEB_SEARCH',
-            engine,
-            apiKey: searchApiKey,
-            query: externalQuery,
-            maxResults: curSettings.webSearch.maxResults || 5,
-          })) as WebSearchResult | undefined;
-        } catch {
-          searchRes = undefined;
-        }
-        if (!searchRes || typeof searchRes.ok !== 'boolean') {
-          searchRes = await executeExternalWebSearch({
-            engine,
-            apiKey: searchApiKey,
-            query: externalQuery,
-            maxResults: curSettings.webSearch.maxResults || 5,
-          });
-        }
-
-        // Abort if user cancelled or started a newer request while searching
-        if (activeRequestIdRef.current !== requestId) {
-          return;
-        }
-
-        if (searchRes.ok && searchRes.sources.length > 0) {
-          webSearchContextBlock = formatWebSearchContext(externalQuery, searchRes.sources);
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantId
-                ? {
-                    ...m,
-                    webSources: searchRes!.sources,
-                    steps: m.steps?.map((s) =>
-                      s.id === 'step-web-search'
-                        ? {
-                            ...s,
-                            status: 'done' as const,
-                            durationMs: searchRes!.latencyMs,
-                            detail:
-                              localeRef.current === 'zh-CN'
-                                ? `已找到 ${searchRes!.sources.length} 篇来源 (${searchRes!.latencyMs}ms)`
-                                : `Found ${searchRes!.sources.length} sources (${searchRes!.latencyMs}ms)`,
-                          }
-                        : s,
-                    ),
-                  }
-                : m,
-            ),
-          );
-        } else {
-          const failNote = searchRes.ok
-            ? t('未检索到相关外部结果，按当前上下文继续回答', 'No external results found; continuing with page context')
-            : searchRes.message || t('联网检索失败，已降级为普通回答', 'Web search failed; continuing without web results');
-          if (!searchRes.ok) {
-            pushToast('info', t('联网检索未成功，已继续回答', 'Web search failed; continuing'), searchRes.message);
-          }
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantId
-                ? {
-                    ...m,
-                    steps: m.steps?.map((s) =>
-                      s.id === 'step-web-search'
-                        ? {
-                            ...s,
-                            status: searchRes!.ok ? ('done' as const) : ('error' as const),
-                            durationMs: searchRes!.latencyMs,
-                            detail: failNote,
-                          }
-                        : s,
-                    ),
-                  }
-                : m,
-            ),
-          );
-        }
-      }
-
-      const llmMessages: LLMChatMessage[] = [...history, userMsg]
-        .filter((m) => m.status === 'done' || m.role === 'user')
-        .filter((m) => m.content.trim().length > 0)
-        .map((m, idx, arr) => {
-          if (idx === arr.length - 1 && m.role === 'user') {
-            const withSearch = webSearchContextBlock ? `${m.content}${webSearchContextBlock}` : m.content;
-            return {
-              role: m.role,
-              content: withSearch,
-              images: attachedImages.length > 0 ? attachedImages : undefined,
-            };
-          }
-          return { role: m.role, content: m.content };
-        });
-
-      // Keep systemPrompt byte-identical across turns (same webSearch & page flags)
-      // so OpenAI / DeepSeek / Gemini / Claude prompt prefix caching hits reliably.
-      const systemPrompt = buildSystemPromptWithContext(
-        opts.overrideSystem || curSettings.globalSystemPrompt,
-        page,
-        curSettings.summaryLanguage,
-        !opts.embeddedContent,
-        effectiveIntelligentUI,
-        effectiveWebSearchEnabled && searchRoute.mode !== 'unconfigured',
-      );
-
-      const port = ensurePort();
-      const portMsg: RuntimePortClientMessage = {
-        type: 'STREAM_CHAT',
-        payload: {
+      sendStreamRequest(
+        {
           requestId,
           profile: effectiveProfile,
           systemPrompt,
-          messages: llmMessages,
-          webSearch: shouldEnableNativeSearch ? { enabled: true, native: true } : undefined,
+          messages: toLLMMessages([...cleanHistory, userMsg], imageAnchorId, attachedImages),
+          webSearch: llmWebSearchConfig,
         },
-      };
-      port.postMessage(portMsg);
+        assistantId,
+      );
     },
-    [abortActiveStream, ensurePort, pushToast],
+    [abortActiveStream, beginRequest, isRequestActive, pushToast, sendStreamRequest],
   );
 
   const runPromptTemplate = useCallback(
@@ -890,6 +649,7 @@ export default function App() {
 
   const extractAndSyncTab = useCallback(
     async (opts?: { tabId?: number; forceSummarize?: boolean; ignoreCache?: boolean }) => {
+      const seq = ++extractSeqRef.current;
       setExtracting(true);
       setPendingTab(null);
       try {
@@ -900,6 +660,8 @@ export default function App() {
           maxChars: curSettings.contextMaxChars,
           preferredLang: mapSummaryLanguageToCode(curSettings.summaryLanguage),
         })) as PageContext | undefined;
+
+        if (seq !== extractSeqRef.current) return;
 
         if (!extracted || typeof extracted.tabId !== 'number') {
           throw new Error(
@@ -917,23 +679,28 @@ export default function App() {
         activeSessionKeyRef.current = key;
 
         if (!opts?.ignoreCache) {
-          const sessions = await loadSessions();
-          const cached = sessions[key];
+          const cached = await loadSession(key).catch(() => undefined);
+          if (seq !== extractSeqRef.current) return;
           if (cached && cached.messages.length > 0 && !opts?.forceSummarize) {
             setMessages(cached.messages);
             setParamsOverride(cached.paramsOverride || {});
             const cachedProto = cached.sessionProtocol ?? null;
             setSessionProtocol(cachedProto);
             sessionProtocolRef.current = cachedProto;
+            sessionOverrideSystemRef.current = cached.overrideSystem;
+            sessionEmbeddedContentRef.current = Boolean(cached.embeddedContent);
             setPendingProtocolSwitch(null);
             return;
           }
         }
 
+        if (seq !== extractSeqRef.current) return;
         setMessages([]);
         setParamsOverride({});
         setSessionProtocol(null);
         sessionProtocolRef.current = null;
+        sessionOverrideSystemRef.current = undefined;
+        sessionEmbeddedContentRef.current = false;
         setPendingProtocolSwitch(null);
 
         const profile =
@@ -961,22 +728,30 @@ export default function App() {
           runPromptTemplate(summaryTpl, extracted, true);
         }
       } catch (err) {
+        if (seq !== extractSeqRef.current) return;
         pushToast(
           'error',
           t('提取网页失败', 'Failed to extract page'),
           err instanceof Error ? err.message : String(err),
         );
       } finally {
-        setExtracting(false);
+        if (seq === extractSeqRef.current) {
+          setExtracting(false);
+        }
       }
     },
     [pushToast, runPromptTemplate],
   );
 
-  // Initial load: settings + pending shortcut command + active tab context
+  // Initial load: verify floating launch token (prevent third-party iframe abuse), load settings & tab context
   useEffect(() => {
     let mounted = true;
+    let unsub: (() => void) | null = null;
+
     (async () => {
+      const allowed = await verifyFloatingLaunchToken();
+      if (!mounted || !allowed) return;
+
       const loaded = await loadSettings();
       if (!mounted) return;
       setSettings(loaded);
@@ -1001,24 +776,25 @@ export default function App() {
         // ignore
       }
 
+      unsub = subscribeSettings((next) => {
+        setSettings(next);
+      });
+
       await extractAndSyncTab({ tabId: targetTabId, forceSummarize });
     })();
 
-    const unsub = subscribeSettings((next) => {
-      setSettings(next);
-    });
-
     return () => {
       mounted = false;
-      unsub();
+      unsub?.();
     };
-  }, [extractAndSyncTab, pinnedTabId]);
+  }, [extractAndSyncTab, pinnedTabId, verifyFloatingLaunchToken]);
 
   // Listen to shortcut command while side panel or floating window is already open
   useEffect(() => {
     const onMessage = (message: { type?: string; tabId?: number }) => {
       if (message?.type === 'ZEPHYR_COMMAND_SUMMARIZE') {
         if (pinnedTabId && message.tabId && message.tabId !== pinnedTabId) return;
+        chrome.storage.session?.remove('zephyr:pendingCommand').catch(() => {});
         extractAndSyncTab({
           tabId: pinnedTabId ?? message.tabId,
           forceSummarize: true,
@@ -1029,43 +805,6 @@ export default function App() {
     chrome.runtime.onMessage.addListener(onMessage);
     return () => chrome.runtime.onMessage.removeListener(onMessage);
   }, [extractAndSyncTab, pinnedTabId]);
-
-  // Close centered floating modal on Esc (when settings drawer is closed)
-  const handleCloseFloating = useCallback(() => {
-    if (!isFloatingMode) return;
-    try {
-      window.parent.postMessage({ type: 'ZEPHYR_CLOSE_FLOATING' }, '*');
-    } catch {
-      // ignore
-    }
-  }, [isFloatingMode]);
-
-  const handleToggleFloatingExpanded = useCallback(() => {
-    if (!isFloatingMode) return;
-    setFloatingExpanded((prev) => {
-      const next = !prev;
-      try {
-        window.parent.postMessage({ type: 'ZEPHYR_SET_FLOATING_EXPANDED', expanded: next }, '*');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, [isFloatingMode]);
-
-  useEffect(() => {
-    if (!isFloatingMode) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (settingsOpen) {
-        setSettingsOpen(false);
-        return;
-      }
-      handleCloseFloating();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFloatingMode, settingsOpen, handleCloseFloating]);
 
   // Tab switch / navigation awareness (including SPA URL changes on Bilibili & YouTube)
   useEffect(() => {
@@ -1208,6 +947,8 @@ export default function App() {
         displayPromptId: prevUser.displayPromptId,
         displayPromptName: prevUser.displayPromptName,
         displayPromptBuiltin: prevUser.displayPromptBuiltin,
+        overrideSystem: sessionOverrideSystemRef.current,
+        embeddedContent: sessionEmbeddedContentRef.current,
         baseHistory,
       });
     },
@@ -1219,6 +960,8 @@ export default function App() {
     setMessages([]);
     setSessionProtocol(null);
     sessionProtocolRef.current = null;
+    sessionOverrideSystemRef.current = undefined;
+    sessionEmbeddedContentRef.current = false;
     setPendingProtocolSwitch(null);
     if (activeSessionKeyRef.current) {
       deleteSession(activeSessionKeyRef.current).catch(() => {});
@@ -1265,8 +1008,10 @@ export default function App() {
 
       setPendingProtocolSwitch(null);
       const changed = profileId !== currentActive.id || modelId !== currentActive.model;
+      const patch = resolveModelSwitchPatch(targetProfile, modelId);
+
       const nextProfiles = cur.profiles.map((p) =>
-        p.id === profileId ? { ...p, model: modelId } : p,
+        p.id === profileId ? { ...p, ...patch } : p,
       );
       handleUpdateSettings({
         ...cur,
@@ -1280,16 +1025,16 @@ export default function App() {
         if (messagesRef.current.length > 0) {
           persistCurrentSession(messagesRef.current, undefined, cleanedOverride);
           const win =
-            targetProfile.contextWindow ||
-            inferModelContextWindow(modelId, targetProfile.protocol);
+            patch.contextWindow ||
+            inferModelContextWindow(modelId, targetProfile.protocol, targetProfile.availableModels);
           pushToast(
             'info',
             localeRef.current === 'zh-CN'
               ? `已切换至 ${modelId}`
               : `Switched to ${modelId}`,
             localeRef.current === 'zh-CN'
-              ? `单次输出 ${formatTokenPreset(targetProfile.maxTokens)} · 上下文窗口 ${formatWindowLabel(win)}`
-              : `Max output ${formatTokenPreset(targetProfile.maxTokens)} · Context ${formatWindowLabel(win)}`,
+              ? `单次输出 ${formatTokenPreset(patch.maxTokens)} · 上下文窗口 ${formatWindowLabel(win)}`
+              : `Max output ${formatTokenPreset(patch.maxTokens)} · Context ${formatWindowLabel(win)}`,
           );
         }
       }
@@ -1311,6 +1056,8 @@ export default function App() {
     setMessages([]);
     setSessionProtocol(null);
     sessionProtocolRef.current = null;
+    sessionOverrideSystemRef.current = undefined;
+    sessionEmbeddedContentRef.current = false;
     if (activeSessionKeyRef.current) {
       deleteSession(activeSessionKeyRef.current).catch(() => {});
     }
@@ -1318,8 +1065,10 @@ export default function App() {
     const cleanedOverride = resetModelScopedOverrides(paramsOverrideRef.current);
     setParamsOverride(cleanedOverride);
 
+    const patch = resolveModelSwitchPatch(target, modelId);
+
     const nextProfiles = cur.profiles.map((p) =>
-      p.id === profileId ? { ...p, model: modelId } : p,
+      p.id === profileId ? { ...p, ...patch } : p,
     );
     handleUpdateSettings({
       ...cur,
@@ -1411,6 +1160,7 @@ export default function App() {
           result = undefined;
         }
         if (!result || typeof result.ok !== 'boolean') {
+          const { fetchProviderModels } = await import('../../src/lib/llm');
           result = await fetchProviderModels(target);
         }
         if (result.ok) {
@@ -1535,12 +1285,26 @@ export default function App() {
     pushToast('success', t('已保存为当前模型默认参数', 'Saved as model defaults'));
   };
 
-  const handleCopyText = (text: string) => {
-    navigator.clipboard
-      .writeText(text)
-      .then(() => pushToast('success', t('已复制到剪贴板', 'Copied to clipboard')))
-      .catch(() => pushToast('error', t('复制失败', 'Copy failed')));
-  };
+  const handleCopyText = useCallback(
+    (text: string) => {
+      navigator.clipboard
+        .writeText(text)
+        .then(() => pushToast('success', t('已复制到剪贴板', 'Copied to clipboard')))
+        .catch(() => pushToast('error', t('复制失败', 'Copy failed')));
+    },
+    [pushToast, t],
+  );
+
+  const handleFollowUpClick = useCallback(
+    (q: string) => {
+      // Follow-up chips / IUI "ask" buttons must not silently abort an in-flight generation
+      if (hasActiveRequest()) return;
+      runChatTurn({ userContent: q });
+    },
+    [hasActiveRequest, runChatTurn],
+  );
+
+  const pageParagraphs = useMemo(() => pageContext?.paragraphs || [], [pageContext]);
 
   const profileConfigured = isProfileConfigured(activeProfile);
   const defaultSummaryDisplay = localizePromptDisplay(defaultSummaryPrompt, resolvedLocale);
@@ -1555,6 +1319,10 @@ export default function App() {
   );
   const activeWebSearchEnabled =
     paramsOverride.webSearchEnabled ?? settings.webSearch.enabled;
+
+  if (embedBlocked) {
+    return null;
+  }
 
   return (
     <I18nProvider locale={resolvedLocale}>
@@ -1596,20 +1364,28 @@ export default function App() {
         onCloseFloating={isFloatingMode ? handleCloseFloating : undefined}
       />
 
-      {/* Main Scrollable Area */}
-      <main
-        ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto px-5 py-4 space-y-6"
-      >
+      {/* Main Scrollable Area + Floating Scroll Jump Button */}
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <main
+          ref={scrollContainerRef}
+          className={`flex-1 overflow-y-auto px-5 ${
+            settingsLoaded && messages.length === 0 ? 'py-6 flex flex-col' : 'pt-4 pb-12'
+          }`}
+        >
+        <div
+          className={`w-full ${
+            settingsLoaded && messages.length === 0 ? 'flex-1 flex flex-col' : 'space-y-6'
+          }`}
+        >
         {settingsLoaded && messages.length === 0 ? (
-          <motion.div
+          <m.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0, transition: SPRING_SNAPPY }}
-            className="h-full flex flex-col justify-center pb-6"
+            className="flex-1 w-full flex flex-col items-center justify-center"
           >
             {!profileConfigured ? (
               <div
-                className="rounded-[12px] border p-3.5 space-y-2.5"
+                className="w-full max-w-[400px] rounded-[12px] border p-3.5 space-y-2.5"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-strong)',
@@ -1695,6 +1471,36 @@ export default function App() {
                   )}
                 </span>
               </div>
+            ) : pageContext?.restricted ? (
+              <div className="flex flex-col items-center text-center gap-2.5 px-5 max-w-[340px]">
+                <span
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[12px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--warning-soft)',
+                    borderColor: 'var(--warning-border)',
+                    color: 'var(--warning)',
+                  }}
+                >
+                  <Lock strokeWidth={1.9} className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {t('受限页面 · 无法自动读取正文', 'Restricted page · Cannot read content')}
+                  </span>
+                </span>
+                <p
+                  className="text-[12px] leading-relaxed"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {isZh ? (
+                    <>
+                      可直接粘贴文本提问，或输入 <span className="font-mono-tabular">/</span> 选择提示词模板
+                    </>
+                  ) : (
+                    <>
+                      Paste text directly to ask, or type <span className="font-mono-tabular">/</span> for prompts
+                    </>
+                  )}
+                </p>
+              </div>
             ) : (
               <div
                 className="text-center text-[12px] px-4 space-y-2.5"
@@ -1730,7 +1536,7 @@ export default function App() {
                 </div>
               </div>
             )}
-          </motion.div>
+          </m.div>
         ) : (
           messages.map((msg, idx) => (
             <StreamingMessage
@@ -1738,17 +1544,57 @@ export default function App() {
               message={msg}
               isFirstMessage={idx === 0}
               isVideo={isVideoPage}
-              paragraphs={pageContext?.paragraphs || []}
+              paragraphs={pageParagraphs}
               showThinkingTrace={settings.showThinkingTrace}
               onCiteClick={handleCiteClick}
               onSeekVideo={isVideoPage ? handleSeekVideo : undefined}
-              onFollowUpClick={(q) => runChatTurn({ userContent: q })}
+              onFollowUpClick={handleFollowUpClick}
               onRegenerate={handleRegenerate}
               onCopy={handleCopyText}
             />
           ))
         )}
-      </main>
+        </div>
+        </main>
+
+        <div className="pointer-events-none absolute inset-x-0 bottom-2.5 z-20 flex justify-center">
+          <AnimatePresence>
+            {messages.length > 0 && scrollNavDirection !== 'none' && (
+              <m.button
+                key="scroll-nav-btn"
+                type="button"
+                initial={{ opacity: 0, scale: 0.86, y: 6 }}
+                animate={{ opacity: 1, scale: 1, y: 0, transition: SPRING_SNAPPY }}
+                exit={{ opacity: 0, scale: 0.88, y: 4, transition: { duration: 0.14 } }}
+                onClick={handleScrollNavClick}
+                title={
+                  scrollNavDirection === 'bottom'
+                    ? t('回到底部', 'Scroll to bottom')
+                    : t('回到顶部', 'Scroll to top')
+                }
+                aria-label={
+                  scrollNavDirection === 'bottom'
+                    ? t('回到底部', 'Scroll to bottom')
+                    : t('回到顶部', 'Scroll to top')
+                }
+                className="pointer-events-auto fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-full border cursor-pointer hover:bg-[var(--bg-subtle)]"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-primary)',
+                  boxShadow: 'var(--shadow-popover)',
+                }}
+              >
+                {scrollNavDirection === 'bottom' ? (
+                  <ArrowDown strokeWidth={1.9} className="w-4 h-4" />
+                ) : (
+                  <ArrowUp strokeWidth={1.9} className="w-4 h-4" />
+                )}
+              </m.button>
+            )}
+          </AnimatePresence>
+        </div>
+      </div>
 
       {/* Bottom Composite Prompt Bar */}
       <PromptBar
@@ -1856,16 +1702,20 @@ export default function App() {
         onAbort={abortActiveStream}
       />
 
-      {/* Layered Settings Drawer */}
-      <SettingsDrawer
-        open={settingsOpen}
-        settings={settings}
-        initialTab={settingsTab}
-        onClose={() => setSettingsOpen(false)}
-        onUpdateSettings={handleSettingsDrawerUpdate}
-        onChangeDisplayMode={handleChangeDisplayMode}
-        onNotify={pushToast}
-      />
+      {/* Layered Settings Drawer (lazy-loaded on first open) */}
+      {settingsMounted && (
+        <Suspense fallback={null}>
+          <SettingsDrawer
+            open={settingsOpen}
+            settings={settings}
+            initialTab={settingsTab}
+            onClose={() => setSettingsOpen(false)}
+            onUpdateSettings={handleSettingsDrawerUpdate}
+            onChangeDisplayMode={handleChangeDisplayMode}
+            onNotify={pushToast}
+          />
+        </Suspense>
+      )}
     </div>
     </I18nProvider>
   );

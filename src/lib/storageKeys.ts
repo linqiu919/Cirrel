@@ -1,0 +1,28 @@
+// Single source of truth for chrome.storage keys (kept dependency-free so the content script can import it).
+export const SETTINGS_KEY = 'zephyr:settings:v1';
+/** Legacy single-map session store (migrated to per-session keys on first access) */
+export const SESSIONS_KEY = 'zephyr:sessions:v1';
+/** Each session lives under its own key so concurrent writers (side panel + floating iframes) never clobber each other */
+export const SESSION_KEY_PREFIX = 'zephyr:session:';
+export const SESSION_INDEX_KEY = 'zephyr:session-index:v2';
+export const SEEDED_PRESETS_KEY = 'zephyr:seeded-presets:v1';
+export const FLOATING_EXPANDED_KEY = 'zephyr_floating_expanded';
+/**
+ * Non-sensitive UI preference mirror (themeMode / uiLanguage) written alongside settings.
+ * Content scripts must read ONLY this key — never SETTINGS_KEY, which contains API keys.
+ */
+export const UI_PREFS_KEY = 'zephyr:ui-prefs:v1';
+
+export interface UIPrefsMirror {
+  themeMode?: 'system' | 'light' | 'dark';
+  uiLanguage?: 'system' | 'zh-CN' | 'en';
+}
+
+/** True inside extension pages / service worker; false inside content scripts running on web pages. */
+export function isExtensionContext(): boolean {
+  try {
+    return globalThis.location?.protocol === 'chrome-extension:';
+  } catch {
+    return false;
+  }
+}

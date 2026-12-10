@@ -54,7 +54,7 @@ function isNoiseImageElement(img: Element): boolean {
   const attrW = Number(img.getAttribute('width') || 0);
   const attrH = Number(img.getAttribute('height') || 0);
   if ((attrW > 0 && attrW < 96) || (attrH > 0 && attrH < 72)) return true;
-  if (img instanceof HTMLImageElement) {
+  if (img instanceof HTMLImageElement && img.isConnected) {
     const nw = img.naturalWidth;
     const nh = img.naturalHeight;
     if ((nw > 0 && nw < 120) || (nh > 0 && nh < 90)) return true;
@@ -352,9 +352,16 @@ async function tryExtractDiscourseViaApi(maxChars: number): Promise<{
       const author = post.username || post.name || undefined;
 
       // Bind live DOM element when this post is currently mounted in the viewport
-      const domCooked = document.querySelector(
-        `article[data-post-id="${post.id}"] .cooked, #post_${post.post_number} .cooked`,
-      );
+      const safePostId = Number.isSafeInteger(post.id) && post.id > 0 ? post.id : null;
+      const safePostNum =
+        Number.isSafeInteger(post.post_number) && post.post_number > 0 ? post.post_number : null;
+      const domSelector = [
+        safePostId !== null ? `article[data-post-id="${safePostId}"] .cooked` : '',
+        safePostNum !== null ? `#post_${safePostNum} .cooked` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const domCooked = domSelector ? document.querySelector(domSelector) : null;
 
       // Extract substantive images from OP (up to 6) and comments (up to 8 total)
       if (images.length < 8) {
@@ -709,6 +716,9 @@ function tryExtractGenericDiscussion(): {
   opAuthor?: string;
   items: RawDiscussionItem[];
 } | null {
+  const isZhihuQuestionPage =
+    /(^|\.)zhihu\.com$/i.test(window.location.hostname) &&
+    /^\/question\/\d+/.test(window.location.pathname);
   const commentSelectors = [
     '.comments-list .comment-content',
     '.comment-list .comment-body',
@@ -716,7 +726,7 @@ function tryExtractGenericDiscussion(): {
     '[data-testid="comment-content"]',
     '.post-comment .post-content',
     '.reply-list .reply-content',
-    '.List-item .RichContent-inner',
+    ...(isZhihuQuestionPage ? ['.List-item .RichContent-inner'] : []),
   ];
 
   let commentBodies: Element[] = [];

@@ -1,13 +1,14 @@
-import { motion } from 'motion/react';
+import { useEffect, useState } from 'react';
+import { m } from 'motion/react';
 import { RotateCcw, Save } from 'lucide-react';
 import type { ProviderProfile, SessionParamsOverride } from '../types';
 import {
   DEFAULT_MAX_OUTPUT_TOKENS,
-  MAX_OUTPUT_TOKEN_PRESETS,
   MAX_OUTPUT_TOKENS_MAX,
   MAX_OUTPUT_TOKENS_MIN,
   formatTokenPreset,
 } from '../lib/defaults';
+import { getModelSpecRecommendation } from '../lib/modelSpecs';
 import { POPOVER_VARIANTS } from '../lib/motion';
 import { useI18n } from '../lib/i18n';
 
@@ -35,20 +36,29 @@ export function FineTunePopover({
   const temperature = override.temperature ?? profile.temperature;
   const maxTokens = override.maxTokens ?? profile.maxTokens;
   const thinkingEnabled = override.thinkingEnabled ?? profile.thinkingEnabled;
+  const [maxTokensInput, setMaxTokensInput] = useState(String(maxTokens));
+
+  useEffect(() => {
+    setMaxTokensInput(String(maxTokens));
+  }, [maxTokens]);
 
   const maxTemp = profile.protocol === 'anthropic' ? 1.0 : 2.0;
+  const modelSpec = getModelSpecRecommendation(profile.model, profile.protocol, {
+    availableModels: profile.availableModels,
+    thinkingEnabled,
+  });
   const hasOverride =
     override.temperature !== undefined ||
     override.maxTokens !== undefined ||
     override.thinkingEnabled !== undefined;
 
   return (
-    <motion.div
+    <m.div
       variants={POPOVER_VARIANTS}
       initial="initial"
       animate="animate"
       exit="exit"
-      className="origin-bottom-right absolute bottom-full right-0 mb-2 w-[276px] rounded-[12px] border p-3 z-30"
+      className="origin-bottom-right absolute bottom-full right-0 mb-2 w-[276px] max-w-[calc(100vw-24px)] max-h-[min(65vh,460px)] overflow-y-auto rounded-[12px] border p-3 z-30"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-strong)',
@@ -72,6 +82,7 @@ export function FineTunePopover({
             type="button"
             onClick={() => onChangeOverride({})}
             title={t('重置为配置默认', 'Reset to profile defaults')}
+            aria-label={t('重置为配置默认', 'Reset to profile defaults')}
             className="fm-pressable p-1.5 rounded-[7px] hover:bg-[var(--bg-subtle)] cursor-pointer"
             style={{ color: 'var(--text-secondary)' }}
           >
@@ -112,32 +123,57 @@ export function FineTunePopover({
 
         {/* Max Tokens */}
         <div>
-          <div className="flex items-center justify-between text-[11.5px] mb-1.5">
-            <span style={{ color: 'var(--text-secondary)' }}>Max Output Tokens</span>
+          <div className="flex items-center justify-between gap-2 text-[11.5px] mb-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span style={{ color: 'var(--text-secondary)' }}>Max Output Tokens</span>
+              {maxTokens !== modelSpec.recommendedMaxOutput && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeOverride({
+                      ...override,
+                      maxTokens: modelSpec.recommendedMaxOutput,
+                    })
+                  }
+                  className="text-[10px] px-1.5 py-[0.5px] rounded hover:bg-[var(--bg-subtle)] cursor-pointer shrink-0 font-mono-tabular"
+                  style={{ color: 'var(--text-muted)' }}
+                  title={t('套用该模型稳妥推荐输出值', 'Apply safe recommended output tokens')}
+                >
+                  {t('推荐', 'Rec')} {formatTokenPreset(modelSpec.recommendedMaxOutput)}
+                </button>
+              )}
+            </div>
             <input
               type="number"
               min={MAX_OUTPUT_TOKENS_MIN}
               max={MAX_OUTPUT_TOKENS_MAX}
               step={1024}
-              value={maxTokens}
+              value={maxTokensInput}
               onChange={(e) => {
-                const n = Number(e.target.value);
-                if (!Number.isNaN(n)) {
+                const raw = e.target.value;
+                setMaxTokensInput(raw);
+                if (!raw.trim()) return;
+                const n = Number(raw);
+                if (!Number.isNaN(n) && n > 0) {
                   onChangeOverride({ ...override, maxTokens: n });
                 }
               }}
-              onBlur={() =>
-                onChangeOverride({
-                  ...override,
-                  maxTokens: Math.min(
-                    MAX_OUTPUT_TOKENS_MAX,
-                    Math.max(
-                      MAX_OUTPUT_TOKENS_MIN,
-                      Math.round(maxTokens || DEFAULT_MAX_OUTPUT_TOKENS),
+              onBlur={() => {
+                const parsed = Number(maxTokensInput);
+                const clamped = Math.min(
+                  MAX_OUTPUT_TOKENS_MAX,
+                  Math.max(
+                    MAX_OUTPUT_TOKENS_MIN,
+                    Math.round(
+                      !Number.isNaN(parsed) && parsed > 0
+                        ? parsed
+                        : maxTokens || DEFAULT_MAX_OUTPUT_TOKENS,
                     ),
                   ),
-                })
-              }
+                );
+                setMaxTokensInput(String(clamped));
+                onChangeOverride({ ...override, maxTokens: clamped });
+              }}
               className="w-24 text-right rounded border px-1.5 py-0.5 font-mono-tabular text-[11.5px] font-semibold outline-none focus:border-[var(--accent-border)]"
               style={{
                 backgroundColor: 'var(--bg-canvas)',
@@ -147,7 +183,7 @@ export function FineTunePopover({
             />
           </div>
           <div className="grid grid-cols-4 gap-1">
-            {MAX_OUTPUT_TOKEN_PRESETS.map((val) => {
+            {modelSpec.outputPresets.map((val) => {
               const active = maxTokens === val;
               return (
                 <button
@@ -186,6 +222,7 @@ export function FineTunePopover({
             type="button"
             role="switch"
             aria-checked={thinkingEnabled}
+            aria-label={t('深度思考（Thinking）', 'Deep Thinking')}
             onClick={() =>
               onChangeOverride({
                 ...override,
@@ -223,6 +260,6 @@ export function FineTunePopover({
           </button>
         </div>
       )}
-    </motion.div>
+    </m.div>
   );
 }

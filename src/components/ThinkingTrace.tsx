@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, m } from 'motion/react';
 import { ChevronRight, CheckCircle2, AlertCircle, Brain } from 'lucide-react';
 import type { TraceStep } from '../types';
 import { useI18n } from '../lib/i18n';
@@ -80,19 +80,19 @@ export function ThinkingTrace({
           )}
         </div>
 
-        <motion.span
+        <m.span
           animate={{ rotate: expanded ? 90 : 0 }}
           transition={{ duration: 0.16, ease: EASE_FUNCTIONAL }}
           className="shrink-0"
           style={{ color: 'var(--text-muted)' }}
         >
           <ChevronRight strokeWidth={1.85} className="w-4 h-4" />
-        </motion.span>
+        </m.span>
       </button>
 
       <AnimatePresence initial={false}>
         {expanded && hasContent && (
-          <motion.div
+          <m.div
             key="trace-body"
             initial={{ height: 0, opacity: 0 }}
             animate={{
@@ -186,7 +186,7 @@ export function ThinkingTrace({
                 </div>
               )}
             </div>
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
     </div>

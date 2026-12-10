@@ -9,6 +9,7 @@ import { fetchAnthropicModels, streamAnthropic, testAnthropic } from './anthropi
 import { fetchGeminiModels, streamGemini, testGemini } from './gemini';
 import { fetchOpenAIModels, streamOpenAI, testOpenAI } from './openai';
 import { classifyHttpError, extractErrorMessage } from './sse';
+import { rt } from '../locale';
 
 export async function streamLLM(
   payload: LLMRequestPayload,
@@ -27,18 +28,23 @@ export async function streamLLM(
         await streamGemini(payload, onEvent, signal);
         break;
       default:
-        onEvent({ type: 'error', code: 'UNKNOWN', message: '不支持的协议类型' });
+        onEvent({ type: 'error', code: 'UNKNOWN', message: rt('不支持的协议类型', 'Unsupported protocol') });
     }
   } catch (err) {
     if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
-      onEvent({ type: 'error', code: 'ABORTED', message: '已中止生成' });
+      onEvent({ type: 'error', code: 'ABORTED', message: rt('已中止生成', 'Generation aborted') });
       return;
     }
     const msg = err instanceof Error ? err.message : String(err);
     onEvent({
       type: 'error',
       code: 'NETWORK',
-      message: msg || '网络请求失败，请检查 Base URL 或代理配置',
+      message:
+        msg ||
+        rt(
+          '网络请求失败，请检查 Base URL 或代理配置',
+          'Network request failed. Check Base URL or proxy settings.',
+        ),
     });
   }
 }
@@ -63,7 +69,7 @@ export async function testProviderConnection(
         res = await testGemini(profile, controller.signal);
         break;
       default:
-        return { ok: false, latencyMs: 0, message: '未知协议', code: 'UNKNOWN' };
+        return { ok: false, latencyMs: 0, message: rt('未知协议', 'Unknown protocol'), code: 'UNKNOWN' };
     }
 
     const latencyMs = Math.round(performance.now() - start);
@@ -71,7 +77,7 @@ export async function testProviderConnection(
       return {
         ok: true,
         latencyMs,
-        message: `连接成功 (${latencyMs}ms)`,
+        message: rt(`连接成功 (${latencyMs}ms)`, `Connected (${latencyMs}ms)`),
       };
     }
 
@@ -85,14 +91,14 @@ export async function testProviderConnection(
   } catch (err) {
     const latencyMs = Math.round(performance.now() - start);
     if (controller.signal.aborted) {
-      return { ok: false, latencyMs, code: 'NETWORK', message: '连接超时 (15s)' };
+      return { ok: false, latencyMs, code: 'NETWORK', message: rt('连接超时 (15s)', 'Connection timed out (15s)') };
     }
     const msg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
       latencyMs,
       code: 'NETWORK',
-      message: msg || '网络请求失败',
+      message: msg || rt('网络请求失败', 'Network request failed'),
     };
   } finally {
     clearTimeout(timer);
@@ -118,23 +124,30 @@ export async function fetchProviderModels(
         models = await fetchGeminiModels(profile, controller.signal);
         break;
       default:
-        return { ok: false, models: [], message: '不支持的协议类型' };
+        return { ok: false, models: [], message: rt('不支持的协议类型', 'Unsupported protocol') };
     }
 
     return {
       ok: true,
       models,
-      message: models.length > 0 ? `已获取 ${models.length} 个模型` : '接口返回了空的模型列表',
+      message:
+        models.length > 0
+          ? rt(`已获取 ${models.length} 个模型`, `Fetched ${models.length} models`)
+          : rt('接口返回了空的模型列表', 'Endpoint returned an empty model list'),
     };
   } catch (err) {
     if (controller.signal.aborted) {
-      return { ok: false, models: [], message: '获取模型列表超时 (15s)' };
+      return {
+        ok: false,
+        models: [],
+        message: rt('获取模型列表超时 (15s)', 'Fetching models timed out (15s)'),
+      };
     }
     const msg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
       models: [],
-      message: msg || '获取模型列表失败',
+      message: msg || rt('获取模型列表失败', 'Failed to fetch models'),
     };
   } finally {
     clearTimeout(timer);

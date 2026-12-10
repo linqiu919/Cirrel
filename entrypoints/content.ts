@@ -1,6 +1,8 @@
 import { Readability } from '@mozilla/readability';
 import { extractBilibiliVideo, parseBilibiliUrl } from '../src/lib/extractors/bilibili';
 import { extractDiscussionPage } from '../src/lib/extractors/discussion';
+import { rt } from '../src/lib/locale';
+import { FLOATING_EXPANDED_KEY, UI_PREFS_KEY, type UIPrefsMirror } from '../src/lib/storageKeys';
 import type { PageImage, PageParagraph } from '../src/types';
 
 const HIGHLIGHT_STYLE_ID = 'zephyr-citation-highlight-style';
@@ -160,26 +162,72 @@ function extractNodeText(el: Element): string {
       .filter(Boolean);
     return cells.join(' | ');
   }
+  if (el.tagName === 'PRE') {
+    // Keep line structure for code; only trim trailing spaces and collapse long blank runs
+    return (el.textContent || '')
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/\s+$/, ''))
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
   return normalizeWhitespace(el.textContent || '');
+}
+
+/**
+ * Fit items into `maxChars` keeping ~70% of the budget for the head and the rest for the tail,
+ * so an article's conclusion survives truncation. Returns kept items with their original positions.
+ */
+function pickHeadAndTail<T extends { text: string }>(
+  items: T[],
+  maxChars: number,
+): { kept: Array<{ item: T; pos: number }>; truncated: boolean; chars: number } {
+  const total = items.reduce((acc, it) => acc + it.text.length, 0);
+  if (total <= maxChars) {
+    return { kept: items.map((item, pos) => ({ item, pos })), truncated: false, chars: total };
+  }
+  const headBudget = Math.floor(maxChars * 0.7);
+  let chars = 0;
+  let headEnd = 0;
+  // Always keep the opening paragraph if it fits at all; never trade the intro for the tail
+  while (
+    headEnd < items.length &&
+    chars + items[headEnd].text.length <= (headEnd === 0 ? maxChars : headBudget)
+  ) {
+    chars += items[headEnd].text.length;
+    headEnd++;
+  }
+  let tailStart = items.length;
+  while (tailStart - 1 > headEnd && chars + items[tailStart - 1].text.length <= maxChars) {
+    tailStart--;
+    chars += items[tailStart].text.length;
+  }
+  const kept: Array<{ item: T; pos: number }> = [];
+  for (let i = 0; i < headEnd; i++) kept.push({ item: items[i], pos: i });
+  for (let i = tailStart; i < items.length; i++) kept.push({ item: items[i], pos: i });
+  return { kept, truncated: true, chars };
+}
+
+function clearParagraphIndices() {
+  document.querySelectorAll('[data-zephyr-idx]').forEach((el) => {
+    el.removeAttribute('data-zephyr-idx');
+  });
 }
 
 function collectDomParagraphs(maxChars: number): {
   paragraphs: PageParagraph[];
   truncated: boolean;
   totalChars: number;
+  bodyVisibleLen: number;
 } {
-  // Clear previous indices
-  document.querySelectorAll('[data-zephyr-idx]').forEach((el) => {
-    el.removeAttribute('data-zephyr-idx');
-  });
+  clearParagraphIndices();
 
   const root = findPrimaryContainer();
   const nodes = Array.from(
     root.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, dd, figcaption'),
   );
-  const rawEntries: Array<{ el: Element; text: string; tag: string }> = [];
-  let accChars = 0;
-  let truncated = false;
+  const candidates: Array<{ el: Element; text: string; tag: string }> = [];
   const seenText = new Set<string>();
 
   for (const el of nodes) {
@@ -196,20 +244,18 @@ function collectDomParagraphs(maxChars: number): {
     }
     if (seenText.has(text)) continue;
     seenText.add(text);
-
-    if (accChars + text.length > maxChars) {
-      truncated = true;
-      break;
-    }
-
-    el.setAttribute('data-zephyr-idx', 'pending');
-    rawEntries.push({
-      el,
-      text,
-      tag: el.tagName.toLowerCase(),
-    });
-    accChars += text.length;
+    candidates.push({ el, text, tag: el.tagName.toLowerCase() });
   }
+
+  const picked = pickHeadAndTail(candidates, maxChars);
+  const middleOmitted = picked.truncated;
+  let truncated = picked.truncated;
+  let accChars = picked.chars;
+  // `pos` keeps the original numbering when the middle is omitted (gap is marked in the prompt)
+  const rawEntries: Array<{ el: Element; text: string; tag: string; pos?: number }> = picked.kept.map(
+    ({ item, pos }) => ({ ...item, pos }),
+  );
+  const capturedEls = new Set<Element>(rawEntries.map((e) => e.el));
 
   // Supplement div-heavy modern SPA layouts where text lives in leaf <div>/<section> blocks
   // rather than semantic <p>/<li> tags (common on landing pages, dashboards, docs, feeds).
@@ -218,15 +264,23 @@ function collectDomParagraphs(maxChars: number): {
   if (!truncated && bodyVisibleLen > Math.max(accChars * 1.5, accChars + 600)) {
     const divCandidates = Array.from(root.querySelectorAll('div, section'));
     for (const el of divCandidates) {
-      if (isExcludedContainer(el) || !isVisibleElement(el)) continue;
+      if (capturedEls.has(el) || isExcludedContainer(el) || !isVisibleElement(el)) continue;
       // Only consider leaf-ish containers without nested block text nodes already captured
       if (
         el.querySelector(
-          'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, table, article, section, [data-zephyr-idx]',
+          'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, table, article, section',
         )
       ) {
         continue;
       }
+      let containsCaptured = false;
+      for (const cap of capturedEls) {
+        if (el.contains(cap)) {
+          containsCaptured = true;
+          break;
+        }
+      }
+      if (containsCaptured) continue;
       // Skip wrappers that contain child divs with substantial text (let inner leaf divs match)
       const hasTextChildDiv = Array.from(el.children).some(
         (child) => child.tagName === 'DIV' && normalizeWhitespace(child.textContent || '').length >= 24,
@@ -243,6 +297,7 @@ function collectDomParagraphs(maxChars: number): {
         break;
       }
 
+      capturedEls.add(el);
       rawEntries.push({
         el,
         text,
@@ -264,8 +319,9 @@ function collectDomParagraphs(maxChars: number): {
     });
   }
 
+  // Batch DOM attribute writes after all layout reads complete (avoids layout thrashing)
   const paragraphs: PageParagraph[] = rawEntries.map((entry, i) => {
-    const index = i + 1;
+    const index = middleOmitted && entry.pos !== undefined ? entry.pos + 1 : i + 1;
     entry.el.setAttribute('data-zephyr-idx', String(index));
     return {
       index,
@@ -274,7 +330,7 @@ function collectDomParagraphs(maxChars: number): {
     };
   });
 
-  return { paragraphs, truncated, totalChars: accChars };
+  return { paragraphs, truncated, totalChars: accChars, bodyVisibleLen };
 }
 
 async function extractPageContent(maxChars: number) {
@@ -292,20 +348,27 @@ async function extractPageContent(maxChars: number) {
     // Fall back to standard article extraction if structured discussion extraction fails
   }
 
-  let readable: ReturnType<Readability['parse']> = null;
-  try {
-    const docClone = document.cloneNode(true) as Document;
-    const reader = new Readability(docClone);
-    readable = reader.parse();
-  } catch {
-    readable = null;
-  }
-
   const domResult = collectDomParagraphs(maxChars);
   let paragraphs = domResult.paragraphs;
   let truncated = domResult.truncated;
   let content = paragraphs.map((p) => p.text).join('\n\n');
   const images = collectPageImages(findPrimaryContainer());
+
+  // Only pay for full document.cloneNode(true) + Readability when DOM extraction looks sparse or incomplete
+  const needsReadabilityCheck =
+    content.length < 800 ||
+    (!truncated && domResult.bodyVisibleLen > Math.max(content.length * 1.4, content.length + 500));
+
+  let readable: ReturnType<Readability['parse']> = null;
+  if (needsReadabilityCheck) {
+    try {
+      const docClone = document.cloneNode(true) as Document;
+      const reader = new Readability(docClone);
+      readable = reader.parse();
+    } catch {
+      readable = null;
+    }
+  }
 
   // Fallback to Readability text when DOM extraction is sparse or clearly missed a large portion of the article
   const readableText = readable?.textContent
@@ -320,26 +383,23 @@ async function extractPageContent(maxChars: number) {
     (content.length < 260 && readableJoined.length > content.length) ||
     (!truncated && readableJoined.length > Math.max(content.length * 1.45, content.length + 500))
   ) {
-    paragraphs = [];
-    let acc = 0;
-    truncated = false;
-    for (const chunk of readableText) {
-      if (acc + chunk.length > maxChars) {
-        truncated = true;
-        break;
-      }
-      paragraphs.push({
-        index: paragraphs.length + 1,
-        text: chunk,
-        tag: 'p',
-      });
-      acc += chunk.length;
-    }
+    clearParagraphIndices();
+    const pickedReadable = pickHeadAndTail(
+      readableText.map((text) => ({ text })),
+      maxChars,
+    );
+    truncated = pickedReadable.truncated;
+    paragraphs = pickedReadable.kept.map(({ item, pos }) => ({
+      index: pos + 1,
+      text: item.text,
+      tag: 'p',
+    }));
     content = paragraphs.map((p) => p.text).join('\n\n');
   }
 
   // Last resort: raw body innerText
   if (!content) {
+    clearParagraphIndices();
     const raw = normalizeWhitespace(document.body?.innerText || '');
     truncated = raw.length > maxChars;
     content = raw.slice(0, maxChars);
@@ -350,7 +410,7 @@ async function extractPageContent(maxChars: number) {
 
   return {
     url: window.location.href,
-    title: readable?.title || document.title || '未命名页面',
+    title: readable?.title || document.title || rt('未命名页面', 'Untitled Page'),
     siteName: readable?.siteName || window.location.hostname,
     byline: readable?.byline || undefined,
     excerpt: readable?.excerpt || undefined,
@@ -436,13 +496,31 @@ function seekVideoTo(seconds: number): boolean {
 }
 
 const FLOATING_HOST_ID = 'zephyr-floating-modal-host';
+const FLOATING_EXPANDED_STORAGE_KEY = FLOATING_EXPANDED_KEY;
+let persistedFloatingExpanded = false;
+let persistedThemeMode: 'system' | 'light' | 'dark' = 'system';
 
 interface FloatingModalController {
   host: HTMLDivElement;
   backdrop: HTMLDivElement;
+  dialog: HTMLDivElement;
   iframe: HTMLIFrameElement;
   cleanup: () => void;
   closeTimer: number | null;
+}
+
+function resolveFloatingDark(mode: 'system' | 'light' | 'dark'): boolean {
+  if (mode === 'dark') return true;
+  if (mode === 'light') return false;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
+function parseThemeMode(raw: unknown): 'system' | 'light' | 'dark' {
+  return raw === 'light' || raw === 'dark' ? raw : 'system';
+}
+
+function applyFloatingDialogTheme(dialog: HTMLDivElement, mode: 'system' | 'light' | 'dark') {
+  dialog.classList.toggle('zephyr-dark', resolveFloatingDark(mode));
 }
 
 let activeFloatingModal: FloatingModalController | null = null;
@@ -480,7 +558,11 @@ function closeFloatingModal(immediate = false): boolean {
   return true;
 }
 
-function openFloatingModal(tabId?: number, windowId?: number): { alreadyOpen: boolean } {
+function openFloatingModal(
+  tabId?: number,
+  windowId?: number,
+  floatingToken?: string,
+): { alreadyOpen: boolean } {
   if (activeFloatingModal && document.documentElement.contains(activeFloatingModal.host)) {
     // Interruptible re-open if user clicked again during exit transition
     if (activeFloatingModal.closeTimer !== null) {
@@ -498,9 +580,19 @@ function openFloatingModal(tabId?: number, windowId?: number): { alreadyOpen: bo
 
   const extensionUrl = chrome.runtime.getURL('sidepanel.html');
   const extensionOrigin = new URL(extensionUrl).origin;
+  // With `use_dynamic_url: true`, runtime.getURL() uses a per-session dynamic host,
+  // while postMessage from the loaded iframe carries the real extension ID origin.
+  const allowedExtensionOrigins = new Set<string>([extensionOrigin]);
+  if (chrome.runtime?.id) {
+    allowedExtensionOrigins.add(`chrome-extension://${chrome.runtime.id}`);
+  }
   const query = new URLSearchParams({ mode: 'floating' });
   if (typeof tabId === 'number' && tabId > 0) query.set('tabId', String(tabId));
   if (typeof windowId === 'number' && windowId > 0) query.set('windowId', String(windowId));
+  if (floatingToken) query.set('ft', floatingToken);
+  if (window.location.origin && window.location.origin !== 'null') {
+    query.set('parentOrigin', window.location.origin);
+  }
   const iframeSrc = `${extensionUrl}?${query.toString()}`;
 
   const host = document.createElement('div');
@@ -508,7 +600,7 @@ function openFloatingModal(tabId?: number, windowId?: number): { alreadyOpen: bo
   host.style.cssText =
     'all: initial; position: fixed; inset: 0; z-index: 2147483647; display: block; pointer-events: auto;';
 
-  const shadow = host.attachShadow({ mode: 'open' });
+  const shadow = host.attachShadow({ mode: 'closed' });
 
   const style = document.createElement('style');
   style.textContent = `
@@ -568,11 +660,9 @@ function openFloatingModal(tabId?: number, windowId?: number): { alreadyOpen: bo
       height: calc(100vh - 32px);
       border-radius: 14px;
     }
-    @media (prefers-color-scheme: dark) {
-      .zephyr-dialog {
-        background: #0d0f14;
-        border-color: rgba(226, 232, 240, 0.14);
-      }
+    .zephyr-dialog.zephyr-dark {
+      background: #0d0f14;
+      border-color: rgba(226, 232, 240, 0.14);
     }
     .zephyr-backdrop.open .zephyr-dialog {
       transform: translateY(0) scale(1);
@@ -613,18 +703,40 @@ function openFloatingModal(tabId?: number, windowId?: number): { alreadyOpen: bo
   `;
 
   const backdrop = document.createElement('div');
-  backdrop.className = 'zephyr-backdrop';
+  backdrop.className = persistedFloatingExpanded
+    ? 'zephyr-backdrop expanded'
+    : 'zephyr-backdrop';
 
   const dialog = document.createElement('div');
-  dialog.className = 'zephyr-dialog';
+  dialog.className = persistedFloatingExpanded
+    ? 'zephyr-dialog expanded'
+    : 'zephyr-dialog';
+  applyFloatingDialogTheme(dialog, persistedThemeMode);
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-label', 'Zephyr');
 
   const iframe = document.createElement('iframe');
   iframe.className = 'zephyr-frame';
-  iframe.src = iframeSrc;
+  iframe.src = persistedFloatingExpanded ? `${iframeSrc}&expanded=1` : iframeSrc;
   iframe.setAttribute('allow', 'clipboard-write');
+
+  // Reconcile with storage in case this content script was just dynamically injected
+  try {
+    chrome.storage?.local?.get([FLOATING_EXPANDED_STORAGE_KEY, UI_PREFS_KEY], (data) => {
+      if (chrome.runtime?.lastError) return;
+      const stored = Boolean(data?.[FLOATING_EXPANDED_STORAGE_KEY]);
+      persistedFloatingExpanded = stored;
+      persistedThemeMode = parseThemeMode((data?.[UI_PREFS_KEY] as UIPrefsMirror | undefined)?.themeMode);
+      if (activeFloatingModal?.backdrop === backdrop) {
+        dialog.classList.toggle('expanded', stored);
+        backdrop.classList.toggle('expanded', stored);
+        applyFloatingDialogTheme(dialog, persistedThemeMode);
+      }
+    });
+  } catch {
+    // ignore storage access errors
+  }
 
   dialog.appendChild(iframe);
   backdrop.appendChild(dialog);
@@ -642,29 +754,47 @@ function openFloatingModal(tabId?: number, windowId?: number): { alreadyOpen: bo
     }
   };
   const onWindowMessage = (e: MessageEvent) => {
-    if (e.origin !== extensionOrigin || e.source !== iframe.contentWindow) return;
+    if (!allowedExtensionOrigins.has(e.origin) || e.source !== iframe.contentWindow) return;
     if (!e.data || typeof e.data !== 'object') return;
     if (e.data.type === 'ZEPHYR_CLOSE_FLOATING') {
       closeFloatingModal();
     } else if (e.data.type === 'ZEPHYR_SET_FLOATING_EXPANDED') {
       const expanded = Boolean(e.data.expanded);
+      persistedFloatingExpanded = expanded;
       dialog.classList.toggle('expanded', expanded);
       backdrop.classList.toggle('expanded', expanded);
+      try {
+        chrome.storage?.local?.set({ [FLOATING_EXPANDED_STORAGE_KEY]: expanded });
+      } catch {
+        // ignore
+      }
+    } else if (e.data.type === 'ZEPHYR_SET_FLOATING_THEME') {
+      persistedThemeMode = parseThemeMode(e.data.themeMode);
+      applyFloatingDialogTheme(dialog, persistedThemeMode);
     }
   };
+
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const onThemeMediaChange = () => {
+    if (persistedThemeMode === 'system') {
+      applyFloatingDialogTheme(dialog, persistedThemeMode);
+    }
+  };
+  mq.addEventListener('change', onThemeMediaChange);
 
   backdrop.addEventListener('click', onBackdropClick);
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('message', onWindowMessage);
 
   const cleanup = () => {
+    mq.removeEventListener('change', onThemeMediaChange);
     backdrop.removeEventListener('click', onBackdropClick);
     window.removeEventListener('keydown', onKeyDown, true);
     window.removeEventListener('message', onWindowMessage);
   };
 
   (document.documentElement || document.body).appendChild(host);
-  activeFloatingModal = { host, backdrop, iframe, cleanup, closeTimer: null };
+  activeFloatingModal = { host, backdrop, dialog, iframe, cleanup, closeTimer: null };
 
   window.requestAnimationFrame(() => {
     backdrop.classList.add('open');
@@ -673,7 +803,7 @@ function openFloatingModal(tabId?: number, windowId?: number): { alreadyOpen: bo
   return { alreadyOpen: false };
 }
 
-function toggleFloatingModal(tabId?: number, windowId?: number): boolean {
+function toggleFloatingModal(tabId?: number, windowId?: number, floatingToken?: string): boolean {
   if (
     activeFloatingModal &&
     document.documentElement.contains(activeFloatingModal.host) &&
@@ -682,7 +812,7 @@ function toggleFloatingModal(tabId?: number, windowId?: number): boolean {
     closeFloatingModal();
     return false;
   }
-  openFloatingModal(tabId, windowId);
+  openFloatingModal(tabId, windowId, floatingToken);
   return true;
 }
 
@@ -695,6 +825,21 @@ export default defineContentScript({
     if (win.__ZEPHYR_CONTENT_READY__) return;
     win.__ZEPHYR_CONTENT_READY__ = true;
 
+    // Preload floating expanded & theme preferences. Only the non-sensitive UI mirror is read here,
+    // and no storage.onChanged listener is registered: that event would stream every storage write
+    // (settings with API keys, multi-MB sessions) into this web page's renderer process.
+    // Live theme changes arrive from the floating iframe via postMessage instead.
+    try {
+      chrome.storage?.local?.get([FLOATING_EXPANDED_STORAGE_KEY, UI_PREFS_KEY], (data) => {
+        if (!chrome.runtime?.lastError) {
+          persistedFloatingExpanded = Boolean(data?.[FLOATING_EXPANDED_STORAGE_KEY]);
+          persistedThemeMode = parseThemeMode((data?.[UI_PREFS_KEY] as UIPrefsMirror | undefined)?.themeMode);
+        }
+      });
+    } catch {
+      // ignore
+    }
+
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!message || typeof message !== 'object') return false;
 
@@ -702,6 +847,7 @@ export default defineContentScript({
         const open = toggleFloatingModal(
           typeof message.tabId === 'number' ? message.tabId : undefined,
           typeof message.windowId === 'number' ? message.windowId : undefined,
+          typeof message.floatingToken === 'string' ? message.floatingToken : undefined,
         );
         sendResponse({ ok: true, open });
         return false;
@@ -711,14 +857,9 @@ export default defineContentScript({
         const { alreadyOpen } = openFloatingModal(
           typeof message.tabId === 'number' ? message.tabId : undefined,
           typeof message.windowId === 'number' ? message.windowId : undefined,
+          typeof message.floatingToken === 'string' ? message.floatingToken : undefined,
         );
         sendResponse({ ok: true, open: true, alreadyOpen });
-        return false;
-      }
-
-      if (message.type === 'ZEPHYR_CLOSE_FLOATING') {
-        closeFloatingModal();
-        sendResponse({ ok: true, open: false });
         return false;
       }
 
@@ -745,7 +886,7 @@ export default defineContentScript({
           .catch((err) => {
             sendResponse({
               url: window.location.href,
-              title: document.title || '未命名页面',
+              title: document.title || rt('未命名页面', 'Untitled Page'),
               content: '',
               paragraphs: [],
               charCount: 0,

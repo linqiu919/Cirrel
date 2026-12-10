@@ -1,8 +1,6 @@
 import { fetchProviderModels, streamLLM, testProviderConnection } from '../src/lib/llm';
-import {
-  executeExternalWebSearch,
-  testWebSearchConnection,
-} from '../src/lib/webSearch';
+import { rt } from '../src/lib/locale';
+import { testWebSearchConnection } from '../src/lib/webSearch';
 import { preparePageImageAttachments } from '../src/lib/imageFetch';
 import {
   extractYouTubeVideo,
@@ -18,8 +16,9 @@ import type {
   RuntimePortClientMessage,
   RuntimePortServerMessage,
 } from '../src/types';
+import { SETTINGS_KEY } from '../src/lib/storageKeys';
 
-const SETTINGS_STORAGE_KEY = 'zephyr:settings:v1';
+const SETTINGS_STORAGE_KEY = SETTINGS_KEY;
 
 async function getStoredDisplayMode(): Promise<DisplayMode> {
   try {
@@ -38,38 +37,56 @@ async function syncSidePanelBehavior(mode?: DisplayMode): Promise<void> {
     .catch((err) => console.warn('[Zephyr] setPanelBehavior error:', err));
 }
 
+async function issueFloatingLaunchToken(tabId: number): Promise<string> {
+  const token =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+  try {
+    await chrome.storage.session.set({
+      [`zephyr:ft:${token}`]: { tabId, createdAt: Date.now() },
+    });
+  } catch {
+    // ignore storage.session failures
+  }
+  return token;
+}
+
+async function sendToTabWithInject<T = unknown>(
+  tabId: number,
+  payload: Record<string, unknown>,
+): Promise<T | undefined> {
+  try {
+    return (await chrome.tabs.sendMessage(tabId, payload)) as T | undefined;
+  } catch {
+    // Content script might not be injected yet; inject dynamically and retry once
+  }
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ['content-scripts/content.js'],
+  });
+  return (await chrome.tabs.sendMessage(tabId, payload)) as T | undefined;
+}
+
 async function sendFloatingMessageToTab(
   tabId: number,
-  type: 'ZEPHYR_TOGGLE_FLOATING' | 'ZEPHYR_OPEN_FLOATING' | 'ZEPHYR_CLOSE_FLOATING',
+  type: 'ZEPHYR_TOGGLE_FLOATING' | 'ZEPHYR_OPEN_FLOATING',
   windowId?: number,
 ): Promise<{ ok: boolean; open?: boolean; alreadyOpen?: boolean }> {
-  const payload = { type, tabId, windowId };
+  const floatingToken = await issueFloatingLaunchToken(tabId);
+  const payload = { type, tabId, windowId, floatingToken };
   try {
-    const res = (await chrome.tabs.sendMessage(tabId, payload)) as
-      | { ok?: boolean; open?: boolean; alreadyOpen?: boolean }
-      | undefined;
+    const res = await sendToTabWithInject<{
+      ok?: boolean;
+      open?: boolean;
+      alreadyOpen?: boolean;
+    }>(tabId, payload);
     if (res && res.ok) {
       return { ok: true, open: res.open, alreadyOpen: res.alreadyOpen };
     }
   } catch {
-    // Content script might not be injected yet
-  }
-
-  try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ['content-scripts/content.js'],
-    });
-    const retry = (await chrome.tabs.sendMessage(tabId, payload)) as
-      | { ok?: boolean; open?: boolean; alreadyOpen?: boolean }
-      | undefined;
-    if (retry && retry.ok) {
-      return { ok: true, open: retry.open, alreadyOpen: retry.alreadyOpen };
-    }
-  } catch {
     // Restricted page (e.g. chrome://, Web Store, PDF viewer)
   }
-
   return { ok: false };
 }
 
@@ -155,7 +172,12 @@ async function readYouTubeMainWorldSnapshot(
     // Same-origin InnerTube player fetch (IOS -> ANDROID, keyless & cookie-less)
     // Returns non-PoToken-gated timedtext URLs without triggering extension-Origin 403.
     const host = window.location.hostname.toLowerCase();
-    if (host === 'www.youtube.com' || host === 'm.youtube.com' || host === 'youtube.com') {
+    if (
+      host === 'www.youtube.com' ||
+      host === 'm.youtube.com' ||
+      host === 'music.youtube.com' ||
+      host === 'youtube.com'
+    ) {
       const endpoint = `${window.location.origin}/youtubei/v1/player?prettyPrint=false`;
       const clients = [
         {
@@ -240,8 +262,14 @@ async function readYouTubeMainWorldSnapshot(
       }
     }
 
-    // Optional fallback: if the user already opened YouTube's transcript panel in DOM
-    const segNodes = document.querySelectorAll('ytd-transcript-segment-renderer');
+    // Optional fallback: if the user already opened YouTube's transcript panel in DOM.
+    // Guard against stale transcript cues left over from a previous video during YouTube SPA navigation.
+    const playerVideoMatches =
+      playerRes?.videoDetails?.videoId === targetVideoId ||
+      (!playerRes?.videoDetails?.videoId && window.location.href.includes(targetVideoId));
+    const segNodes = playerVideoMatches
+      ? document.querySelectorAll('ytd-transcript-segment-renderer')
+      : [];
     if (segNodes.length > 0) {
       const cues: NonNullable<YouTubeMainWorldSnapshot['domTranscriptCues']> = [];
       segNodes.forEach((node) => {
@@ -272,7 +300,7 @@ async function extractFromTab(
 ): Promise<PageContext> {
   const tabId = tab.id ?? -1;
   const url = tab.url || '';
-  const title = tab.title || '未命名页面';
+  const title = tab.title || rt('未命名页面', 'Untitled Page');
 
   if (tabId < 0 || isRestrictedUrl(url)) {
     return {
@@ -286,7 +314,10 @@ async function extractFromTab(
       truncated: false,
       extractedAt: Date.now(),
       restricted: true,
-      error: '当前页面为浏览器受限页面，无法自动读取正文，但你仍可直接粘贴文本提问。',
+      error: rt(
+        '当前页面为浏览器受限页面，无法自动读取正文，但你仍可直接粘贴文本提问。',
+        'This is a restricted browser page. Content cannot be extracted automatically, but you can paste text directly to ask.',
+      ),
     };
   }
 
@@ -364,7 +395,7 @@ async function extractFromTab(
         truncated: false,
         extractedAt: Date.now(),
         restricted: true,
-        error: `无法读取当前页面内容：${msg}`,
+        error: rt(`无法读取当前页面内容：${msg}`, `Unable to read page content: ${msg}`),
       };
     }
   }
@@ -461,6 +492,25 @@ export default defineBackground(() => {
 
     const controllers = new Map<string, AbortController>();
     let disconnected = false;
+    let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+
+    const stopKeepalive = () => {
+      if (keepaliveTimer !== null) {
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = null;
+      }
+    };
+
+    const ensureKeepalive = () => {
+      if (keepaliveTimer !== null || disconnected) return;
+      keepaliveTimer = setInterval(() => {
+        if (disconnected || controllers.size === 0) {
+          stopKeepalive();
+          return;
+        }
+        safePost({ type: 'PING' });
+      }, 20000);
+    };
 
     const safePost = (msg: RuntimePortServerMessage) => {
       if (disconnected) return;
@@ -468,11 +518,13 @@ export default defineBackground(() => {
         port.postMessage(msg);
       } catch {
         disconnected = true;
+        stopKeepalive();
       }
     };
 
     port.onDisconnect.addListener(() => {
       disconnected = true;
+      stopKeepalive();
       for (const ctrl of controllers.values()) {
         ctrl.abort();
       }
@@ -486,6 +538,7 @@ export default defineBackground(() => {
           ctrl.abort();
           controllers.delete(msg.requestId);
         }
+        if (controllers.size === 0) stopKeepalive();
         return;
       }
 
@@ -493,6 +546,7 @@ export default defineBackground(() => {
         const { payload } = msg;
         const controller = new AbortController();
         controllers.set(payload.requestId, controller);
+        ensureKeepalive();
 
         streamLLM(
           payload,
@@ -504,19 +558,22 @@ export default defineBackground(() => {
             });
             if (event.type === 'done' || event.type === 'error') {
               controllers.delete(payload.requestId);
+              if (controllers.size === 0) stopKeepalive();
             }
           },
           controller.signal,
         ).finally(() => {
           controllers.delete(payload.requestId);
+          if (controllers.size === 0) stopKeepalive();
         });
       }
     });
   });
 
   // Request-response messages
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message || typeof message !== 'object') return false;
+    if (sender.id !== chrome.runtime.id) return false;
 
     if (message.type === 'ZEPHYR_OPEN_FLOATING_NOW') {
       const targetTabId = typeof message.tabId === 'number' ? message.tabId : undefined;
@@ -568,26 +625,6 @@ export default defineBackground(() => {
       return true;
     }
 
-    if (message.type === 'ZEPHYR_WEB_SEARCH') {
-      const engine = message.engine === 'tavily' ? 'tavily' : 'exa';
-      const apiKey = typeof message.apiKey === 'string' ? message.apiKey : '';
-      const query = typeof message.query === 'string' ? message.query : '';
-      const maxResults = typeof message.maxResults === 'number' ? message.maxResults : 5;
-      executeExternalWebSearch({ engine, apiKey, query, maxResults })
-        .then(sendResponse)
-        .catch((err) =>
-          sendResponse({
-            ok: false,
-            engine,
-            query,
-            sources: [],
-            latencyMs: 0,
-            message: err instanceof Error ? err.message : String(err),
-          }),
-        );
-      return true;
-    }
-
     if (message.type === 'ZEPHYR_TEST_WEB_SEARCH') {
       const engine = message.engine === 'tavily' ? 'tavily' : 'exa';
       const apiKey = typeof message.apiKey === 'string' ? message.apiKey : '';
@@ -606,7 +643,8 @@ export default defineBackground(() => {
     if (message.type === 'ZEPHYR_FETCH_PAGE_IMAGES') {
       const images = Array.isArray(message.images) ? (message.images as PageImage[]) : [];
       const maxCount = typeof message.maxCount === 'number' ? message.maxCount : 6;
-      preparePageImageAttachments(images, maxCount)
+      const pageOrigin = typeof message.pageOrigin === 'string' ? message.pageOrigin : undefined;
+      preparePageImageAttachments(images, maxCount, pageOrigin)
         .then((attachments) => sendResponse({ ok: true, attachments }))
         .catch(() => sendResponse({ ok: false, attachments: [] }));
       return true;
@@ -631,14 +669,14 @@ export default defineBackground(() => {
           return {
             tabId: -1,
             url: '',
-            title: '未找到标签页',
+            title: rt('未找到标签页', 'Tab Not Found'),
             content: '',
             paragraphs: [],
             charCount: 0,
             truncated: false,
             extractedAt: Date.now(),
             restricted: true,
-            error: '未检测到活动标签页',
+            error: rt('未检测到活动标签页', 'No active tab detected'),
           } satisfies PageContext;
         }
         return extractFromTab(tab, maxChars, preferredLang);
@@ -648,7 +686,7 @@ export default defineBackground(() => {
           sendResponse({
             tabId: -1,
             url: '',
-            title: '提取失败',
+            title: rt('提取失败', 'Extraction Failed'),
             content: '',
             paragraphs: [],
             charCount: 0,
@@ -666,52 +704,26 @@ export default defineBackground(() => {
       const index = message.index as number;
       const snippet = message.snippet as string | undefined;
       const seekTime = typeof message.seekTime === 'number' ? message.seekTime : undefined;
-      const payload = {
+      sendToTabWithInject(tabId, {
         type: 'ZEPHYR_SCROLL_HIGHLIGHT',
         index,
         snippet,
         seekTime,
-      };
-      chrome.tabs
-        .sendMessage(tabId, payload)
+      })
         .then((res) => sendResponse(res ?? { ok: true }))
-        .catch(async () => {
-          try {
-            await chrome.scripting.executeScript({
-              target: { tabId },
-              files: ['content-scripts/content.js'],
-            });
-            const retry = await chrome.tabs.sendMessage(tabId, payload);
-            sendResponse(retry ?? { ok: true });
-          } catch {
-            sendResponse({ ok: false });
-          }
-        });
+        .catch(() => sendResponse({ ok: false }));
       return true;
     }
 
     if (message.type === 'ZEPHYR_SEEK_VIDEO') {
       const tabId = message.tabId as number;
       const seconds = message.seconds as number;
-      const payload = {
+      sendToTabWithInject(tabId, {
         type: 'ZEPHYR_SEEK_VIDEO',
         seconds,
-      };
-      chrome.tabs
-        .sendMessage(tabId, payload)
+      })
         .then((res) => sendResponse(res ?? { ok: true }))
-        .catch(async () => {
-          try {
-            await chrome.scripting.executeScript({
-              target: { tabId },
-              files: ['content-scripts/content.js'],
-            });
-            const retry = await chrome.tabs.sendMessage(tabId, payload);
-            sendResponse(retry ?? { ok: true });
-          } catch {
-            sendResponse({ ok: false });
-          }
-        });
+        .catch(() => sendResponse({ ok: false }));
       return true;
     }
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, m } from 'motion/react';
 import {
   ArrowUp,
   Brain,
@@ -7,11 +7,7 @@ import {
   Globe,
   SlidersHorizontal,
   Square,
-  Check,
   LayoutGrid,
-  RefreshCw,
-  Search,
-  X,
 } from 'lucide-react';
 import type {
   ChatMessage,
@@ -23,7 +19,6 @@ import type {
 } from '../types';
 import {
   PROTOCOL_META,
-  formatTokenPreset,
   isLocalEndpoint,
   isProfileConfigured,
 } from '../lib/defaults';
@@ -32,11 +27,13 @@ import {
   formatCompactTokens,
   formatWindowLabel,
 } from '../lib/contextUsage';
-import { POPOVER_VARIANTS } from '../lib/motion';
 import { localizePromptDisplay, useI18n } from '../lib/i18n';
 import { FineTunePopover } from './FineTunePopover';
 import { PromptIcon } from './PromptIcon';
 import { ModelIcon } from './ModelIcon';
+import { SlashPromptPopover } from './prompt/SlashPromptPopover';
+import { ModelPickerPopover } from './prompt/ModelPickerPopover';
+import { ContextUsagePopover } from './prompt/ContextUsagePopover';
 
 export interface PendingProtocolSwitch {
   profileId: string;
@@ -261,6 +258,7 @@ export function PromptBar({
         model: activeProfile.model,
         protocol: activeProfile.protocol,
         customContextWindow: activeProfile.contextWindow,
+        availableModels: activeProfile.availableModels,
         globalSystemPrompt,
         intelligentUIEnabled,
         pageContext,
@@ -271,6 +269,7 @@ export function PromptBar({
       activeProfile.model,
       activeProfile.protocol,
       activeProfile.contextWindow,
+      activeProfile.availableModels,
       globalSystemPrompt,
       intelligentUIEnabled,
       pageContext,
@@ -322,6 +321,19 @@ export function PromptBar({
     onSubmitText(trimmed);
   };
 
+  useEffect(() => {
+    if (openMenu === 'none') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpenMenu('none');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [openMenu]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
 
@@ -343,6 +355,7 @@ export function PromptBar({
       }
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         setOpenMenu('none');
         if (value === '/') setValue('');
         return;
@@ -364,10 +377,11 @@ export function PromptBar({
         borderColor: 'var(--border-subtle)',
       }}
     >
+      <div className="w-full">
       {/* Cross-protocol switch guard banner (staggered height/opacity Functional Motion) */}
       <AnimatePresence initial={false}>
         {pendingProtocolSwitch && (
-          <motion.div
+          <m.div
             key="protocol-switch-guard"
             initial={{ height: 0, opacity: 0 }}
             animate={{
@@ -448,298 +462,40 @@ export function PromptBar({
               </button>
             </div>
           </div>
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
 
       <div className="relative">
-      {/* Slash Command Search Popover (Beautiful UI Command Search + Spross auto max-height) */}
+      {/* Slash Command Search Popover */}
       <AnimatePresence>
         {showSlashPopover && (
-          <motion.div
-            key="slash-popover"
-            variants={POPOVER_VARIANTS}
-            initial="initial"
-            animate="animate"
-            exit="exit"
-            className="origin-bottom-left absolute bottom-full left-0 right-0 mb-2 rounded-[12px] border overflow-hidden z-30"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-strong)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <div
-              className="px-2.5 py-1.5 border-b flex items-center justify-between text-[11px]"
-              style={{
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-muted)',
-              }}
-            >
-              <span>{t('选择提示词模板', 'Prompt Templates')}</span>
-              <span className="font-mono-tabular">
-                {t('↑↓ 选择 · ⏎ 触发', '↑↓ Select · ⏎ Run')}
-              </span>
-            </div>
-
-            <div className="max-h-[min(220px,38vh)] overflow-y-auto p-1">
-              {filteredPrompts.length === 0 ? (
-                <div
-                  className="px-3 py-4 text-center text-[12px]"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {t('未找到匹配的提示词模板', 'No matching prompt templates')}
-                </div>
-              ) : (
-                filteredPrompts.map((tpl, idx) => {
-                  const selected = idx === slashIndex;
-                  const tplDisplay = localizePromptDisplay(tpl, locale);
-                  return (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onMouseEnter={() => setSlashIndex(idx)}
-                      onClick={() => handleSelectSlashPrompt(tpl)}
-                      className="w-full flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-left cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: selected ? 'var(--bg-subtle)' : 'transparent',
-                      }}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <PromptIcon template={tpl} className="w-[17px] h-[17px] shrink-0" />
-                          <span
-                            className="text-[13px] font-medium truncate"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            {tplDisplay.name}
-                          </span>
-                          {!tpl.isBuiltin && (
-                            <span
-                              className="text-[10px] px-1.5 py-[0.5px] rounded font-medium"
-                              style={{
-                                backgroundColor: 'var(--accent-soft)',
-                                color: 'var(--text-secondary)',
-                              }}
-                            >
-                              {t('自定义', 'Custom')}
-                            </span>
-                          )}
-                        </div>
-                        {tplDisplay.description && (
-                          <div
-                            className="text-[11.5px] truncate mt-0.5 pl-[25px]"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {tplDisplay.description}
-                          </div>
-                        )}
-                      </div>
-                      {tpl.slashCommand && (
-                        <span
-                          className="font-mono-tabular text-[11px] shrink-0 mt-0.5"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          /{tpl.slashCommand}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </motion.div>
+          <SlashPromptPopover
+            prompts={filteredPrompts}
+            selectedIndex={slashIndex}
+            onHoverIndex={setSlashIndex}
+            onSelect={handleSelectSlashPrompt}
+          />
         )}
       </AnimatePresence>
 
-      {/* Model Switcher Popover (Configured Channel Models) */}
+      {/* Model Switcher Popover */}
       <AnimatePresence>
         {openMenu === 'model' && (
-          <motion.div
-            key="model-popover"
-            variants={POPOVER_VARIANTS}
-            initial="initial"
-            animate="animate"
-            exit="exit"
-            className="origin-bottom-left absolute bottom-full left-0 mb-2 w-[280px] max-w-full rounded-[12px] border overflow-hidden z-30"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-strong)',
-              boxShadow: 'var(--shadow-popover)',
+          <ModelPickerPopover
+            modelGroups={modelGroups}
+            totalAvailableModels={totalAvailableModels}
+            modelSearch={modelSearch}
+            activeProfile={activeProfile}
+            conversationProtocol={conversationProtocol}
+            refreshingProfileId={refreshingProfileId}
+            onChangeSearch={setModelSearch}
+            onRefreshModels={onRefreshModels}
+            onSelectModel={(profileId, modelId) => {
+              onSelectModel(profileId, modelId);
+              setOpenMenu('none');
             }}
-          >
-            {totalAvailableModels > 6 && (
-              <div
-                className="flex items-center gap-2 px-2.5 py-2 border-b"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                <input
-                  type="text"
-                  value={modelSearch}
-                  onChange={(e) => setModelSearch(e.target.value)}
-                  placeholder={
-                    isZh
-                      ? `搜索 ${totalAvailableModels} 个模型...`
-                      : `Search ${totalAvailableModels} models...`
-                  }
-                  className="w-full bg-transparent text-[12.5px] outline-none placeholder:text-[var(--text-muted)]"
-                />
-                {modelSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setModelSearch('')}
-                    className="p-0.5 cursor-pointer"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="max-h-[min(260px,42vh)] overflow-y-auto p-1.5 space-y-1.5">
-              {modelGroups.length === 0 ? (
-                <div
-                  className="px-3 py-4 text-center text-[12px]"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {t(
-                    '暂未配置模型，请前往右上角设置完成配置',
-                    'No models configured yet. Open Settings to add one.',
-                  )}
-                </div>
-              ) : (
-                modelGroups.map(({ profile, models }) => {
-                const isRefreshing = refreshingProfileId === profile.id;
-                const isCrossProtocol = Boolean(
-                  conversationProtocol && profile.protocol !== conversationProtocol,
-                );
-                const isConfigured =
-                  profile.apiKey.trim().length > 0 ||
-                  /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?/i.test(
-                    profile.baseUrl.trim(),
-                  );
-                return (
-                  <div key={profile.id} className="space-y-0.5">
-                    <div
-                      className="flex items-center justify-between gap-1.5 px-2 py-1 text-[11px]"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className="w-1.5 h-1.5 rounded-full shrink-0"
-                          style={{
-                            backgroundColor: isConfigured ? 'var(--success)' : 'var(--text-muted)',
-                          }}
-                        />
-                        <span className="font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
-                          {profile.name}
-                        </span>
-                        <span className="font-mono-tabular text-[10px] shrink-0">
-                          {PROTOCOL_META[profile.protocol].shortLabel}
-                        </span>
-                        {isCrossProtocol && (
-                          <span
-                            className="text-[9.5px] px-1 py-[0.5px] rounded shrink-0"
-                            style={{
-                              backgroundColor: 'var(--bg-subtle)',
-                              color: 'var(--text-muted)',
-                            }}
-                          >
-                            {t('需新对话', 'New chat')}
-                          </span>
-                        )}
-                      </div>
-
-                      {isConfigured && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onRefreshModels(profile.id);
-                          }}
-                          disabled={isRefreshing}
-                          title={t('刷新该渠道模型列表', 'Refresh models for this provider')}
-                          className="fm-pressable p-1 rounded-[6px] hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-50"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          <RefreshCw
-                            strokeWidth={1.85}
-                            className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
-                          />
-                        </button>
-                      )}
-                    </div>
-
-                    {models.length === 0 ? (
-                      <div
-                        className="px-2.5 py-2 text-[11.5px]"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        {t('无匹配模型', 'No matching models')}
-                      </div>
-                    ) : (
-                      models.map((item) => {
-                        const isCurrent =
-                          profile.id === activeProfile.id && item.id === activeProfile.model;
-                        return (
-                          <button
-                            key={`${profile.id}-${item.id}`}
-                            type="button"
-                            onClick={() => {
-                              onSelectModel(profile.id, item.id);
-                              setOpenMenu('none');
-                            }}
-                            className="w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 rounded-[8px] text-left hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
-                            style={{
-                              backgroundColor: isCurrent ? 'var(--accent-soft)' : 'transparent',
-                            }}
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                              <ModelIcon
-                                model={item.id}
-                                protocol={profile.protocol}
-                                profileName={profile.name}
-                                className="w-[18px] h-[18px] shrink-0"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div
-                                  className="text-[12.5px] font-mono-tabular truncate"
-                                  style={{
-                                    color: 'var(--text-primary)',
-                                    fontWeight: isCurrent ? 600 : 400,
-                                  }}
-                                >
-                                  {item.id}
-                                </div>
-                                {item.label && (
-                                  <div
-                                    className="text-[10.5px] truncate"
-                                    style={{ color: 'var(--text-muted)' }}
-                                  >
-                                    {item.label}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                            {isCurrent && (
-                              <Check
-                                strokeWidth={2.2}
-                                className="w-4 h-4 shrink-0"
-                                style={{ color: 'var(--text-primary)' }}
-                              />
-                            )}
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                );
-                })
-              )}
-            </div>
-          </motion.div>
+          />
         )}
       </AnimatePresence>
 
@@ -783,168 +539,16 @@ export function PromptBar({
           {/* Context Usage Popover anchored directly above the bottom toolbar */}
           <AnimatePresence>
             {openMenu === 'context' && (
-              <motion.div
-                key="context-popover"
-                variants={POPOVER_VARIANTS}
-                initial="initial"
-                animate="animate"
-                exit="exit"
-                className="origin-bottom-right absolute bottom-full right-2.5 mb-1.5 w-[264px] max-w-[calc(100%-20px)] rounded-[12px] border p-3 z-30 space-y-2.5"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-strong)',
-                  boxShadow: 'var(--shadow-popover)',
-                }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className="text-[12.5px] font-semibold"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {t('上下文占用', 'Context Usage')}
-                    </span>
-                    <span
-                      className="text-[10px] px-1.5 py-[0.5px] rounded font-medium"
-                      style={{
-                        backgroundColor: 'var(--bg-subtle)',
-                        color: 'var(--text-muted)',
-                      }}
-                    >
-                      {contextUsage.source === 'api'
-                        ? t('接口统计', 'API usage')
-                        : t('实时估算', 'Estimated')}
-                    </span>
-                  </div>
-                  <span
-                    className="font-mono-tabular text-[13px] font-semibold"
-                    style={{ color: ringStrokeColor }}
-                  >
-                    {percentLabel}
-                  </span>
-                </div>
-
-                <div
-                  className="h-1.5 w-full rounded-full overflow-hidden"
-                  style={{ backgroundColor: 'var(--bg-subtle)' }}
-                >
-                  <div
-                    className="h-full rounded-full transition-all duration-300"
-                    style={{
-                      width: `${Math.min(100, Math.max(contextUsage.usedTokens > 0 ? 2 : 0, contextUsage.percent))}%`,
-                      backgroundColor: ringStrokeColor,
-                    }}
-                  />
-                </div>
-
-                <div className="space-y-1.5 text-[11.5px]">
-                  <div className="flex items-center justify-between">
-                    <span style={{ color: 'var(--text-secondary)' }}>
-                      {t('已用 / 窗口上限', 'Used / Context Window')}
-                    </span>
-                    <span
-                      className="font-mono-tabular font-semibold"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {formatCompactTokens(contextUsage.usedTokens)} /{' '}
-                      {formatWindowLabel(contextUsage.contextWindow)} tok
-                    </span>
-                  </div>
-
-                  {contextUsage.pageTokens > 0 && (
-                    <div className="flex items-center justify-between">
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        {t('网页正文（估算）', 'Page content (est.)')}
-                      </span>
-                      <span
-                        className="font-mono-tabular"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        ~{formatCompactTokens(contextUsage.pageTokens)} tok
-                      </span>
-                    </div>
-                  )}
-
-                  {contextUsage.messageCount > 0 && (
-                    <div className="flex items-center justify-between">
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        {isZh
-                          ? `对话历史（${contextUsage.messageCount} 条）`
-                          : `Chat history (${contextUsage.messageCount})`}
-                      </span>
-                      <span
-                        className="font-mono-tabular"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        ~{formatCompactTokens(contextUsage.historyTokens)} tok
-                      </span>
-                    </div>
-                  )}
-
-                  {contextUsage.draftTokens > 0 && (
-                    <div className="flex items-center justify-between">
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        {t('当前输入草稿', 'Current draft')}
-                      </span>
-                      <span
-                        className="font-mono-tabular"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        +{formatCompactTokens(contextUsage.draftTokens)} tok
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between">
-                    <span style={{ color: 'var(--text-muted)' }}>
-                      {t('单次最大输出', 'Max output tokens')}
-                    </span>
-                    <span
-                      className="font-mono-tabular"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {formatTokenPreset(effectiveMaxTokens)} tok
-                    </span>
-                  </div>
-                </div>
-
-                <div
-                  className="pt-2 border-t text-[10.5px] leading-relaxed"
-                  style={{
-                    borderColor: 'var(--border-subtle)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  {contextUsage.windowSource === 'custom' ? (
-                    <>
-                      {t('窗口上限已手动设为 ', 'Context window manually set to ')}
-                      <span className="font-mono-tabular">
-                        {formatWindowLabel(contextUsage.contextWindow)}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      {t('窗口上限按 ', 'Window auto-inferred from ')}
-                      <span className="font-mono-tabular">
-                        {activeProfile.model.trim() || PROTOCOL_META[activeProfile.protocol].shortLabel}
-                      </span>
-                      {t(' 自动推断为 ', ' as ')}
-                      <span className="font-mono-tabular">
-                        {formatWindowLabel(contextUsage.contextWindow)}
-                      </span>
-                      {t('（可在模型设置中自定义）', ' (customizable in model settings)')}
-                    </>
-                  )}
-                  {contextUsage.ratio >= 0.75
-                    ? t(
-                        '；当前占用较高，建议清空对话以保持回答质量。',
-                        '. Context usage is high — consider clearing chat for best quality.',
-                      )
-                    : t('。', '.')}
-                </div>
-              </motion.div>
+              <ContextUsagePopover
+                contextUsage={contextUsage}
+                activeProfile={activeProfile}
+                effectiveMaxTokens={effectiveMaxTokens}
+                ringStrokeColor={ringStrokeColor}
+                percentLabel={percentLabel}
+              />
             )}
           </AnimatePresence>
-          <div className="flex items-center gap-1 min-w-0">
+          <div className="flex items-center gap-1 min-w-0 flex-1">
             {/* Active prompt template trigger (shows active template icon) */}
             <button
               type="button"
@@ -954,6 +558,8 @@ export function PromptBar({
                   ? `当前提示词：${activePromptDisplay.name}（点击切换或输入 / 调用）`
                   : `Active prompt: ${activePromptDisplay.name} (click or type /)`
               }
+              aria-label={t('切换提示词模板', 'Switch prompt template')}
+              aria-expanded={openMenu === 'slash'}
               className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer shrink-0"
               style={{
                 backgroundColor: openMenu === 'slash' ? 'var(--accent-soft)' : 'transparent',
@@ -967,7 +573,9 @@ export function PromptBar({
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'model' ? 'none' : 'model'))}
-              className="fm-pressable inline-flex items-center gap-1.5 px-2 h-7 rounded-[7px] border text-[12px] hover:bg-[var(--bg-subtle)] min-w-0 max-w-[205px] cursor-pointer"
+              aria-label={t('切换模型', 'Switch model')}
+              aria-expanded={openMenu === 'model'}
+              className="fm-pressable inline-flex items-center gap-1 px-1.5 h-7 rounded-[7px] border text-[12px] hover:bg-[var(--bg-subtle)] min-w-0 max-w-[205px] cursor-pointer"
               style={{
                 color: openMenu === 'model' ? 'var(--text-primary)' : 'var(--text-secondary)',
                 backgroundColor: openMenu === 'model' ? 'var(--accent-soft)' : 'transparent',
@@ -1047,6 +655,8 @@ export function PromptBar({
             <button
               type="button"
               onClick={onToggleWebSearch}
+              aria-label={t('切换联网搜索', 'Toggle web search')}
+              aria-pressed={webSearchEnabled}
               title={
                 webSearchEnabled
                   ? webSearchReady
@@ -1079,6 +689,8 @@ export function PromptBar({
             <button
               type="button"
               onClick={onToggleThinking}
+              aria-label={t('切换深度思考', 'Toggle deep thinking')}
+              aria-pressed={thinkingEnabled}
               title={
                 thinkingEnabled
                   ? t('深度思考已开启，点击关闭', 'Deep thinking ON — click to turn off')
@@ -1098,6 +710,8 @@ export function PromptBar({
             <button
               type="button"
               onClick={onToggleIntelligentUI}
+              aria-label={t('切换智能视图', 'Toggle Intelligent UI')}
+              aria-pressed={intelligentUIEnabled}
               title={
                 intelligentUIEnabled
                   ? t(
@@ -1123,8 +737,10 @@ export function PromptBar({
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'finetune' ? 'none' : 'finetune'))}
+              aria-label={t('微调会话参数', 'Fine-tune session parameters')}
+              aria-expanded={openMenu === 'finetune'}
               title={t('微调当前会话温度等参数', 'Fine-tune session parameters')}
-              className="fm-pressable relative inline-flex items-center gap-1 px-2 h-7 rounded-[7px] border text-[12px] font-mono-tabular hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
+              className="fm-pressable relative inline-flex items-center gap-1 px-1.5 h-7 rounded-[7px] border text-[12px] font-mono-tabular hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
               style={{
                 color:
                   openMenu === 'finetune' || hasParamOverride
@@ -1156,7 +772,8 @@ export function PromptBar({
                 type="button"
                 onClick={onAbort}
                 title={t('停止生成', 'Stop generating')}
-                className="fm-pressable ml-1 inline-flex items-center justify-center w-[30px] h-[30px] rounded-[8px] cursor-pointer hover:opacity-90"
+                aria-label={t('停止生成', 'Stop generating')}
+                className="fm-pressable ml-0.5 inline-flex items-center justify-center w-[30px] h-[30px] rounded-[8px] cursor-pointer hover:opacity-90"
                 style={{
                   backgroundColor: 'var(--btn-primary-bg)',
                   color: 'var(--btn-primary-fg)',
@@ -1170,7 +787,8 @@ export function PromptBar({
                 onClick={handleSend}
                 disabled={!value.trim() || disabled}
                 title={t('发送 (Enter)', 'Send (Enter)')}
-                className="fm-pressable ml-1 inline-flex items-center justify-center w-[30px] h-[30px] rounded-[8px] cursor-pointer disabled:cursor-not-allowed hover:opacity-90 disabled:hover:opacity-100"
+                aria-label={t('发送消息', 'Send message')}
+                className="fm-pressable ml-0.5 inline-flex items-center justify-center w-[30px] h-[30px] rounded-[8px] cursor-pointer disabled:cursor-not-allowed hover:opacity-90 disabled:hover:opacity-100"
                 style={
                   !value.trim() || disabled
                     ? {
@@ -1188,6 +806,7 @@ export function PromptBar({
             )}
           </div>
         </div>
+      </div>
       </div>
       </div>
     </div>

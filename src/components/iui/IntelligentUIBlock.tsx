@@ -1,5 +1,5 @@
-import { useId, useMemo, useState } from 'react';
-import { motion } from 'motion/react';
+import { useMemo, useState } from 'react';
+import { m } from 'motion/react';
 import {
   Check,
   Search,
@@ -23,7 +23,7 @@ import type {
   IUIWidget,
   PageParagraph,
 } from '../../types';
-import { EASE_FUNCTIONAL, LIST_ITEM_VARIANTS, SPRING_SNAPPY } from '../../lib/motion';
+import { EASE_FUNCTIONAL, LIST_ITEM_VARIANTS } from '../../lib/motion';
 import { useI18n } from '../../lib/i18n';
 import { formatTimestamp, parseTimestampToSeconds } from '../../lib/extractors/common';
 
@@ -123,7 +123,11 @@ function MetricsCard({
       <CardHeader title={widget.title} />
       <div
         className={`grid gap-2 p-2.5 ${
-          widget.items.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+          widget.items.length === 1
+            ? 'grid-cols-1'
+            : widget.items.length >= 3
+              ? 'grid-cols-2 sm:grid-cols-3'
+              : 'grid-cols-2'
         }`}
       >
         {widget.items.map((item, idx) => {
@@ -229,7 +233,6 @@ function TabsCard({
 }: { widget: IUITabsWidget } & SharedWidgetCallbacks) {
   const { isZh, t } = useI18n();
   const [activeIdx, setActiveIdx] = useState(0);
-  const scopeId = useId();
   const current = widget.items[activeIdx] || widget.items[0];
 
   return (
@@ -261,10 +264,8 @@ function TabsCard({
               }}
             >
               {active && (
-                <motion.span
-                  layoutId={`iui-tab-${scopeId}`}
-                  transition={SPRING_SNAPPY}
-                  className="absolute inset-0 rounded-[7px] border shadow-xs"
+                <span
+                  className="absolute inset-0 rounded-[7px] border shadow-xs transition-opacity"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border-subtle)',
@@ -278,7 +279,7 @@ function TabsCard({
       </div>
 
       {current && (
-        <motion.div
+        <m.div
           key={`${activeIdx}-${current.label}`}
           initial={{ opacity: 0, y: 3 }}
           animate={{ opacity: 1, y: 0, transition: { duration: 0.16, ease: EASE_FUNCTIONAL } }}
@@ -316,7 +317,7 @@ function TabsCard({
               <span>{t('深挖此视角', 'Explore deeper')}</span>
             </button>
           </div>
-        </motion.div>
+        </m.div>
       )}
     </div>
   );
@@ -581,7 +582,13 @@ function ProsConsCard({ widget }: { widget: IUIProsConsWidget }) {
       }}
     >
       <CardHeader title={widget.title} />
-      <div className="grid grid-cols-1 gap-2 p-2.5">
+      <div
+        className={`grid gap-2 p-2.5 ${
+          widget.pros.length > 0 && widget.cons.length > 0
+            ? 'grid-cols-1 sm:grid-cols-2'
+            : 'grid-cols-1'
+        }`}
+      >
         {widget.pros.length > 0 && (
           <div
             className="rounded-[9px] p-2.5 border space-y-1.5"
@@ -690,66 +697,68 @@ function MiniChartCard({ widget }: { widget: IUIChartWidget }) {
           }
         />
         <div className="px-2.5 pt-2 pb-2.5">
-          <svg
-            viewBox={`0 0 ${W} ${H}`}
-            className="w-full h-[112px] overflow-visible"
-            onMouseLeave={() => setHoveredIdx(null)}
-          >
-            {/* Subtle horizontal reference lines */}
-            {[0.25, 0.5, 0.75].map((ratio) => {
-              const y = padY + ratio * (H - padY * 2);
-              return (
-                <line
-                  key={ratio}
-                  x1={padX}
-                  x2={W - padX}
-                  y1={y}
-                  y2={y}
-                  stroke="var(--border-subtle)"
-                  strokeDasharray="2 3"
-                />
-              );
-            })}
-
-            <path d={areaPath} fill="var(--accent-soft)" />
-            <polyline
-              fill="none"
-              stroke="var(--accent)"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              points={polyline}
-            />
-
-            {points.map((p) => {
-              const active = hoveredIdx === p.i;
-              return (
-                <g
-                  key={p.i}
-                  className="cursor-pointer"
-                  onMouseEnter={() => setHoveredIdx(p.i)}
-                >
-                  <circle cx={p.x} cy={p.y} r="10" fill="transparent" />
-                  <circle
-                    cx={p.x}
-                    cy={p.y}
-                    r={active ? 4.5 : 3}
-                    fill="var(--bg-surface)"
-                    stroke="var(--accent)"
-                    strokeWidth={active ? 2.4 : 1.8}
+          <div className="w-full max-w-[460px] mx-auto">
+            <svg
+              viewBox={`0 0 ${W} ${H}`}
+              className="w-full aspect-[320/112] overflow-visible"
+              onMouseLeave={() => setHoveredIdx(null)}
+            >
+              {/* Subtle horizontal reference lines */}
+              {[0.25, 0.5, 0.75].map((ratio) => {
+                const y = padY + ratio * (H - padY * 2);
+                return (
+                  <line
+                    key={ratio}
+                    x1={padX}
+                    x2={W - padX}
+                    y1={y}
+                    y2={y}
+                    stroke="var(--border-subtle)"
+                    strokeDasharray="2 3"
                   />
-                </g>
-              );
-            })}
-          </svg>
-          <div
-            className="flex items-center justify-between text-[10.5px] font-mono-tabular px-1 mt-0.5"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            <span className="truncate max-w-[45%]">{widget.items[0].label}</span>
-            <span className="truncate max-w-[45%]">
-              {widget.items[widget.items.length - 1].label}
-            </span>
+                );
+              })}
+
+              <path d={areaPath} fill="var(--accent-soft)" />
+              <polyline
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                points={polyline}
+              />
+
+              {points.map((p) => {
+                const active = hoveredIdx === p.i;
+                return (
+                  <g
+                    key={p.i}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredIdx(p.i)}
+                  >
+                    <circle cx={p.x} cy={p.y} r="10" fill="transparent" />
+                    <circle
+                      cx={p.x}
+                      cy={p.y}
+                      r={active ? 4.5 : 3}
+                      fill="var(--bg-surface)"
+                      stroke="var(--accent)"
+                      strokeWidth={active ? 2.4 : 1.8}
+                    />
+                  </g>
+                );
+              })}
+            </svg>
+            <div
+              className="flex items-center justify-between text-[10.5px] font-mono-tabular px-[5%] mt-0.5"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <span className="truncate max-w-[45%]">{widget.items[0].label}</span>
+              <span className="truncate max-w-[45%]">
+                {widget.items[widget.items.length - 1].label}
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -792,7 +801,7 @@ function MiniChartCard({ widget }: { widget: IUIChartWidget }) {
                 className="h-[6px] w-full rounded-full overflow-hidden"
                 style={{ backgroundColor: 'var(--bg-subtle)' }}
               >
-                <motion.div
+                <m.div
                   initial={{ width: 0 }}
                   animate={{
                     width: `${pct}%`,
@@ -845,7 +854,7 @@ function ChecklistCard({
         }
       />
       <div className="h-[2px] w-full" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-        <motion.div
+        <m.div
           animate={{ width: `${pct}%` }}
           transition={{ duration: 0.22, ease: EASE_FUNCTIONAL }}
           className="h-full"
@@ -858,10 +867,19 @@ function ChecklistCard({
           return (
             <div
               key={`${item.text}-${idx}`}
+              role="checkbox"
+              aria-checked={checked}
+              tabIndex={0}
               onClick={() =>
                 setCheckedMap((prev) => ({ ...prev, [idx]: !prev[idx] }))
               }
-              className="flex items-start gap-2 px-2 py-1.5 rounded-[8px] hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
+              onKeyDown={(e) => {
+                if (e.key === ' ' || e.key === 'Enter') {
+                  e.preventDefault();
+                  setCheckedMap((prev) => ({ ...prev, [idx]: !prev[idx] }));
+                }
+              }}
+              className="flex items-start gap-2 px-2 py-1.5 rounded-[8px] hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
             >
               <span
                 className="mt-[2px] w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-colors"
@@ -930,7 +948,7 @@ export function IntelligentUIBlock({
   return (
     <div className="my-2.5 space-y-2.5">
       {widgets.map((widget, idx) => (
-        <motion.div
+        <m.div
           key={`${widget.type}-${idx}`}
           variants={LIST_ITEM_VARIANTS}
           initial="initial"
@@ -973,7 +991,7 @@ export function IntelligentUIBlock({
               onCiteClick={onCiteClick}
             />
           )}
-        </motion.div>
+        </m.div>
       ))}
 
       {!isClosed && (

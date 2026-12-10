@@ -1,28 +1,8 @@
 import React, { createContext, useContext, useMemo } from 'react';
-import type { PromptTemplate, ResolvedLocale, UILanguageMode } from '../types';
+import type { PromptTemplate, ResolvedLocale } from '../types';
+import { detectBrowserLanguage, resolveUILocale } from './locale';
 
-export function detectBrowserLanguage(): string {
-  try {
-    const chromeLang =
-      typeof chrome !== 'undefined' && chrome.i18n?.getUILanguage
-        ? chrome.i18n.getUILanguage()
-        : '';
-    if (chromeLang) return chromeLang;
-  } catch {
-    // ignore outside extension runtime
-  }
-  if (typeof navigator !== 'undefined' && navigator.language) {
-    return navigator.language;
-  }
-  return 'en';
-}
-
-export function resolveUILocale(mode: UILanguageMode | undefined): ResolvedLocale {
-  if (mode === 'zh-CN') return 'zh-CN';
-  if (mode === 'en') return 'en';
-  const lang = detectBrowserLanguage().toLowerCase();
-  return lang.startsWith('zh') ? 'zh-CN' : 'en';
-}
+export { detectBrowserLanguage, resolveUILocale };
 
 export function detectDefaultSummaryLanguage(): string {
   const lang = detectBrowserLanguage().toLowerCase();
@@ -47,7 +27,7 @@ export function getBrowserLanguageBadge(): string {
 const BUILTIN_PROMPT_EN: Record<string, { name: string; description: string }> = {
   'builtin-summary': {
     name: 'Default Summary',
-    description: 'One-sentence overview + structured key takeaways',
+    description: 'Conclusion-first overview + key points tailored to the content type',
   },
   'builtin-tldr': {
     name: 'Quick TL;DR',

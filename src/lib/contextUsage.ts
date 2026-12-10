@@ -1,5 +1,6 @@
-import type { ChatMessage, LLMProtocol, PageContext } from '../types';
+import type { ChatMessage, FetchedModelItem, LLMProtocol, PageContext } from '../types';
 import { INTELLIGENT_UI_SYSTEM_PROMPT } from './iui';
+import { getModelSpecRecommendation } from './modelSpecs';
 
 export interface ContextUsageStats {
   usedTokens: number;
@@ -19,8 +20,34 @@ export interface ContextUsageStats {
  * Lightweight CJK-aware token estimator for real-time context feedback before API usage arrives.
  * CJK characters average ~0.65-0.75 tokens/char; ASCII/Latin averages ~0.25 tokens/char.
  */
+// Memo for long, stable strings (page content, finished messages) so per-keystroke / per-token
+// recomputation of context usage doesn't rescan 100k+ characters. V8 caches string hashes, so lookups are cheap.
+const LONG_TEXT_THRESHOLD = 2000;
+const MAX_TOKEN_CACHE_ENTRIES = 64;
+const tokenEstimateCache = new Map<string, number>();
+
 export function estimateTokens(text: string): number {
   if (!text) return 0;
+  if (text.length >= LONG_TEXT_THRESHOLD) {
+    const cached = tokenEstimateCache.get(text);
+    if (cached !== undefined) {
+      // True LRU: refresh on hit so stable entries survive the churn of a growing streaming message
+      tokenEstimateCache.delete(text);
+      tokenEstimateCache.set(text, cached);
+      return cached;
+    }
+    const computed = scanTokens(text);
+    if (tokenEstimateCache.size >= MAX_TOKEN_CACHE_ENTRIES) {
+      const oldest = tokenEstimateCache.keys().next().value;
+      if (oldest !== undefined) tokenEstimateCache.delete(oldest);
+    }
+    tokenEstimateCache.set(text, computed);
+    return computed;
+  }
+  return scanTokens(text);
+}
+
+function scanTokens(text: string): number {
   let cjk = 0;
   let other = 0;
   for (let i = 0; i < text.length; i++) {
@@ -41,77 +68,14 @@ export function estimateTokens(text: string): number {
 }
 
 /**
- * Infer approximate model context window (tokens) from model ID and protocol.
+ * Infer approximate model context window (tokens) from API metadata, offline catalog, or protocol fallback.
  */
-export function inferModelContextWindow(model: string, protocol: LLMProtocol): number {
-  const m = model.trim().toLowerCase();
-  const base = m.includes('/') ? m.slice(m.lastIndexOf('/') + 1) : m;
-
-  // Explicit context size hints embedded in model name (e.g. "-1m", "-200k", "-128k", "-32k")
-  const explicitM = m.match(/(?:^|[-_/:])(\d+)m(?:$|[-_/:])/);
-  if (explicitM) {
-    const n = Number(explicitM[1]);
-    if (n >= 1 && n <= 10) return n * 1000000;
-  }
-  const explicitK = m.match(/(?:^|[-_/:])(\d{1,3})k(?:$|[-_/:])/);
-  if (explicitK) {
-    const n = Number(explicitK[1]);
-    if (n >= 4 && n <= 1024) return n * 1024;
-  }
-
-  // Google Gemini
-  if (base.includes('gemini')) {
-    if (base.includes('1.5-pro')) return 2000000;
-    return 1048576; // Gemini 1.5 Flash / 2.0 / 2.5 / 3+ / 4+ -> 1M
-  }
-  if (base.includes('gemma')) return 128000;
-
-  // Anthropic Claude
-  if (base.includes('claude')) {
-    // Claude 4.5+ / 5+ series expanded context window to 1M
-    if (/claude-(?:(?:sonnet|opus|haiku|fable)-(?:4\.[5-9]|[5-9])|[5-9])/.test(base)) {
-      return 1000000;
-    }
-    return 200000;
-  }
-
-  // OpenAI
-  if (base.includes('gpt-6') || /gpt-5\.[4-9]/.test(base)) return 1050000;
-  if (base.includes('gpt-4.1')) return 1047576;
-  if (base.includes('gpt-5')) return 400000;
-  if (/^(o1|o3|o4)($|[-.])/.test(base)) return 200000;
-  if (base.includes('gpt-4o') || base.includes('gpt-4-turbo')) return 128000;
-  if (base.includes('gpt-3.5')) return 16385;
-
-  // DeepSeek
-  if (/deepseek-(?:v[4-9]|flash)/.test(base)) return 1048576;
-  if (base.includes('deepseek')) return 131072;
-
-  // Qwen / Tongyi
-  if (m.includes('qwen-long')) return 1000000;
-  if (m.includes('qwen') || m.includes('qwq') || m.includes('qvq')) return 131072;
-
-  // Kimi / Moonshot
-  if (m.includes('kimi-k2') || m.includes('kimi')) return 262144;
-  if (m.includes('moonshot')) return 131072;
-
-  // xAI Grok
-  if (m.includes('grok-4')) return 256000;
-  if (m.includes('grok')) return 131072;
-
-  // Meta Llama
-  if (m.includes('llama-4')) return 1000000;
-  if (m.includes('llama')) return 131072;
-
-  // Zhipu GLM / Mistral / MiniMax / Doubao / Hunyuan
-  if (m.includes('glm') || m.includes('mistral') || m.includes('minimax') || m.includes('doubao') || m.includes('hunyuan')) {
-    return 131072;
-  }
-
-  // Protocol-level fallback
-  if (protocol === 'gemini') return 1048576;
-  if (protocol === 'anthropic') return 200000;
-  return 131072;
+export function inferModelContextWindow(
+  model: string,
+  protocol: LLMProtocol,
+  availableModels?: FetchedModelItem[],
+): number {
+  return getModelSpecRecommendation(model, protocol, { availableModels }).contextWindow;
 }
 
 export function formatCompactTokens(tokens: number): string {
@@ -130,8 +94,13 @@ export function formatCompactTokens(tokens: number): string {
 
 export function formatWindowLabel(tokens: number): string {
   if (tokens >= 1000000) {
+    if (tokens <= 1060000) return '1M';
+    if (tokens >= 2000000 && tokens <= 2100000) return '2M';
     const m = Math.round((tokens / 1000000) * 10) / 10;
     return `${m % 1 === 0 ? m.toFixed(0) : m}M`;
+  }
+  if (tokens >= 1000 && tokens % 1000 === 0) {
+    return `${tokens / 1000}k`;
   }
   if (tokens >= 1024 && tokens % 1024 === 0) {
     return `${tokens / 1024}k`;
@@ -143,6 +112,7 @@ export function computeContextUsage(params: {
   model: string;
   protocol: LLMProtocol;
   customContextWindow?: number;
+  availableModels?: FetchedModelItem[];
   globalSystemPrompt: string;
   intelligentUIEnabled: boolean;
   pageContext: PageContext | null;
@@ -153,6 +123,7 @@ export function computeContextUsage(params: {
     model,
     protocol,
     customContextWindow,
+    availableModels,
     globalSystemPrompt,
     intelligentUIEnabled,
     pageContext,
@@ -164,7 +135,7 @@ export function computeContextUsage(params: {
     typeof customContextWindow === 'number' && customContextWindow >= 4096;
   const contextWindow = hasCustomWindow
     ? customContextWindow
-    : inferModelContextWindow(model, protocol);
+    : inferModelContextWindow(model, protocol, availableModels);
   const windowSource: 'custom' | 'inferred' = hasCustomWindow ? 'custom' : 'inferred';
   const systemTokens =
     estimateTokens(globalSystemPrompt) +

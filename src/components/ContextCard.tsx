@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, m } from 'motion/react';
 import {
   ChevronDown,
   FileText,
@@ -78,6 +78,15 @@ function safeHostname(url: string): string {
   }
 }
 
+/**
+ * Serve page favicons through Chrome's `_favicon` endpoint (same-origin with the extension), so the
+ * extension CSP can block every remote image load (`img-src 'self' data:`).
+ */
+function resolveFaviconSrc(pageUrl: string, favIconUrl: string): string {
+  if (favIconUrl.startsWith('data:')) return favIconUrl;
+  return `${chrome.runtime.getURL('/_favicon/')}?pageUrl=${encodeURIComponent(pageUrl)}&size=32`;
+}
+
 export function ContextCard({
   page,
   extracting,
@@ -96,6 +105,8 @@ export function ContextCard({
 }: ContextCardProps) {
   const { isZh, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
+  const showFavicon = Boolean(page?.favIconUrl && page.favIconUrl !== failedFaviconUrl);
 
   const host = page?.url ? safeHostname(page.url) : '';
   const estimatedTokens = page ? Math.round(page.charCount / 2.2) : 0;
@@ -138,14 +149,12 @@ export function ContextCard({
               className="w-6 h-6 rounded-[6px] flex items-center justify-center shrink-0 p-[2px]"
               style={{ backgroundColor: 'var(--bg-subtle)' }}
             >
-              {page?.favIconUrl ? (
+              {showFavicon && page?.favIconUrl ? (
                 <img
-                  src={page.favIconUrl}
+                  src={resolveFaviconSrc(page.url, page.favIconUrl)}
                   alt=""
                   className="w-full h-full object-contain"
-                  onError={(e) => {
-                    (e.currentTarget as HTMLImageElement).style.display = 'none';
-                  }}
+                  onError={() => setFailedFaviconUrl(page.favIconUrl || null)}
                 />
               ) : (
                 <Globe
@@ -169,19 +178,19 @@ export function ContextCard({
                     : page?.title || t('未绑定网页', 'No active page')}
                 </span>
                 {canExpand && (
-                  <motion.span
+                  <m.span
                     animate={{ rotate: expanded ? 180 : 0 }}
                     transition={{ duration: 0.16, ease: EASE_FUNCTIONAL }}
                     className="shrink-0"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <ChevronDown strokeWidth={1.85} className="w-3.5 h-3.5" />
-                  </motion.span>
+                  </m.span>
                 )}
               </div>
 
               <div
-                className="flex items-center gap-1.5 text-[11px] font-mono-tabular leading-tight mt-[1px]"
+                className="flex items-center gap-1.5 text-[11px] font-mono-tabular leading-tight mt-[1px] overflow-hidden whitespace-nowrap"
                 style={{ color: 'var(--text-muted)' }}
               >
                 {host && <span className="truncate max-w-[110px]">{host}</span>}
@@ -306,15 +315,20 @@ export function ContextCard({
                     </>
                   )
                 )}
-                {page?.restricted && (
-                  <span
-                    className="inline-flex items-center gap-1"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
+                {page?.restricted && hasMessages && (
+                  <>
                     <span>·</span>
-                    <Lock strokeWidth={1.85} className="w-3 h-3 shrink-0" />
-                    <span>{t('受限页面', 'Restricted')}</span>
-                  </span>
+                    <span
+                      className="inline-flex items-center gap-1 px-1.5 py-[0.5px] rounded text-[10px] font-medium shrink-0"
+                      style={{
+                        backgroundColor: 'var(--warning-soft)',
+                        color: 'var(--warning)',
+                      }}
+                    >
+                      <Lock strokeWidth={1.85} className="w-2.5 h-2.5 shrink-0" />
+                      <span>{t('受限页面', 'Restricted')}</span>
+                    </span>
+                  </>
                 )}
               </div>
             </div>
@@ -327,6 +341,7 @@ export function ContextCard({
               onClick={onRefresh}
               disabled={extracting}
               title={t('重新提取当前网页正文', 'Re-extract page content')}
+              aria-label={t('重新提取当前网页正文', 'Re-extract page content')}
               className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-45"
               style={{ color: 'var(--text-secondary)' }}
             >
@@ -341,6 +356,7 @@ export function ContextCard({
                 type="button"
                 onClick={onClearChat}
                 title={t('清空并开始新对话', 'Clear & start new chat')}
+                aria-label={t('清空并开始新对话', 'Clear & start new chat')}
                 className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
@@ -352,6 +368,7 @@ export function ContextCard({
               type="button"
               onClick={onOpenPrompts}
               title={t('提示词管理', 'Manage prompts')}
+              aria-label={t('提示词管理', 'Manage prompts')}
               className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
@@ -362,6 +379,7 @@ export function ContextCard({
               type="button"
               onClick={onOpenSettings}
               title={t('模型与参数设置', 'Models & settings')}
+              aria-label={t('模型与参数设置', 'Models & settings')}
               className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
@@ -410,7 +428,7 @@ export function ContextCard({
 
         <AnimatePresence initial={false}>
           {expanded && canExpand && page && (
-            <motion.div
+            <m.div
               key="context-preview"
               initial={{ height: 0, opacity: 0 }}
               animate={{
@@ -528,7 +546,7 @@ export function ContextCard({
                   )}
                 </div>
               </div>
-            </motion.div>
+            </m.div>
           )}
         </AnimatePresence>
       </div>
@@ -568,7 +586,7 @@ export function ContextCard({
       {/* Non-intrusive banner when user switches browser tabs while chatting */}
       <AnimatePresence>
         {pendingTab && (
-          <motion.div
+          <m.div
             key={pendingTab.url}
             initial={{ opacity: 0, y: -6, height: 0 }}
             animate={{
@@ -622,7 +640,7 @@ export function ContextCard({
                 <X strokeWidth={1.85} className="w-4 h-4" />
               </button>
             </div>
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
     </div>

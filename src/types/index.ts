@@ -163,6 +163,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   hidden?: boolean;
+  /** True when page images were anchored to this user turn for multimodal prefix caching */
+  hasPageImages?: boolean;
   displayPromptId?: string;
   displayPromptName?: string;
   displayPromptBuiltin?: boolean;
@@ -177,6 +179,10 @@ export interface ChatMessage {
   durationMs?: number;
   usage?: TokenUsage;
   modelLabel?: string;
+  /** Set when the stream ended abnormally (truncated / filtered / connection closed early) */
+  finishReason?: 'length' | 'content_filter' | 'interrupted';
+  /** Non-fatal capability downgrades reported during this turn */
+  notices?: string[];
 }
 
 export interface TabSession {
@@ -189,6 +195,8 @@ export interface TabSession {
   messages: ChatMessage[];
   paramsOverride: SessionParamsOverride;
   sessionProtocol?: LLMProtocol;
+  overrideSystem?: string;
+  embeddedContent?: boolean;
   updatedAt: number;
 }
 
@@ -205,23 +213,38 @@ export interface LLMChatMessage {
   images?: LLMImageAttachment[];
 }
 
+export interface LLMWebSearchConfig {
+  enabled: boolean;
+  native: boolean;
+  /** External search engine exposed to the LLM as a standard `web_search` function tool */
+  toolEngine?: 'exa' | 'tavily';
+  toolApiKey?: string;
+  maxResults?: number;
+}
+
 export interface LLMRequestPayload {
   requestId: string;
   profile: ProviderProfile;
   systemPrompt: string;
   messages: LLMChatMessage[];
-  webSearch?: {
-    enabled: boolean;
-    native: boolean;
-  };
+  webSearch?: LLMWebSearchConfig;
 }
 
 export type StreamEvent =
   | { type: 'thinking'; delta: string }
   | { type: 'text'; delta: string }
-  | { type: 'web_sources'; sources: WebSearchSource[]; queries?: string[] }
+  | { type: 'web_sources'; sources: WebSearchSource[]; queries?: string[]; completed?: boolean }
   | { type: 'usage'; usage: TokenUsage }
-  | { type: 'done' }
+  | {
+      type: 'done';
+      /** Why generation stopped; 'interrupted' = stream closed without any terminal marker */
+      finishReason?: 'stop' | 'length' | 'content_filter' | 'interrupted';
+    }
+  | {
+      type: 'notice';
+      /** Non-fatal capability downgrade the user should know about (e.g. images dropped, thinking disabled) */
+      message: string;
+    }
   | {
       type: 'error';
       code: 'AUTH' | 'BILLING' | 'RATE_LIMIT' | 'NETWORK' | 'MODEL' | 'ABORTED' | 'UNKNOWN';
@@ -238,6 +261,10 @@ export interface ConnectionTestResult {
 export interface FetchedModelItem {
   id: string;
   label?: string;
+  /** Context window size reported by the provider /models endpoint, if available */
+  contextWindow?: number;
+  /** Max output tokens reported by the provider /models endpoint, if available */
+  maxOutputTokens?: number;
 }
 
 export interface FetchModelsResult {
@@ -251,7 +278,8 @@ export type RuntimePortClientMessage =
   | { type: 'ABORT_STREAM'; requestId: string };
 
 export type RuntimePortServerMessage =
-  | { type: 'STREAM_EVENT'; requestId: string; event: StreamEvent };
+  | { type: 'STREAM_EVENT'; requestId: string; event: StreamEvent }
+  | { type: 'PING' };
 
 export type ToastType = 'info' | 'success' | 'error';
 

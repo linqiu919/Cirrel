@@ -116,15 +116,17 @@ function rankYouTubeTracks(
 
 async function fetchBestTracksCues(
   tracks: YouTubeCaptionTrack[],
-  preferredLang?: string,
-  includeCredentials = false,
+  preferredLang: string | undefined,
+  includeCredentials: boolean,
+  deadline: number,
 ): Promise<{ cues: SubtitleCue[]; track: YouTubeCaptionTrack | null }> {
   const ranked = rankYouTubeTracks(tracks, preferredLang);
   const maxAttempts = Math.min(ranked.length, 3);
   for (let i = 0; i < maxAttempts; i++) {
     const track = ranked[i];
     if (!track?.baseUrl) continue;
-    const cues = await fetchTrackCues(track.baseUrl, includeCredentials);
+    if (Date.now() >= deadline) break;
+    const cues = await fetchTrackCues(track.baseUrl, includeCredentials, deadline);
     if (cues.length > 0) {
       return { cues, track };
     }
@@ -207,7 +209,52 @@ function parseYouTubeCaptionPayload(raw: string): SubtitleCue[] {
   return cues;
 }
 
-async function fetchTrackCues(baseUrl: string, includeCredentials = false): Promise<SubtitleCue[]> {
+/** Total wall-clock budget for one YouTube extraction across all channels. */
+const EXTRACTION_BUDGET_MS = 25000;
+
+/**
+ * Fetch and read the body as text under one timeout (the body read is covered too, so a stalled
+ * response can't hang extraction), capped by the overall extraction deadline.
+ */
+async function fetchTextWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  deadline: number,
+): Promise<{ ok: boolean; text: string } | null> {
+  const remaining = Math.min(timeoutMs, deadline - Date.now());
+  if (remaining <= 0) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), remaining);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    if (!res.ok) return { ok: false, text: '' };
+    return { ok: true, text: await res.text() };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Only send YouTube cookies to YouTube's own caption endpoint (snapshot URLs come from a page-controlled world). */
+function isTrustedTimedTextUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    return (
+      u.protocol === 'https:' &&
+      (u.hostname === 'www.youtube.com' || u.hostname === 'm.youtube.com' || u.hostname === 'youtube.com') &&
+      u.pathname.startsWith('/api/timedtext')
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function fetchTrackCues(
+  baseUrl: string,
+  includeCredentials: boolean,
+  deadline: number,
+): Promise<SubtitleCue[]> {
+  if (includeCredentials && !isTrustedTimedTextUrl(baseUrl)) return [];
   const candidates: string[] = [];
   try {
     const u = new URL(baseUrl);
@@ -220,11 +267,15 @@ async function fetchTrackCues(baseUrl: string, includeCredentials = false): Prom
 
   for (const targetUrl of candidates) {
     try {
-      const res = await fetch(targetUrl, {
-        credentials: includeCredentials ? 'include' : 'omit',
-      });
+      const res = await fetchTextWithTimeout(
+        targetUrl,
+        { credentials: includeCredentials ? 'include' : 'omit' },
+        8000,
+        deadline,
+      );
+      if (!res) break; // extraction budget exhausted
       if (!res.ok) continue;
-      const raw = await res.text();
+      const raw = res.text;
       if (!raw.trim()) continue;
       const cues = parseYouTubeCaptionPayload(raw);
       if (cues.length > 0) return cues;
@@ -272,32 +323,38 @@ const INNERTUBE_CLIENTS: InnerTubeClientSpec[] = [
 async function fetchInnerTubePlayer(
   videoId: string,
   client: InnerTubeClientSpec,
+  deadline: number,
 ): Promise<InnerTubePlayerResponse | null> {
   // Never pass the WEB INNERTUBE_API_KEY to IOS/ANDROID clients — it triggers LOGIN_REQUIRED
   const endpoint = 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
 
   try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      credentials: 'omit',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        videoId,
-        context: {
-          client: {
-            clientName: client.clientName,
-            clientVersion: client.clientVersion,
-            hl: 'en',
-            gl: 'US',
-            ...client.extra,
-          },
+    const res = await fetchTextWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        credentials: 'omit',
+        headers: {
+          'Content-Type': 'application/json',
         },
-      }),
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as InnerTubePlayerResponse;
+        body: JSON.stringify({
+          videoId,
+          context: {
+            client: {
+              clientName: client.clientName,
+              clientVersion: client.clientVersion,
+              hl: 'en',
+              gl: 'US',
+              ...client.extra,
+            },
+          },
+        }),
+      },
+      8000,
+      deadline,
+    );
+    if (!res?.ok) return null;
+    const json = JSON.parse(res.text) as InnerTubePlayerResponse;
     if (json?.videoDetails?.videoId && json.videoDetails.videoId !== videoId) {
       return null;
     }
@@ -343,6 +400,7 @@ export async function extractYouTubeVideo(opts: {
     }
   };
 
+  const deadline = Date.now() + EXTRACTION_BUDGET_MS;
   let cues: SubtitleCue[] = [];
   let chosenTrack: YouTubeCaptionTrack | null = null;
   let sawAnyTrack = false;
@@ -351,36 +409,17 @@ export async function extractYouTubeVideo(opts: {
   // Avoids Chrome attaching `Origin: chrome-extension://...` (which triggers HTTP 403 on YouTube)
   if (Array.isArray(snapshot?.innertubeCaptionTracks) && snapshot.innertubeCaptionTracks.length > 0) {
     sawAnyTrack = true;
-    const picked = await fetchBestTracksCues(snapshot.innertubeCaptionTracks, preferredLang, false);
+    const picked = await fetchBestTracksCues(snapshot.innertubeCaptionTracks, preferredLang, false, deadline);
     if (picked.cues.length > 0) {
       cues = picked.cues;
       chosenTrack = picked.track;
     }
   }
 
-  // Channel 2: Background InnerTube fallback (IOS -> ANDROID, keyless & cookie-less)
-  if (cues.length === 0) {
-    for (const client of INNERTUBE_CLIENTS) {
-      const playerRes = await fetchInnerTubePlayer(videoId, client);
-      if (!playerRes) continue;
-      mergeDetails(playerRes.videoDetails);
-      const tracks = playerRes.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
-      if (tracks.length > 0) {
-        sawAnyTrack = true;
-        const picked = await fetchBestTracksCues(tracks, preferredLang, false);
-        if (picked.cues.length > 0) {
-          cues = picked.cues;
-          chosenTrack = picked.track;
-          break;
-        }
-      }
-    }
-  }
-
   // Channel 3: WEB captionTracks from MAIN-world playerResponse snapshot (works when PoToken is absent or cookie-authenticated)
   if (cues.length === 0 && Array.isArray(snapshot?.captionTracks) && snapshot.captionTracks.length > 0) {
     sawAnyTrack = true;
-    const picked = await fetchBestTracksCues(snapshot.captionTracks, preferredLang, true);
+    const picked = await fetchBestTracksCues(snapshot.captionTracks, preferredLang, true, deadline);
     if (picked.cues.length > 0) {
       cues = picked.cues;
       chosenTrack = picked.track;
@@ -390,6 +429,27 @@ export async function extractYouTubeVideo(opts: {
   // Channel 4: Already-rendered transcript panel cues in DOM (if the user opened YouTube's transcript panel)
   if (cues.length === 0 && Array.isArray(snapshot?.domTranscriptCues) && snapshot.domTranscriptCues.length > 0) {
     cues = snapshot.domTranscriptCues;
+  }
+
+  // Channel 2 (last resort): Background InnerTube (IOS -> ANDROID, keyless & cookie-less).
+  // Usually 403s from the extension origin, so it only runs with whatever budget is left.
+  if (cues.length === 0) {
+    for (const client of INNERTUBE_CLIENTS) {
+      if (Date.now() >= deadline) break;
+      const playerRes = await fetchInnerTubePlayer(videoId, client, deadline);
+      if (!playerRes) continue;
+      mergeDetails(playerRes.videoDetails);
+      const tracks = playerRes.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+      if (tracks.length > 0) {
+        sawAnyTrack = true;
+        const picked = await fetchBestTracksCues(tracks, preferredLang, false, deadline);
+        if (picked.cues.length > 0) {
+          cues = picked.cues;
+          chosenTrack = picked.track;
+          break;
+        }
+      }
+    }
   }
 
   if (cues.length > 0) {

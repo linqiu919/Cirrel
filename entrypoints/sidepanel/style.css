@@ -41,7 +41,10 @@
   /* Restrained semantic status colors (>= 4.5:1 on white) */
   --success: #16794b;
   --success-soft: rgba(22, 121, 75, 0.09);
+  --active-dot: #4ade80;
   --warning: #a65e08;
+  --warning-soft: rgba(166, 94, 8, 0.09);
+  --warning-border: rgba(166, 94, 8, 0.24);
   --danger: #c82829;
   --danger-soft: rgba(200, 40, 41, 0.09);
   /* Harmonized 4-hue accent scale shared by prompt & toolbar icons */
@@ -125,7 +128,10 @@
   /* Desaturated dark semantic status colors */
   --success: #52c48c;
   --success-soft: rgba(82, 196, 140, 0.13);
+  --active-dot: #16a34a;
   --warning: #e2ad52;
+  --warning-soft: rgba(226, 173, 82, 0.13);
+  --warning-border: rgba(226, 173, 82, 0.28);
   --danger: #e57878;
   --danger-soft: rgba(229, 120, 120, 0.13);
   /* Harmonized desaturated 4-hue tool & prompt icons */
@@ -660,11 +666,21 @@ input[type="range"].zephyr-slider::-webkit-slider-thumb:hover {
 
 @media (prefers-reduced-motion: reduce) {
   .zephyr-shimmer-text,
-  .zephyr-pixel-dot {
-    animation: none;
+  .zephyr-pixel-dot,
+  .animate-pulse,
+  .animate-spin {
+    animation: none !important;
   }
   .zephyr-shimmer-text {
     color: var(--text-secondary);
     background: none;
+  }
+  .fm-pressable,
+  .fm-switch,
+  .fm-switch-thumb {
+    transition: none !important;
+  }
+  .fm-pressable:hover:active:not(:disabled) {
+    transform: none;
   }
 }

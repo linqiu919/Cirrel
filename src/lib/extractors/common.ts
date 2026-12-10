@@ -41,23 +41,24 @@ export function cleanSubtitleText(raw: string): string {
     .trim();
 }
 
+function safeFromCodePoint(code: number): string {
+  if (!Number.isInteger(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+    return '';
+  }
+  return String.fromCodePoint(code);
+}
+
 export function decodeHtmlEntities(input: string): string {
   if (!input || !input.includes('&')) return input;
   return input
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
-      const code = parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
-    })
-    .replace(/&#(\d+);/g, (_, dec) => {
-      const code = parseInt(dec, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
-    })
-    .replace(/&amp;/g, '&')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => safeFromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => safeFromCodePoint(parseInt(dec, 10)))
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&nbsp;/g, ' ');
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
 }
 
 function smartJoinTexts(parts: string[]): string {
@@ -206,6 +207,18 @@ export function buildDescriptionFallback(
   let truncated = false;
   for (const text of blocks) {
     if (acc + text.length > maxChars) {
+      const remaining = maxChars - acc;
+      if (remaining > 40 || (paragraphs.length === 0 && remaining > 0)) {
+        const sliced = text.slice(0, remaining).trimEnd();
+        if (sliced) {
+          paragraphs.push({
+            index: paragraphs.length + 1,
+            text: sliced,
+            tag: 'p',
+          });
+          acc += sliced.length;
+        }
+      }
       truncated = true;
       break;
     }
