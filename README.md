@@ -1,5 +1,7 @@
 <div align="center">
-  <img src="./public/icon/128.png" alt="Cirrel" width="76" height="76" />
+  <p>
+    <img src="./docs/assets/banner-en.jpg" alt="Cirrel — Distill Any Webpage. Converse Effortlessly." width="100%" />
+  </p>
   <h1>Cirrel</h1>
   <p><strong>A gentle AI reading companion Chrome extension — distill webpages and converse effortlessly</strong></p>
   <p>

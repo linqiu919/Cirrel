@@ -1,5 +1,7 @@
 <div align="center">
-  <img src="./public/icon/128.png" alt="Cirrel" width="76" height="76" />
+  <p>
+    <img src="./docs/assets/banner-zh.jpg" alt="Cirrel 轻萃 — 轻萃万象网页，优雅随行对话。" width="100%" />
+  </p>
   <h1>Cirrel</h1>
   <p><strong>轻萃 · 优雅的 AI 网页精读与随行对话 Chrome 扩展</strong></p>
   <p>
