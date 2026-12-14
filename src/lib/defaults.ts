@@ -236,6 +236,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   displayMode: 'sidepanel',
   autoSummarizeOnOpen: true,
   intelligentUIEnabled: true,
+  videoKeyframesEnabled: true,
   showThinkingTrace: false,
   contextMaxChars: 60000,
   webSearch: {
@@ -244,6 +245,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
     exaApiKey: '',
     tavilyApiKey: '',
     maxResults: 5,
+  },
+  telegraph: {
+    accessToken: '',
+    authorName: 'Cirrel',
+    authorUrl: '',
   },
 };
 

@@ -419,6 +419,114 @@ async function fetchBiliSubtitleCues(subtitleUrl: string): Promise<SubtitleCue[]
     .filter((c) => c.text.trim().length > 0);
 }
 
+const BILI_PLAYURL_CACHE_MAX = 20;
+const biliPlayUrlCache = new Map<string, { url: string; fetchedAt: number }>();
+const inflightBiliPlayUrl = new Map<string, Promise<string | null>>();
+
+function cacheBiliPlayUrl(key: string, url: string) {
+  if (biliPlayUrlCache.has(key)) biliPlayUrlCache.delete(key);
+  biliPlayUrlCache.set(key, { url, fetchedAt: Date.now() });
+  while (biliPlayUrlCache.size > BILI_PLAYURL_CACHE_MAX) {
+    const oldest = biliPlayUrlCache.keys().next().value;
+    if (oldest === undefined) break;
+    biliPlayUrlCache.delete(oldest);
+  }
+}
+
+/**
+ * Fetch a progressive MP4 stream URL (480P/720P/360P, fnval=1) from Bilibili in the same-origin
+ * page context so an offscreen `<video>` can silently capture HD keyframes without disturbing the
+ * user's main player.
+ */
+export async function fetchBilibiliMp4StreamUrl(
+  videoId: string,
+  cid?: number,
+): Promise<string | null> {
+  if (!cid || cid <= 0) return null;
+  const cacheKey = `${videoId}:${cid}`;
+  const cached = biliPlayUrlCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < 10 * 60 * 1000) {
+    return cached.url;
+  }
+  const inflight = inflightBiliPlayUrl.get(cacheKey);
+  if (inflight) return inflight;
+
+  const task = (async (): Promise<string | null> => {
+    const baseParams: Record<string, string | number> = {
+      cid,
+      qn: 64,
+      fnval: 1,
+      fnver: 0,
+      fourk: 0,
+      platform: 'html5',
+      high_quality: 1,
+    };
+    if (/^BV/i.test(videoId)) {
+      baseParams.bvid = videoId;
+    } else {
+      const m = videoId.match(/^av(\d+)$/i);
+      if (!m) return null;
+      baseParams.avid = Number(m[1]);
+    }
+
+    const extractUrl = (json: unknown): string | null => {
+      const d = (json as { code?: number; data?: { durl?: Array<{ url?: string }> } })?.data;
+      const raw = d?.durl?.[0]?.url;
+      if (typeof raw !== 'string' || !raw.trim()) return null;
+      return raw.replace(/^http:\/\//i, 'https://');
+    };
+
+    try {
+      const wbi = await getWbiKeys();
+      if (wbi.mixinKey.length === 32) {
+        const qs = signWbiParams(baseParams, wbi.mixinKey);
+        const res = await fetchWithTimeout(
+          `https://api.bilibili.com/x/player/wbi/playurl?${qs.toString()}`,
+          { credentials: 'include' },
+          8000,
+        );
+        if (res.ok) {
+          const url = extractUrl(await res.json());
+          if (url) {
+            cacheBiliPlayUrl(cacheKey, url);
+            return url;
+          }
+        }
+      }
+    } catch {
+      // Fall through to unsigned endpoint
+    }
+
+    try {
+      const qs = new URLSearchParams();
+      for (const [k, v] of Object.entries(baseParams)) {
+        qs.set(k, String(v));
+      }
+      const res = await fetchWithTimeout(
+        `https://api.bilibili.com/x/player/playurl?${qs.toString()}`,
+        { credentials: 'include' },
+        8000,
+      );
+      if (res.ok) {
+        const url = extractUrl(await res.json());
+        if (url) {
+          cacheBiliPlayUrl(cacheKey, url);
+          return url;
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    return null;
+  })().finally(() => {
+    inflightBiliPlayUrl.delete(cacheKey);
+  });
+
+  inflightBiliPlayUrl.set(cacheKey, task);
+  return task;
+}
+
 /**
  * Extract Bilibili video metadata + subtitle transcript from the active Bilibili page context.
  */
@@ -510,6 +618,7 @@ export async function extractBilibiliVideo(
           video: {
             platform: 'bilibili',
             videoId: bvid || `av${aid ?? ''}`,
+            cid: cid && cid > 0 ? cid : undefined,
             author,
             durationSec,
             partLabel,
@@ -559,6 +668,7 @@ export async function extractBilibiliVideo(
     video: {
       platform: 'bilibili',
       videoId: bvid || `av${aid ?? ''}`,
+      cid: cid && cid > 0 ? cid : undefined,
       author,
       durationSec,
       partLabel,

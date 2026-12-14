@@ -15,7 +15,7 @@ export default defineConfig({
     short_name: 'Cirrel',
     default_locale: 'en',
     description: '__MSG_extDescription__',
-    version: '0.1.5',
+    version: '0.1.6',
     permissions: ['sidePanel', 'activeTab', 'scripting', 'storage', 'tabs', 'favicon'],
     host_permissions: ['<all_urls>'],
     // Defense in depth against prompt-injection exfiltration: extension pages may not load remote images

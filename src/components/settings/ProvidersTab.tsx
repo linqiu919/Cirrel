@@ -5,6 +5,7 @@ import {
   ChevronDown,
   KeyRound,
   Plus,
+  Plug,
   RefreshCw,
   Search,
   Trash2,
@@ -17,6 +18,7 @@ import type {
   FetchedModelItem,
   FetchModelsResult,
   LLMProtocol,
+  MagpieProbeResult,
   OpenAIApiMode,
   ProviderProfile,
 } from '../../types';
@@ -33,9 +35,23 @@ import {
   formatTokenPreset,
   getAllowedProtocolsForProfile,
   isDeepSeekOfficialUrl,
+  isLocalEndpoint,
   isProfileConfigured,
 } from '../../lib/defaults';
+import {
+  MAGPIE_DEFAULT_ORIGIN,
+  MAGPIE_LOCAL_PROFILE_ID,
+  buildMagpieProfile,
+  discoverLocalMagpie,
+  extractMagpieOrigin,
+  getMagpieBaseUrl,
+  isMagpieProfile,
+  normalizeMagpieOriginInput,
+  probeLocalMagpie,
+  rememberMagpieOrigin,
+} from '../../lib/magpie';
 import { formatWindowLabel, inferModelContextWindow } from '../../lib/contextUsage';
+import { scoreFuzzyModelMatch } from '../../lib/fuzzyMatch';
 import { getModelSpecRecommendation, resolveModelSwitchPatch } from '../../lib/modelSpecs';
 import { useI18n } from '../../lib/i18n';
 import { describeChatEndpoint } from '../../lib/llm/endpoints';
@@ -70,6 +86,10 @@ export function ProvidersTab({
   const [fetchModelsError, setFetchModelsError] = useState<string | null>(null);
   const [modelSearch, setModelSearch] = useState('');
   const [showModelList, setShowModelList] = useState(false);
+  const [magpieProbe, setMagpieProbe] = useState<MagpieProbeResult | null>(null);
+  const [connectingMagpie, setConnectingMagpie] = useState(false);
+  const [showCustomMagpiePort, setShowCustomMagpiePort] = useState(false);
+  const [customMagpiePort, setCustomMagpiePort] = useState('');
   // Latest values for async callbacks (fetch models / test connection may resolve after the user moved on)
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -92,16 +112,191 @@ export function ProvidersTab({
     resetInlineProfileAux();
     setExpandedProfileId(null);
     setDraftProfile(null);
+
+    let cancelled = false;
+    const existingMagpie = settingsRef.current.profiles.find((p) => isMagpieProfile(p));
+    const probeOrigin = existingMagpie
+      ? extractMagpieOrigin(existingMagpie.baseUrl)
+      : undefined;
+    const probeKey = existingMagpie?.apiKey || '';
+
+    callBackgroundOrLocal<MagpieProbeResult>(
+      {
+        type: 'ZEPHYR_PROBE_MAGPIE',
+        origin: probeOrigin,
+        apiKey: probeKey,
+        includeModels: true,
+        explicitOnly: Boolean(existingMagpie),
+      },
+      async () =>
+        existingMagpie && probeOrigin
+          ? probeLocalMagpie({
+              origin: probeOrigin,
+              apiKey: probeKey,
+              includeModels: true,
+            })
+          : discoverLocalMagpie({
+              preferredOrigin: probeOrigin,
+              apiKey: probeKey,
+              includeModels: true,
+            }),
+    )
+      .then((res) => {
+        if (cancelled) return;
+        setMagpieProbe(res);
+        if (res.ok && Array.isArray(res.models) && res.models.length > 0) {
+          const latest = settingsRef.current;
+          const currentMagpie = latest.profiles.find((p) => isMagpieProfile(p));
+          if (currentMagpie) {
+            const changed =
+              JSON.stringify(currentMagpie.availableModels || []) !== JSON.stringify(res.models);
+            if (changed) {
+              const nextProfiles = latest.profiles.map((p) =>
+                p.id === currentMagpie.id ? { ...p, availableModels: res.models } : p,
+              );
+              onUpdateSettings({ ...latest, profiles: nextProfiles });
+            }
+            if (expandedIdRef.current === currentMagpie.id) {
+              setFetchedModels(res.models);
+              setDraftProfile((prev) =>
+                prev && prev.id === currentMagpie.id
+                  ? { ...prev, availableModels: res.models }
+                  : prev,
+              );
+            }
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setMagpieProbe({ ok: false, origin: probeOrigin || MAGPIE_DEFAULT_ORIGIN });
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
-  const filteredFetchedModels = useMemo(() => {
-    const q = modelSearch.trim().toLowerCase();
-    if (!q) return fetchedModels;
-    return fetchedModels.filter(
-      (item) =>
-        item.id.toLowerCase().includes(q) ||
-        (item.label && item.label.toLowerCase().includes(q)),
+  const hasMagpieProfile = useMemo(
+    () => settings.profiles.some((p) => isMagpieProfile(p)),
+    [settings.profiles],
+  );
+
+  // Keep expanded Magpie editor model list in sync when background focus-sync updates availableModels
+  const savedMagpieModels = useMemo(
+    () => settings.profiles.find((p) => isMagpieProfile(p))?.availableModels,
+    [settings.profiles],
+  );
+  useEffect(() => {
+    if (!open || !expandedProfileId || !savedMagpieModels || savedMagpieModels.length === 0) return;
+    const expanded = settingsRef.current.profiles.find((p) => p.id === expandedProfileId);
+    if (!expanded || !isMagpieProfile(expanded)) return;
+    setFetchedModels((prev) =>
+      JSON.stringify(prev) === JSON.stringify(savedMagpieModels) ? prev : savedMagpieModels,
     );
+    setDraftProfile((prev) => {
+      if (!prev || prev.id !== expanded.id) return prev;
+      if (JSON.stringify(prev.availableModels || []) === JSON.stringify(savedMagpieModels)) {
+        return prev;
+      }
+      return { ...prev, availableModels: savedMagpieModels };
+    });
+  }, [open, expandedProfileId, savedMagpieModels]);
+
+  const handleConnectMagpie = async (explicitInput?: string) => {
+    if (connectingMagpie) return;
+    const hasCustomInput = typeof explicitInput === 'string' && explicitInput.trim().length > 0;
+    const targetOrigin = hasCustomInput
+      ? normalizeMagpieOriginInput(explicitInput)
+      : magpieProbe?.origin || MAGPIE_DEFAULT_ORIGIN;
+    if (!targetOrigin) {
+      onNotify(
+        'error',
+        t('端口或地址格式无效', 'Invalid port or address'),
+        t('请输入有效端口号（如 3425）或完整地址', 'Enter a valid port (e.g. 3425) or URL'),
+      );
+      return;
+    }
+    setConnectingMagpie(true);
+    try {
+      const result =
+        !hasCustomInput && magpieProbe?.ok && Array.isArray(magpieProbe.models)
+          ? magpieProbe
+          : await callBackgroundOrLocal<MagpieProbeResult>(
+              {
+                type: 'ZEPHYR_PROBE_MAGPIE',
+                origin: targetOrigin,
+                includeModels: true,
+                explicitOnly: hasCustomInput,
+              },
+              async () =>
+                hasCustomInput
+                  ? probeLocalMagpie({ origin: targetOrigin, includeModels: true })
+                  : discoverLocalMagpie({ preferredOrigin: targetOrigin, includeModels: true }),
+            );
+
+      setMagpieProbe(result);
+      if (!result.ok) {
+        onNotify(
+          'error',
+          t('未检测到本地 Magpie 网关', 'Local Magpie gateway not found'),
+          isZh
+            ? `未能连接到 ${targetOrigin}，请确认 Magpie 已启动且端口正确`
+            : `Could not reach ${targetOrigin}. Check that Magpie is running on this port.`,
+        );
+        return;
+      }
+
+      const latest = settingsRef.current;
+      const existing = latest.profiles.find((p) => isMagpieProfile(p));
+      const nextMagpie = buildMagpieProfile({
+        origin: result.origin,
+        models: result.models || [],
+        existing,
+      });
+
+      const nextProfiles = existing
+        ? latest.profiles.map((p) => (p.id === existing.id ? nextMagpie : p))
+        : [nextMagpie, ...latest.profiles];
+      const currentActive = latest.profiles.find((p) => p.id === latest.activeProfileId);
+      const shouldActivate = !currentActive || !isProfileConfigured(currentActive);
+
+      onUpdateSettings({
+        ...latest,
+        profiles: nextProfiles,
+        activeProfileId: shouldActivate ? nextMagpie.id : latest.activeProfileId,
+      });
+      setShowCustomMagpiePort(false);
+      setCustomMagpiePort('');
+
+      const count = nextMagpie.availableModels?.length || 0;
+      onNotify(
+        'success',
+        t('已连接本地 Magpie', 'Connected to local Magpie'),
+        count > 0
+          ? isZh
+            ? `已同步 ${count} 个可用模型${shouldActivate ? `，当前使用 ${nextMagpie.model}` : '，可在底部模型列表随时切换'}`
+            : `Synced ${count} models${shouldActivate ? ` · active: ${nextMagpie.model}` : ' · available in model picker'}`
+          : t(
+              '连接成功，但 Magpie 尚未启用任何模型',
+              'Connected, but no models are enabled in Magpie yet',
+            ),
+      );
+    } finally {
+      setConnectingMagpie(false);
+    }
+  };
+
+  const filteredFetchedModels = useMemo(() => {
+    const q = modelSearch.trim();
+    if (!q) return fetchedModels;
+    return fetchedModels
+      .map((item) => ({
+        item,
+        score: scoreFuzzyModelMatch(q, { id: item.id, label: item.label }),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.item);
   }, [fetchedModels, modelSearch]);
 
   const draftAvailableModels = useMemo(
@@ -209,12 +404,15 @@ export function ProvidersTab({
     const isDeepSeek =
       draftProfile.id === DEEPSEEK_DEFAULT_PROFILE_ID ||
       isDeepSeekOfficialUrl(draftProfile.baseUrl);
+    const isMagpie = isMagpieProfile(draftProfile);
     const trimmedUrl = draftProfile.baseUrl.trim().replace(/\/+$/, '');
     const deepseekPrevUrl = DEEPSEEK_PROTOCOL_URLS[draftProfile.protocol];
     const deepseekNextUrl = DEEPSEEK_PROTOCOL_URLS[protocol];
 
     let nextBaseUrl = draftProfile.baseUrl;
-    if (isDeepSeek && deepseekNextUrl) {
+    if (isMagpie) {
+      nextBaseUrl = getMagpieBaseUrl(extractMagpieOrigin(draftProfile.baseUrl), protocol);
+    } else if (isDeepSeek && deepseekNextUrl) {
       const isKnownDefaultUrl =
         !trimmedUrl ||
         trimmedUrl === prevMeta.defaultBaseUrl ||
@@ -230,9 +428,9 @@ export function ProvidersTab({
       }
     }
 
-    const keepDeepSeekModels = isDeepSeek && Boolean(deepseekNextUrl);
+    const keepModels = (isDeepSeek && Boolean(deepseekNextUrl)) || isMagpie;
     setTestResult(null);
-    if (!keepDeepSeekModels) {
+    if (!keepModels) {
       setFetchedModels([]);
       setShowModelList(false);
     }
@@ -242,7 +440,7 @@ export function ProvidersTab({
       ...draftProfile,
       protocol,
       baseUrl: nextBaseUrl,
-      availableModels: keepDeepSeekModels ? draftProfile.availableModels : undefined,
+      availableModels: keepModels ? draftProfile.availableModels : undefined,
       temperature:
         protocol === 'anthropic'
           ? Math.min(1, draftProfile.temperature)
@@ -265,9 +463,11 @@ export function ProvidersTab({
       model: trimmedModel,
       baseUrl:
         draftProfile.baseUrl.trim() ||
-        (draftProfile.id === DEEPSEEK_DEFAULT_PROFILE_ID
-          ? DEEPSEEK_PROTOCOL_URLS[draftProfile.protocol]
-          : undefined) ||
+        (draftProfile.id === MAGPIE_LOCAL_PROFILE_ID
+          ? getMagpieBaseUrl(MAGPIE_DEFAULT_ORIGIN, draftProfile.protocol)
+          : draftProfile.id === DEEPSEEK_DEFAULT_PROFILE_ID
+            ? DEEPSEEK_PROTOCOL_URLS[draftProfile.protocol]
+            : undefined) ||
         PROTOCOL_META[draftProfile.protocol].defaultBaseUrl,
       apiKey: draftProfile.apiKey.trim(),
       maxTokens: Math.min(
@@ -304,6 +504,9 @@ export function ProvidersTab({
         currentActive && isProfileConfigured(currentActive) ? settings.activeProfileId : saved.id,
     });
     setDraftProfile(saved);
+    if (isMagpieProfile(saved)) {
+      void rememberMagpieOrigin(extractMagpieOrigin(saved.baseUrl));
+    }
     onNotify('success', t('模型配置已保存', 'Profile saved'), `${saved.name} · ${saved.model}`);
   };
 
@@ -439,217 +642,174 @@ export function ProvidersTab({
     }
   };
 
-  return (
-                  <>
-                    <div className="flex items-center justify-between">
-                      <span
-                        className="text-[12px] font-medium"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        {isZh
-                          ? `已保存配置 (${settings.profiles.length})`
-                          : `Saved Profiles (${settings.profiles.length})`}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleCreateProfile}
-                        className="fm-pressable inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium cursor-pointer hover:opacity-90"
-                        style={{
-                          backgroundColor: 'var(--btn-primary-bg)',
-                          color: 'var(--btn-primary-fg)',
-                        }}
-                      >
-                        <Plus strokeWidth={2} className="w-4 h-4" />
-                        {t('新建配置', 'Add Profile')}
-                      </button>
-                    </div>
+  const expandedProfile =
+    expandedProfileId && draftProfile?.id === expandedProfileId
+      ? displayProfiles.find((p) => p.id === expandedProfileId) ?? draftProfile
+      : null;
 
-                    <div className="space-y-2.5">
-                      <AnimatePresence initial={false}>
-                        {displayProfiles.map((p) => {
-                          const active = p.id === settings.activeProfileId;
-                          const isExpanded = expandedProfileId === p.id && draftProfile?.id === p.id;
-                          const hasModel = Boolean(p.model.trim());
-                          const hasKey = Boolean(p.apiKey.trim());
+  if (expandedProfile && draftProfile) {
+    const active = expandedProfile.id === settings.activeProfileId;
+    const isSaved = settings.profiles.some((sp) => sp.id === expandedProfile.id);
+    const hasModel = Boolean(draftProfile.model.trim());
+    const hasKey = Boolean(draftProfile.apiKey.trim());
+    const isLocal = isLocalEndpoint(draftProfile.baseUrl);
+    const isMagpie = isMagpieProfile(draftProfile);
 
-                          return (
-                            <m.div
-                              key={p.id}
-                              variants={LIST_ITEM_VARIANTS}
-                              initial="initial"
-                              animate="animate"
-                              exit="exit"
-                              className="rounded-[11px] border overflow-hidden transition-[border-color,box-shadow] duration-200"
-                              style={{
-                                backgroundColor: 'var(--bg-surface)',
-                                borderColor: active
-                                  ? 'var(--card-active-border)'
-                                  : isExpanded
-                                    ? 'var(--border-strong)'
-                                    : 'var(--border-subtle)',
-                                boxShadow: active ? 'var(--card-active-shadow)' : 'none',
-                              }}
-                            >
-                              {/* Card Summary Header */}
-                              <div className="flex items-center justify-between gap-2 p-2.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    settings.profiles.some((sp) => sp.id === p.id) &&
-                                    onUpdateSettings({ ...settings, activeProfileId: p.id })
-                                  }
-                                  className="min-w-0 flex-1 text-left cursor-pointer"
-                                >
-                                  <div className="flex items-center gap-2 flex-wrap">
-                                    <ModelIcon
-                                      model={p.model}
-                                      protocol={p.protocol}
-                                      profileName={p.name}
-                                      className="w-[18px] h-[18px] shrink-0"
-                                    />
-                                    <span
-                                      className="text-[13px] font-semibold truncate"
-                                      style={{ color: 'var(--text-primary)' }}
-                                    >
-                                      {p.name}
-                                    </span>
-                                    <span
-                                      className="text-[10.5px] px-1.5 py-[1px] rounded font-mono-tabular"
-                                      style={{
-                                        backgroundColor: 'var(--bg-subtle)',
-                                        color: 'var(--text-secondary)',
-                                      }}
-                                    >
-                                      {PROTOCOL_META[p.protocol].shortLabel}
-                                      {p.protocol === 'openai' && p.openaiApiMode === 'responses'
-                                        ? ' · Responses'
-                                        : ''}
-                                    </span>
-                                    {active && (
-                                      <span
-                                        className="inline-flex items-center gap-1 text-[10.5px] px-1.5 py-[1.5px] rounded-full font-medium"
-                                        style={{
-                                          backgroundColor: 'var(--btn-primary-bg)',
-                                          color: 'var(--btn-primary-fg)',
-                                        }}
-                                      >
-                                        <span
-                                          className="w-1.5 h-1.5 rounded-full shrink-0"
-                                          style={{ backgroundColor: 'var(--active-dot)' }}
-                                        />
-                                        {t('使用中', 'Active')}
-                                      </span>
-                                    )}
-                                  </div>
-                                  {hasModel && (
-                                    <div
-                                      className="mt-1 text-[11.5px] font-mono-tabular truncate pl-[26px]"
-                                      style={{ color: 'var(--text-muted)' }}
-                                    >
-                                      {p.model} · {t('输出', 'Out')} {formatTokenPreset(p.maxTokens)} ·{' '}
-                                      {t('窗口', 'Ctx')}{' '}
-                                      {formatWindowLabel(
-                                        p.contextWindow ||
-                                          inferModelContextWindow(
-                                            p.model,
-                                            p.protocol,
-                                            p.availableModels,
-                                          ),
-                                      )}{' '}
-                                      ·{' '}
-                                      {hasKey
-                                        ? t('Key 已填', 'Key set')
-                                        : t('未填 Key', 'No key')}
-                                    </div>
-                                  )}
-                                </button>
+    return (
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {/* Fixed Profile Editor Header (flush directly beneath Settings tabs, zero scroll bleed) */}
+        <div
+          className="shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 border-b"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <button
+            type="button"
+            disabled={!isSaved || active}
+            onClick={() =>
+              isSaved && !active && onUpdateSettings({ ...settings, activeProfileId: expandedProfile.id })
+            }
+            className={`min-w-0 flex-1 text-left ${isSaved && !active ? 'cursor-pointer' : 'cursor-default'}`}
+          >
+            <div className="flex items-center gap-2 flex-wrap">
+              <ModelIcon
+                model={draftProfile.model}
+                protocol={draftProfile.protocol}
+                profileName={draftProfile.name}
+                providerKind={isMagpie ? 'magpie' : draftProfile.providerKind}
+                preferProviderIcon={isMagpie}
+                className="w-[18px] h-[18px] shrink-0"
+              />
+              <span
+                className="text-[13px] font-semibold truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {draftProfile.name.trim() || expandedProfile.name}
+              </span>
+              <span
+                className="text-[10.5px] px-1.5 py-[1px] rounded font-mono-tabular"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {PROTOCOL_META[draftProfile.protocol].shortLabel}
+                {draftProfile.protocol === 'openai' && draftProfile.openaiApiMode === 'responses'
+                  ? ' · Responses'
+                  : ''}
+              </span>
+              {isMagpie && magpieProbe && (
+                <span
+                  className="inline-flex items-center gap-1 text-[10.5px] px-1.5 py-[1px] rounded font-mono-tabular"
+                  style={{
+                    backgroundColor: magpieProbe.ok
+                      ? 'color-mix(in srgb, var(--success) 12%, transparent)'
+                      : 'var(--bg-subtle)',
+                    color: magpieProbe.ok ? 'var(--success)' : 'var(--text-muted)',
+                  }}
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: magpieProbe.ok ? 'var(--success)' : 'var(--text-muted)',
+                    }}
+                  />
+                  {magpieProbe.ok
+                    ? magpieProbe.version
+                      ? `v${magpieProbe.version}`
+                      : t('在线', 'Online')
+                    : t('未运行', 'Offline')}
+                </span>
+              )}
+              {active && (
+                <span
+                  className="inline-flex items-center gap-1 text-[10.5px] px-1.5 py-[1.5px] rounded-full font-medium"
+                  style={{
+                    backgroundColor: 'var(--btn-primary-bg)',
+                    color: 'var(--btn-primary-fg)',
+                  }}
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: 'var(--active-dot)' }}
+                  />
+                  {t('使用中', 'Active')}
+                </span>
+              )}
+            </div>
+            {hasModel && (
+              <div
+                className="mt-1 text-[11.5px] font-mono-tabular truncate pl-[26px]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {draftProfile.model} · {t('输出', 'Out')} {formatTokenPreset(draftProfile.maxTokens)}{' '}
+                · {t('窗口', 'Ctx')}{' '}
+                {formatWindowLabel(
+                  draftProfile.contextWindow ||
+                    inferModelContextWindow(
+                      draftProfile.model,
+                      draftProfile.protocol,
+                      draftAvailableModels,
+                    ),
+                )}{' '}
+                ·{' '}
+                {hasKey
+                  ? t('Key 已填', 'Key set')
+                  : isLocal
+                    ? t('本地免 Key', 'Local · No key')
+                    : t('未填 Key', 'No key')}
+              </div>
+            )}
+          </button>
 
-                                <div className="flex items-center gap-1 shrink-0">
-                                  {isExpanded && isDraftDirty && (
-                                    <span
-                                      className="text-[10px] px-1.5 py-0.5 rounded font-medium"
-                                      style={{
-                                        backgroundColor:
-                                          'color-mix(in srgb, var(--warning) 12%, transparent)',
-                                        color: 'var(--warning)',
-                                      }}
-                                    >
-                                      {t('未保存', 'Unsaved')}
-                                    </span>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleExpandProfile(p)}
-                                    className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] text-[12px] font-medium border hover:bg-[var(--bg-subtle)] cursor-pointer"
-                                    style={{
-                                      borderColor: isExpanded
-                                        ? 'var(--accent-border)'
-                                        : 'var(--border-subtle)',
-                                      color: 'var(--text-primary)',
-                                      backgroundColor: isExpanded
-                                        ? 'var(--accent-soft)'
-                                        : 'transparent',
-                                    }}
-                                  >
-                                    <span>
-                                      {isExpanded ? t('收起', 'Collapse') : t('配置', 'Edit')}
-                                    </span>
-                                    <m.span
-                                      animate={{ rotate: isExpanded ? 180 : 0 }}
-                                      transition={{ duration: 0.16, ease: EASE_FUNCTIONAL }}
-                                    >
-                                      <ChevronDown strokeWidth={1.85} className="w-3.5 h-3.5" />
-                                    </m.span>
-                                  </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {isDraftDirty && (
+              <span
+                className="text-[10px] px-1.5 py-0.5 rounded font-medium"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--warning) 12%, transparent)',
+                  color: 'var(--warning)',
+                }}
+              >
+                {t('未保存', 'Unsaved')}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => toggleExpandProfile(expandedProfile)}
+              className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] text-[12px] font-medium border hover:bg-[var(--bg-subtle)] cursor-pointer"
+              style={{
+                borderColor: 'var(--accent-border)',
+                color: 'var(--text-primary)',
+                backgroundColor: 'var(--accent-soft)',
+              }}
+            >
+              <span>{t('收起', 'Collapse')}</span>
+              <ChevronDown strokeWidth={1.85} className="w-3.5 h-3.5 rotate-180" />
+            </button>
 
-                                  {settings.profiles.length > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteProfile(p.id)}
-                                      className="fm-pressable p-1.5 rounded-[7px] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
-                                      style={{ color: 'var(--text-muted)' }}
-                                      title={t('删除配置', 'Delete profile')}
-                                    >
-                                      <Trash2 strokeWidth={1.85} className="w-4 h-4" />
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
+            {isSaved && settings.profiles.length > 1 && (
+              <button
+                type="button"
+                onClick={() => handleDeleteProfile(expandedProfile.id)}
+                className="fm-pressable p-1.5 rounded-[7px] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+                title={t('删除配置', 'Delete profile')}
+              >
+                <Trash2 strokeWidth={1.85} className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
 
-                              {/* Inline Expanded Editor Form (Same Container Morphing) */}
-                              <AnimatePresence initial={false}>
-                                {isExpanded && draftProfile && (
-                                  <m.div
-                                    key={`editor-${p.id}`}
-                                    initial={{ height: 0, opacity: 0 }}
-                                    animate={{
-                                      height: 'auto',
-                                      opacity: 1,
-                                      transition: {
-                                        height: { duration: 0.24, ease: EASE_FUNCTIONAL },
-                                        opacity: { duration: 0.18, delay: 0.05 },
-                                      },
-                                    }}
-                                    exit={{
-                                      height: 0,
-                                      opacity: 0,
-                                      transition: {
-                                        opacity: { duration: 0.12 },
-                                        height: {
-                                          duration: 0.2,
-                                          delay: 0.04,
-                                          ease: EASE_FUNCTIONAL,
-                                        },
-                                      },
-                                    }}
-                                    className="overflow-hidden border-t"
-                                    style={{
-                                      borderColor: 'var(--border-subtle)',
-                                      backgroundColor: 'var(--bg-canvas)',
-                                    }}
-                                  >
-                                    <div className="p-3 space-y-3">
-                                      {/* Profile Name */}
+        {/* Scrollable Editor Form */}
+        <div
+          className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3"
+          style={{ backgroundColor: 'var(--bg-canvas)' }}
+        >
+          {/* Profile Name */}
                                       <div className="space-y-1">
                                         <label
                                           className="text-[11.5px] font-medium"
@@ -808,30 +968,32 @@ export function ProvidersTab({
                                         </div>
                                       </div>
 
-                                      {/* API Key */}
-                                      <div className="space-y-1">
-                                        <label
-                                          className="text-[11.5px] font-medium inline-flex items-center gap-1.5"
-                                          style={{ color: 'var(--text-secondary)' }}
-                                        >
-                                          <KeyRound strokeWidth={1.85} className="w-3.5 h-3.5" />
-                                          {t(
-                                            'API Key（仅保存在本机浏览器）',
-                                            'API Key (stored locally in browser only)',
-                                          )}
-                                        </label>
-                                        <SecretInput
-                                          value={draftProfile.apiKey}
-                                          onChange={(apiKey) =>
-                                            setDraftProfile({ ...draftProfile, apiKey })
-                                          }
-                                          placeholder={
-                                            PROTOCOL_META[draftProfile.protocol].placeholderKey
-                                          }
-                                          revealed={showKey}
-                                          onToggleReveal={() => setShowKey((v) => !v)}
-                                        />
-                                      </div>
+                                      {/* API Key (omitted for local Magpie gateway) */}
+                                      {!isMagpieProfile(draftProfile) && (
+                                        <div className="space-y-1">
+                                          <label
+                                            className="text-[11.5px] font-medium inline-flex items-center gap-1.5"
+                                            style={{ color: 'var(--text-secondary)' }}
+                                          >
+                                            <KeyRound strokeWidth={1.85} className="w-3.5 h-3.5" />
+                                            {t(
+                                              'API Key（仅保存在本机浏览器）',
+                                              'API Key (stored locally in browser only)',
+                                            )}
+                                          </label>
+                                          <SecretInput
+                                            value={draftProfile.apiKey}
+                                            onChange={(apiKey) =>
+                                              setDraftProfile({ ...draftProfile, apiKey })
+                                            }
+                                            placeholder={
+                                              PROTOCOL_META[draftProfile.protocol].placeholderKey
+                                            }
+                                            revealed={showKey}
+                                            onToggleReveal={() => setShowKey((v) => !v)}
+                                          />
+                                        </div>
+                                      )}
 
                                       {/* Model Selector + Fetch Remote Models */}
                                       <div className="space-y-1.5">
@@ -1491,70 +1653,370 @@ export function ProvidersTab({
                                         </div>
                                       </div>
 
-                                      {/* Test Result Banner */}
-                                      {testResult && (
-                                        <div
-                                          className="rounded-[8px] px-2.5 py-1.5 text-[11.5px] break-words border"
-                                          style={{
-                                            backgroundColor: testResult.ok
-                                              ? 'var(--success-soft)'
-                                              : 'var(--danger-soft)',
-                                            borderColor: 'var(--border-subtle)',
-                                            color: testResult.ok
-                                              ? 'var(--success)'
-                                              : 'var(--danger)',
-                                          }}
-                                        >
-                                          {testResult.message}
-                                        </div>
-                                      )}
+        </div>
 
-                                      {/* Inline Action Footer */}
-                                      <div className="flex items-center gap-2 pt-0.5">
-                                        <button
-                                          type="button"
-                                          onClick={handleTestConnection}
-                                          disabled={testing}
-                                          className="fm-pressable flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[8px] border text-[12px] font-medium hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-60"
-                                          style={{
-                                            backgroundColor: 'var(--bg-surface)',
-                                            borderColor: 'var(--border-strong)',
-                                            color: 'var(--text-primary)',
-                                          }}
-                                        >
-                                          <Wifi
-                                            strokeWidth={1.85}
-                                            className={`w-4 h-4 ${
-                                              testing ? 'animate-pulse' : ''
-                                            }`}
-                                          />
-                                          {testing
-                                            ? t('测试中...', 'Testing...')
-                                            : t('测试连通性', 'Test Connection')}
-                                        </button>
+        {/* Fixed Action Footer */}
+        <div
+          className="shrink-0 px-3 py-2.5 border-t space-y-2"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          {testResult && (
+            <div
+              className="rounded-[8px] px-2.5 py-1.5 text-[11.5px] break-words border max-h-20 overflow-y-auto"
+              style={{
+                backgroundColor: testResult.ok ? 'var(--success-soft)' : 'var(--danger-soft)',
+                borderColor: 'var(--border-subtle)',
+                color: testResult.ok ? 'var(--success)' : 'var(--danger)',
+              }}
+            >
+              {testResult.message}
+            </div>
+          )}
 
-                                        <button
-                                          type="button"
-                                          onClick={handleSaveDraftProfile}
-                                          className="fm-pressable flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[8px] text-[12px] font-medium cursor-pointer hover:opacity-90"
-                                          style={{
-                                            backgroundColor: 'var(--btn-primary-bg)',
-                                            color: 'var(--btn-primary-fg)',
-                                          }}
-                                        >
-                                          <Check strokeWidth={2.2} className="w-4 h-4" />
-                                          {t('保存配置', 'Save Profile')}
-                                        </button>
-                                      </div>
-                                    </div>
-                                  </m.div>
-                                )}
-                              </AnimatePresence>
-                            </m.div>
-                          );
-                        })}
-                      </AnimatePresence>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleTestConnection}
+              disabled={testing}
+              className="fm-pressable flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[8px] border text-[12px] font-medium hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-60"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <Wifi strokeWidth={1.85} className={`w-4 h-4 ${testing ? 'animate-pulse' : ''}`} />
+              {testing ? t('测试中...', 'Testing...') : t('测试连通性', 'Test Connection')}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSaveDraftProfile}
+              className="fm-pressable flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[8px] text-[12px] font-medium cursor-pointer hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--btn-primary-bg)',
+                color: 'var(--btn-primary-fg)',
+              }}
+            >
+              <Check strokeWidth={2.2} className="w-4 h-4" />
+              {t('保存配置', 'Save Profile')}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+          {isZh
+            ? `已保存配置 (${settings.profiles.length})`
+            : `Saved Profiles (${settings.profiles.length})`}
+        </span>
+        <div className="flex items-center gap-1.5">
+          {!hasMagpieProfile && !magpieProbe?.ok && (
+            <button
+              type="button"
+              onClick={() => setShowCustomMagpiePort((v) => !v)}
+              className="fm-pressable inline-flex items-center gap-1 px-2 py-1.5 rounded-[8px] border text-[11.5px] font-medium hover:bg-[var(--bg-subtle)] cursor-pointer"
+              style={{
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <Plug strokeWidth={1.85} className="w-3.5 h-3.5" />
+              <span>{t('连接 Magpie', 'Magpie')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleCreateProfile}
+            className="fm-pressable inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium cursor-pointer hover:opacity-90"
+            style={{
+              backgroundColor: 'var(--btn-primary-bg)',
+              color: 'var(--btn-primary-fg)',
+            }}
+          >
+            <Plus strokeWidth={2} className="w-4 h-4" />
+            {t('新建配置', 'Add Profile')}
+          </button>
+        </div>
+      </div>
+
+      {!hasMagpieProfile && showCustomMagpiePort && !magpieProbe?.ok && (
+        <div
+          className="rounded-[11px] border p-2.5 space-y-2"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-strong)',
+          }}
+        >
+          <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+            {t(
+              '若已修改 Magpie 端口，请输入端口号（如 8765）或地址一键探测连接：',
+              'Using a custom Magpie port? Enter port (e.g. 8765) or URL to connect:',
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={customMagpiePort}
+              onChange={(e) => setCustomMagpiePort(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleConnectMagpie(customMagpiePort || String(3425));
+                }
+              }}
+              placeholder="3425 / http://127.0.0.1:8765"
+              className="min-w-0 flex-1 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-mono-tabular outline-none focus:border-[var(--accent-border)]"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-subtle)',
+              }}
+            />
+            <button
+              type="button"
+              disabled={connectingMagpie}
+              onClick={() => handleConnectMagpie(customMagpiePort || String(3425))}
+              className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium shrink-0 cursor-pointer hover:opacity-90 disabled:opacity-55"
+              style={{
+                backgroundColor: 'var(--btn-primary-bg)',
+                color: 'var(--btn-primary-fg)',
+              }}
+            >
+              <Plug strokeWidth={1.9} className="w-3.5 h-3.5" />
+              <span>{connectingMagpie ? t('探测中...', 'Probing...') : t('连接', 'Connect')}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!hasMagpieProfile && magpieProbe?.ok && (
+        <div
+          className="rounded-[11px] border p-2.5 flex items-center justify-between gap-2.5"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--accent-border)',
+          }}
+        >
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: 'var(--success)' }}
+              />
+              <span
+                className="text-[12.5px] font-semibold"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {t('检测到本地 Magpie 网关', 'Local Magpie Gateway Detected')}
+              </span>
+              {magpieProbe.version && (
+                <span
+                  className="text-[10.5px] px-1.5 py-[0.5px] rounded font-mono-tabular"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  v{magpieProbe.version}
+                </span>
+              )}
+              <span
+                className="text-[10.5px] font-mono-tabular"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {magpieProbe.origin.replace(/^https?:\/\//, '')}
+                {typeof magpieProbe.modelCount === 'number' && magpieProbe.modelCount > 0
+                  ? isZh
+                    ? ` · ${magpieProbe.modelCount} 个模型`
+                    : ` · ${magpieProbe.modelCount} models`
+                  : ''}
+              </span>
+            </div>
+            <div className="text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+              {t(
+                '免填 API Key 直接复用 Magpie 中的模型与订阅，不影响现有配置',
+                'Reuse your Magpie models & subscriptions without keys; keeps existing profiles untouched',
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={connectingMagpie}
+            onClick={() => handleConnectMagpie()}
+            className="fm-pressable inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium shrink-0 cursor-pointer hover:opacity-90 disabled:opacity-55"
+            style={{
+              backgroundColor: 'var(--btn-primary-bg)',
+              color: 'var(--btn-primary-fg)',
+            }}
+          >
+            <Plug strokeWidth={1.9} className="w-3.5 h-3.5" />
+            <span>{connectingMagpie ? t('连接中...', 'Connecting...') : t('一键连接', 'Connect')}</span>
+          </button>
+        </div>
+      )}
+
+      <div className="space-y-2.5">
+        <AnimatePresence initial={false}>
+          {displayProfiles.map((p) => {
+            const active = p.id === settings.activeProfileId;
+            const hasModel = Boolean(p.model.trim());
+            const hasKey = Boolean(p.apiKey.trim());
+            const isLocal = isLocalEndpoint(p.baseUrl);
+            const isMagpie = isMagpieProfile(p);
+
+            return (
+              <m.div
+                key={p.id}
+                variants={LIST_ITEM_VARIANTS}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="rounded-[11px] border overflow-hidden transition-[border-color,box-shadow] duration-200"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: active ? 'var(--card-active-border)' : 'var(--border-subtle)',
+                  boxShadow: active ? 'var(--card-active-shadow)' : 'none',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 p-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      settings.profiles.some((sp) => sp.id === p.id) &&
+                      onUpdateSettings({ ...settings, activeProfileId: p.id })
+                    }
+                    className="min-w-0 flex-1 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <ModelIcon
+                        model={p.model}
+                        protocol={p.protocol}
+                        profileName={p.name}
+                        providerKind={isMagpie ? 'magpie' : p.providerKind}
+                        preferProviderIcon={isMagpie}
+                        className="w-[18px] h-[18px] shrink-0"
+                      />
+                      <span
+                        className="text-[13px] font-semibold truncate"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {p.name}
+                      </span>
+                      <span
+                        className="text-[10.5px] px-1.5 py-[1px] rounded font-mono-tabular"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        {PROTOCOL_META[p.protocol].shortLabel}
+                        {p.protocol === 'openai' && p.openaiApiMode === 'responses'
+                          ? ' · Responses'
+                          : ''}
+                      </span>
+                      {isMagpie && magpieProbe && (
+                        <span
+                          className="inline-flex items-center gap-1 text-[10.5px] px-1.5 py-[1px] rounded font-mono-tabular"
+                          style={{
+                            backgroundColor: magpieProbe.ok
+                              ? 'color-mix(in srgb, var(--success) 12%, transparent)'
+                              : 'var(--bg-subtle)',
+                            color: magpieProbe.ok ? 'var(--success)' : 'var(--text-muted)',
+                          }}
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: magpieProbe.ok
+                                ? 'var(--success)'
+                                : 'var(--text-muted)',
+                            }}
+                          />
+                          {magpieProbe.ok
+                            ? magpieProbe.version
+                              ? `v${magpieProbe.version}`
+                              : t('在线', 'Online')
+                            : t('未运行', 'Offline')}
+                        </span>
+                      )}
+                      {active && (
+                        <span
+                          className="inline-flex items-center gap-1 text-[10.5px] px-1.5 py-[1.5px] rounded-full font-medium"
+                          style={{
+                            backgroundColor: 'var(--btn-primary-bg)',
+                            color: 'var(--btn-primary-fg)',
+                          }}
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: 'var(--active-dot)' }}
+                          />
+                          {t('使用中', 'Active')}
+                        </span>
+                      )}
                     </div>
-                  </>
+                    {hasModel && (
+                      <div
+                        className="mt-1 text-[11.5px] font-mono-tabular truncate pl-[26px]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {p.model} · {t('输出', 'Out')} {formatTokenPreset(p.maxTokens)} ·{' '}
+                        {t('窗口', 'Ctx')}{' '}
+                        {formatWindowLabel(
+                          p.contextWindow ||
+                            inferModelContextWindow(p.model, p.protocol, p.availableModels),
+                        )}{' '}
+                        ·{' '}
+                        {hasKey
+                          ? t('Key 已填', 'Key set')
+                          : isLocal
+                            ? t('本地免 Key', 'Local · No key')
+                            : t('未填 Key', 'No key')}
+                      </div>
+                    )}
+                  </button>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => toggleExpandProfile(p)}
+                      className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] text-[12px] font-medium border hover:bg-[var(--bg-subtle)] cursor-pointer"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                        backgroundColor: 'transparent',
+                      }}
+                    >
+                      <span>{t('配置', 'Edit')}</span>
+                      <ChevronDown strokeWidth={1.85} className="w-3.5 h-3.5" />
+                    </button>
+
+                    {settings.profiles.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteProfile(p.id)}
+                        className="fm-pressable p-1.5 rounded-[7px] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                        title={t('删除配置', 'Delete profile')}
+                      >
+                        <Trash2 strokeWidth={1.85} className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </m.div>
+            );
+          })}
+        </AnimatePresence>
+      </div>
+    </div>
   );
 }

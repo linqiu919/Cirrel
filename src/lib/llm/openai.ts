@@ -6,6 +6,7 @@ import type {
   WebSearchSource,
 } from '../../types';
 import { isDeepSeekOfficialUrl } from '../defaults';
+import { resolveEffectiveApiKey } from '../magpie';
 import { isOfficialOpenAIUrl, isOpenRouterUrl } from '../webSearchRouting';
 import { getSessionCache, hasSessionCache, hydrateSessionCache, setSessionCache } from '../sessionCache';
 import {
@@ -517,8 +518,9 @@ async function streamOpenAIResponses(
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (payload.profile.apiKey.trim()) {
-    headers.Authorization = `Bearer ${payload.profile.apiKey.trim()}`;
+  const apiKey = resolveEffectiveApiKey(payload.profile);
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
   }
 
   const cacheKey = `responses::${endpoint}::${payload.profile.model.trim()}`;
@@ -553,19 +555,22 @@ async function streamOpenAIResponses(
     !hasSessionCache(NS_ENCRYPTED_UNSUP, cacheKey);
   let includeEncryptedReasoning = initialIncludeEncrypted;
 
-  const extraInputItems: Array<Record<string, unknown>> = [];
+  let extraInputItems: Array<Record<string, unknown>> = [];
+  const collectedToolResults: string[] = [];
+  let forceNoToolsFallback = false;
   let totalOutputTokens = 0;
   const textOut = createTextEmitter(onEvent);
 
   // Reasoning-mode fallback position persists across tool rounds so later rounds don't re-probe modes that already failed
   let attemptStart = 0;
-  for (let round = 0; round <= MAX_WEB_SEARCH_TOOL_ROUNDS; round++) {
+  for (let round = 0; round <= MAX_WEB_SEARCH_TOOL_ROUNDS + 1; round++) {
     const isFinalToolRound =
+      !forceNoToolsFallback &&
       !payload.webSearch?.native &&
       Boolean(payload.webSearch?.toolEngine) &&
       round === MAX_WEB_SEARCH_TOOL_ROUNDS;
     // Keep `tools` intact on final round (with tool_choice: 'none') so tool history stays valid and cached
-    const canExposeToolThisRound = allowWebSearch;
+    const canExposeToolThisRound = allowWebSearch && !forceNoToolsFallback;
     let res: Response | null = null;
     let lastErrorMessage = '';
 
@@ -901,6 +906,7 @@ async function streamOpenAIResponses(
 
     const pendingCalls = Array.from(fnCallMap.values()).filter((c) => c.name);
     if (
+      !forceNoToolsFallback &&
       pendingCalls.length > 0 &&
       payload.webSearch?.toolEngine &&
       round < MAX_WEB_SEARCH_TOOL_ROUNDS
@@ -925,8 +931,10 @@ async function streamOpenAIResponses(
         }
       }
 
-      for (const call of pendingCalls) {
-        const output =
+      const isLastSearchExecutionRound = round === MAX_WEB_SEARCH_TOOL_ROUNDS - 1;
+      for (let ci = 0; ci < pendingCalls.length; ci++) {
+        const call = pendingCalls[ci];
+        let output =
           call.name === WEB_SEARCH_TOOL_NAME
             ? await executeWebSearchToolCall({
                 config: payload.webSearch,
@@ -935,12 +943,48 @@ async function streamOpenAIResponses(
                 signal,
               })
             : `Unsupported tool "${call.name}".`;
+        if (call.name === WEB_SEARCH_TOOL_NAME && output) {
+          collectedToolResults.push(output);
+        }
+        if (isLastSearchExecutionRound && ci === pendingCalls.length - 1) {
+          output +=
+            '\n\n[System note: Web search budget reached. Do not call web_search again; synthesize a complete final answer now based on the search results above.]';
+        }
         extraInputItems.push({
           type: 'function_call_output',
           call_id: call.callId,
           output,
         });
       }
+      continue;
+    }
+
+    if (
+      isFinalToolRound &&
+      !forceNoToolsFallback &&
+      !textOut.emittedThisRound &&
+      collectedToolResults.length > 0
+    ) {
+      forceNoToolsFallback = true;
+      extraInputItems = [
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: '已完成联网检索，正在整理搜索结果。' }],
+        },
+        {
+          type: 'message',
+          role: 'user',
+          content: [
+            {
+              type: 'input_text',
+              text:
+                '以下是已完成联网搜索获取到的参考资料，请直接综合这些资料与前文内容完整回答我的问题，不要再调用任何工具：\n\n' +
+                collectedToolResults.join('\n\n'),
+            },
+          ],
+        },
+      ];
       continue;
     }
 
@@ -965,8 +1009,9 @@ export async function streamOpenAI(
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (payload.profile.apiKey.trim()) {
-    headers.Authorization = `Bearer ${payload.profile.apiKey.trim()}`;
+  const apiKey = resolveEffectiveApiKey(payload.profile);
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
   }
 
   await hydrateSessionCache();
@@ -1009,18 +1054,21 @@ export async function streamOpenAI(
   let allowThinkingField = initialAllowThinkingField;
   const initialAllowOrCache = !hasSessionCache(NS_OR_CACHE_UNSUP, cacheKey);
   let allowOrCache = initialAllowOrCache;
-  const extraMessages: Array<Record<string, unknown>> = [];
+  let extraMessages: Array<Record<string, unknown>> = [];
+  const collectedToolResults: string[] = [];
+  let forceNoToolsFallback = false;
   let totalOutputTokens = 0;
   const textOut = createTextEmitter(onEvent);
 
   // Reasoning-mode fallback position persists across tool rounds so later rounds don't re-probe modes that already failed
   let attemptStart = 0;
-  for (let round = 0; round <= MAX_WEB_SEARCH_TOOL_ROUNDS; round++) {
+  for (let round = 0; round <= MAX_WEB_SEARCH_TOOL_ROUNDS + 1; round++) {
     const isFinalToolRound =
+      !forceNoToolsFallback &&
       !payload.webSearch?.native &&
       Boolean(payload.webSearch?.toolEngine) &&
       round === MAX_WEB_SEARCH_TOOL_ROUNDS;
-    const canExposeToolThisRound = allowWebSearch;
+    const canExposeToolThisRound = allowWebSearch && !forceNoToolsFallback;
     let res: Response | null = null;
     let lastErrorMessage = '';
 
@@ -1353,6 +1401,7 @@ export async function streamOpenAI(
       .filter((c) => c.name);
 
     if (
+      !forceNoToolsFallback &&
       pendingCalls.length > 0 &&
       payload.webSearch?.toolEngine &&
       round < MAX_WEB_SEARCH_TOOL_ROUNDS
@@ -1370,8 +1419,10 @@ export async function streamOpenAI(
         assistantToolMsg.reasoning_content = roundReasoning;
       }
       extraMessages.push(assistantToolMsg);
-      for (const call of pendingCalls) {
-        const output =
+      const isLastSearchExecutionRound = round === MAX_WEB_SEARCH_TOOL_ROUNDS - 1;
+      for (let ci = 0; ci < pendingCalls.length; ci++) {
+        const call = pendingCalls[ci];
+        let output =
           call.name === WEB_SEARCH_TOOL_NAME
             ? await executeWebSearchToolCall({
                 config: payload.webSearch,
@@ -1380,12 +1431,45 @@ export async function streamOpenAI(
                 signal,
               })
             : `Unsupported tool "${call.name}".`;
+        if (call.name === WEB_SEARCH_TOOL_NAME && output) {
+          collectedToolResults.push(output);
+        }
+        if (isLastSearchExecutionRound && ci === pendingCalls.length - 1) {
+          output +=
+            '\n\n[System note: Web search budget reached. Do not call web_search again; synthesize a complete final answer now based on the search results above.]';
+        }
         extraMessages.push({
           role: 'tool',
           tool_call_id: call.id,
           content: output,
         });
       }
+      continue;
+    }
+
+    // Some OpenAI-compatible proxies (e.g. DeepSeek relays) ignore `tool_choice: 'none'` or return
+    // empty visible text on the final tool round. Fall back once to a plain tool-free synthesis turn
+    // using the search results we already fetched instead of failing with an empty response.
+    if (
+      isFinalToolRound &&
+      !forceNoToolsFallback &&
+      !roundText.trim() &&
+      collectedToolResults.length > 0
+    ) {
+      forceNoToolsFallback = true;
+      // Keep strict user -> assistant -> user alternation for proxies that reject consecutive user turns
+      extraMessages = [
+        {
+          role: 'assistant',
+          content: '已完成联网检索，正在整理搜索结果。',
+        },
+        {
+          role: 'user',
+          content:
+            '以下是已完成联网搜索获取到的参考资料，请直接综合这些资料与前文内容完整回答我的问题，不要再调用任何工具：\n\n' +
+            collectedToolResults.join('\n\n'),
+        },
+      ];
       continue;
     }
 
@@ -1402,8 +1486,9 @@ export async function testOpenAI(profile: ProviderProfile, signal: AbortSignal):
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (profile.apiKey.trim()) {
-    headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
+  const apiKey = resolveEffectiveApiKey(profile);
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
   }
 
   const reasoning = isReasoningSeries(profile.model);
@@ -1453,8 +1538,9 @@ export async function fetchOpenAIModels(
 ): Promise<FetchedModelItem[]> {
   const endpoint = resolveOpenAIModelsEndpoint(profile.baseUrl);
   const headers: Record<string, string> = {};
-  if (profile.apiKey.trim()) {
-    headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
+  const apiKey = resolveEffectiveApiKey(profile);
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
   }
 
   const res = await fetch(endpoint, { method: 'GET', headers, signal });
@@ -1466,6 +1552,7 @@ export async function fetchOpenAIModels(
     data?: Array<{
       id?: string;
       name?: string;
+      display_name?: string;
       context_length?: number;
       context_window?: number;
       max_context_length?: number;
@@ -1479,6 +1566,7 @@ export async function fetchOpenAIModels(
     models?: Array<{
       id?: string;
       name?: string;
+      display_name?: string;
       context_length?: number;
       context_window?: number;
       max_context_length?: number;
@@ -1524,8 +1612,11 @@ export async function fetchOpenAIModels(
       item.max_output_tokens,
       item.max_completion_tokens,
     );
+    const displayName = typeof item.display_name === 'string' ? item.display_name.trim() : '';
+    const label = displayName && displayName !== id ? displayName : undefined;
     models.push({
       id,
+      ...(label ? { label } : {}),
       ...(contextWindow ? { contextWindow } : {}),
       ...(maxOutputTokens ? { maxOutputTokens } : {}),
     });

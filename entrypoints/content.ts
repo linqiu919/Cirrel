@@ -1,9 +1,13 @@
 import { Readability } from '@mozilla/readability';
-import { extractBilibiliVideo, parseBilibiliUrl } from '../src/lib/extractors/bilibili';
+import {
+  extractBilibiliVideo,
+  fetchBilibiliMp4StreamUrl,
+  parseBilibiliUrl,
+} from '../src/lib/extractors/bilibili';
 import { extractDiscussionPage } from '../src/lib/extractors/discussion';
 import { rt } from '../src/lib/locale';
 import { FLOATING_EXPANDED_KEY, UI_PREFS_KEY, type UIPrefsMirror } from '../src/lib/storageKeys';
-import type { PageImage, PageParagraph } from '../src/types';
+import type { PageImage, PageParagraph, VideoFrameCaptureResult, VideoMeta } from '../src/types';
 
 const HIGHLIGHT_STYLE_ID = 'zephyr-citation-highlight-style';
 
@@ -495,6 +499,402 @@ function seekVideoTo(seconds: number): boolean {
   }
 }
 
+let darkProbeCanvas: HTMLCanvasElement | null = null;
+let darkProbeCtx: CanvasRenderingContext2D | null = null;
+
+function isDarkCanvasFrame(source: HTMLCanvasElement): boolean {
+  if (!darkProbeCanvas) {
+    darkProbeCanvas = document.createElement('canvas');
+    darkProbeCanvas.width = 16;
+    darkProbeCanvas.height = 9;
+    darkProbeCtx = darkProbeCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (!darkProbeCtx) return false;
+  darkProbeCtx.drawImage(source, 0, 0, 16, 9);
+  // Single GPU->CPU readback across 144 downsampled pixels instead of 9 separate readbacks
+  const pixels = darkProbeCtx.getImageData(0, 0, 16, 9).data;
+  let lumaSum = 0;
+  const count = 16 * 9;
+  for (let i = 0; i < pixels.length; i += 4) {
+    lumaSum += Math.max(pixels[i], pixels[i + 1], pixels[i + 2]);
+  }
+  return lumaSum / count < 12;
+}
+
+function captureVideoCanvasFrame(video: HTMLVideoElement): {
+  dataUrl: string;
+  width: number;
+  height: number;
+  isDark: boolean;
+} | null {
+  if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
+  const maxWidth = 720;
+  const scale = Math.min(1, maxWidth / video.videoWidth);
+  const width = Math.max(1, Math.round(video.videoWidth * scale));
+  const height = Math.max(1, Math.round(video.videoHeight * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  try {
+    ctx.drawImage(video, 0, 0, width, height);
+    const isDark = isDarkCanvasFrame(canvas);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
+    return { dataUrl, width, height, isDark };
+  } catch {
+    // Tainted canvas (DRM/EME or cross-origin media): silently skip HD capture
+    return null;
+  }
+}
+
+async function waitForVideoSeekReady(video: HTMLVideoElement, timeoutMs = 2200): Promise<void> {
+  if (!video.seeking && video.readyState >= 2) {
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      video.removeEventListener('seeked', onReady);
+      video.removeEventListener('loadeddata', onReady);
+      window.requestAnimationFrame(() => resolve());
+    };
+    const onReady = () => {
+      if (video.readyState >= 2) finish();
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    video.addEventListener('seeked', onReady, { once: true });
+    video.addEventListener('loadeddata', onReady, { once: true });
+  });
+}
+
+async function seekVideoAndCaptureFrame(seconds: number): Promise<{
+  ok: boolean;
+  frame?: {
+    ok: true;
+    dataUrl: string;
+    width: number;
+    height: number;
+    quality: 'hd';
+    actualTimeSec: number;
+  };
+}> {
+  const ok = seekVideoTo(seconds);
+  if (!ok) return { ok: false };
+
+  const video = findPrimaryVideoElement();
+  if (!video) return { ok: true };
+
+  await waitForVideoSeekReady(video, 2200);
+  let snap = captureVideoCanvasFrame(video);
+  if (snap?.isDark) {
+    // Give the decoder a brief moment to paint the first non-black frame after seek
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 260));
+    const retry = captureVideoCanvasFrame(video);
+    if (retry && !retry.isDark) snap = retry;
+  }
+  if (!snap || snap.isDark) {
+    return { ok: true };
+  }
+  return {
+    ok: true,
+    frame: {
+      ok: true,
+      dataUrl: snap.dataUrl,
+      width: snap.width,
+      height: snap.height,
+      quality: 'hd',
+      actualTimeSec: Math.round(video.currentTime),
+    },
+  };
+}
+
+// ---------- Silent HD Keyframe Capture Queue (Offscreen Stream + Paused-Player Fallback) ----------
+
+interface OffscreenVideoPool {
+  url: string;
+  video: HTMLVideoElement;
+  idleTimer: number | null;
+}
+
+const MAX_FAILED_STREAM_URLS = 30;
+let offscreenPool: OffscreenVideoPool | null = null;
+const failedStreamUrls = new Set<string>();
+let hdCaptureChain: Promise<unknown> = Promise.resolve();
+let savedMainPlayerState: {
+  video: HTMLVideoElement;
+  time: number;
+  muted: boolean;
+  onUserPlay: () => void;
+} | null = null;
+let restoreMainPlayerTimer: number | null = null;
+
+function markFailedStreamUrl(url: string) {
+  failedStreamUrls.add(url);
+  while (failedStreamUrls.size > MAX_FAILED_STREAM_URLS) {
+    const oldest = failedStreamUrls.values().next().value;
+    if (oldest === undefined) break;
+    failedStreamUrls.delete(oldest);
+  }
+}
+
+function isCurrentPageMatchingVideo(videoMeta?: VideoMeta): boolean {
+  if (!videoMeta) return true;
+  const href = window.location.href;
+  if (videoMeta.platform === 'bilibili') {
+    const ref = parseBilibiliUrl(href);
+    if (!ref) return false;
+    const currentId = ref.bvid || (ref.aid ? `av${ref.aid}` : '');
+    return currentId.toLowerCase() === videoMeta.videoId.toLowerCase();
+  }
+  if (videoMeta.platform === 'youtube') {
+    return href.includes(videoMeta.videoId);
+  }
+  return true;
+}
+
+function restoreSavedMainPlayerNow() {
+  if (restoreMainPlayerTimer !== null) {
+    window.clearTimeout(restoreMainPlayerTimer);
+    restoreMainPlayerTimer = null;
+  }
+  const saved = savedMainPlayerState;
+  if (!saved) return;
+  savedMainPlayerState = null;
+  saved.video.removeEventListener('play', saved.onUserPlay);
+  try {
+    if (saved.video.paused) {
+      saved.video.currentTime = saved.time;
+    }
+    saved.video.muted = saved.muted;
+  } catch {
+    // ignore
+  }
+}
+
+function scheduleMainPlayerRestore() {
+  if (restoreMainPlayerTimer !== null) {
+    window.clearTimeout(restoreMainPlayerTimer);
+  }
+  // Short coalesce window so 2-4 queued paused-player captures seek sequentially and restore ONCE
+  restoreMainPlayerTimer = window.setTimeout(() => {
+    restoreSavedMainPlayerNow();
+  }, 160);
+}
+
+function disposeOffscreenPool() {
+  if (!offscreenPool) return;
+  if (offscreenPool.idleTimer !== null) {
+    window.clearTimeout(offscreenPool.idleTimer);
+  }
+  try {
+    offscreenPool.video.pause();
+    offscreenPool.video.removeAttribute('src');
+    offscreenPool.video.load();
+  } catch {
+    // ignore
+  }
+  offscreenPool = null;
+}
+
+function scheduleOffscreenPoolCleanup() {
+  if (!offscreenPool) return;
+  if (offscreenPool.idleTimer !== null) {
+    window.clearTimeout(offscreenPool.idleTimer);
+  }
+  offscreenPool.idleTimer = window.setTimeout(() => {
+    disposeOffscreenPool();
+  }, 6000);
+}
+
+async function getReadyOffscreenVideo(streamUrl: string): Promise<HTMLVideoElement | null> {
+  if (failedStreamUrls.has(streamUrl)) return null;
+
+  if (offscreenPool && offscreenPool.url === streamUrl) {
+    scheduleOffscreenPoolCleanup();
+    return offscreenPool.video;
+  }
+
+  disposeOffscreenPool();
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'metadata';
+  video.crossOrigin = 'anonymous';
+  video.src = streamUrl;
+
+  const loaded = await new Promise<boolean>((resolve) => {
+    let done = false;
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      video.removeEventListener('loadedmetadata', onMeta);
+      video.removeEventListener('error', onErr);
+      resolve(ok);
+    };
+    const onMeta = () => finish(true);
+    const onErr = () => finish(false);
+    const timer = window.setTimeout(() => finish(false), 5000);
+    video.addEventListener('loadedmetadata', onMeta, { once: true });
+    video.addEventListener('error', onErr, { once: true });
+    video.load();
+  });
+
+  if (!loaded || !video.videoWidth || !video.videoHeight) {
+    markFailedStreamUrl(streamUrl);
+    try {
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  offscreenPool = { url: streamUrl, video, idleTimer: null };
+  scheduleOffscreenPoolCleanup();
+  return video;
+}
+
+async function captureFromVideoAtTime(
+  video: HTMLVideoElement,
+  targetSec: number,
+  seekTimeoutMs = 3200,
+): Promise<VideoFrameCaptureResult> {
+  const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
+  const preferred =
+    duration && duration > 4
+      ? Math.min(duration - 0.8, Math.max(0, targetSec + 1.5))
+      : Math.max(0, targetSec);
+
+  const seekAndSnap = async (sec: number) => {
+    video.currentTime = sec;
+    await waitForVideoSeekReady(video, seekTimeoutMs);
+    return captureVideoCanvasFrame(video);
+  };
+
+  let snap = await seekAndSnap(preferred);
+  if (snap?.isDark && (!duration || preferred + 0.8 < duration - 0.5)) {
+    const retry = await seekAndSnap(preferred + 0.8);
+    if (retry && !retry.isDark) snap = retry;
+  }
+  if (!snap || snap.isDark) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    dataUrl: snap.dataUrl,
+    width: snap.width,
+    height: snap.height,
+    quality: 'hd',
+    actualTimeSec: Math.round(video.currentTime),
+  };
+}
+
+async function resolveOffscreenStreamUrl(videoMeta?: VideoMeta): Promise<string | null> {
+  if (!videoMeta) return null;
+  if (videoMeta.platform === 'bilibili') {
+    return fetchBilibiliMp4StreamUrl(videoMeta.videoId, videoMeta.cid);
+  }
+  if (videoMeta.platform === 'youtube' && videoMeta.hdStreamUrl) {
+    return videoMeta.hdStreamUrl;
+  }
+  return null;
+}
+
+function enqueueSilentHdCapture(
+  seconds: number,
+  videoMeta?: VideoMeta,
+): Promise<VideoFrameCaptureResult> {
+  const run = async (): Promise<VideoFrameCaptureResult> => {
+    if (!Number.isFinite(seconds) || seconds < 0) return { ok: false };
+    // Guard against SPA navigation to another video while older capture tasks are still queued
+    if (!isCurrentPageMatchingVideo(videoMeta)) {
+      restoreSavedMainPlayerNow();
+      return { ok: false };
+    }
+
+    // 1. Primary: completely non-intrusive offscreen <video> stream (works even while playing)
+    const streamUrl = await resolveOffscreenStreamUrl(videoMeta);
+    if (streamUrl && !failedStreamUrls.has(streamUrl)) {
+      const offVideo = await getReadyOffscreenVideo(streamUrl);
+      if (offVideo) {
+        try {
+          const res = await captureFromVideoAtTime(offVideo, seconds, 3500);
+          scheduleOffscreenPoolCleanup();
+          if (res.ok) return res;
+        } catch {
+          markFailedStreamUrl(streamUrl);
+          disposeOffscreenPool();
+        }
+      }
+    }
+
+    if (!isCurrentPageMatchingVideo(videoMeta)) {
+      restoreSavedMainPlayerNow();
+      return { ok: false };
+    }
+
+    // 2. Fallback: if the main player is currently paused, silently seek & restore once per batch
+    const mainVideo = findPrimaryVideoElement();
+    if (!mainVideo || !mainVideo.paused || mainVideo.readyState < 1) {
+      return { ok: false };
+    }
+
+    if (restoreMainPlayerTimer !== null) {
+      window.clearTimeout(restoreMainPlayerTimer);
+      restoreMainPlayerTimer = null;
+    }
+
+    if (!savedMainPlayerState || savedMainPlayerState.video !== mainVideo) {
+      restoreSavedMainPlayerNow();
+      const origMuted = mainVideo.muted;
+      const origTime = mainVideo.currentTime;
+      const onUserPlay = () => {
+        // User manually hit play mid-batch: immediately unmute and drop restore lock
+        if (savedMainPlayerState?.video === mainVideo) {
+          savedMainPlayerState = null;
+          if (restoreMainPlayerTimer !== null) {
+            window.clearTimeout(restoreMainPlayerTimer);
+            restoreMainPlayerTimer = null;
+          }
+          try {
+            mainVideo.muted = origMuted;
+          } catch {
+            // ignore
+          }
+        }
+      };
+      savedMainPlayerState = {
+        video: mainVideo,
+        time: origTime,
+        muted: origMuted,
+        onUserPlay,
+      };
+      mainVideo.addEventListener('play', onUserPlay, { once: true });
+      mainVideo.muted = true;
+    }
+
+    try {
+      return await captureFromVideoAtTime(mainVideo, seconds, 2400);
+    } catch {
+      return { ok: false };
+    } finally {
+      scheduleMainPlayerRestore();
+    }
+  };
+
+  const task = hdCaptureChain.then(run, run);
+  hdCaptureChain = task.catch(() => {});
+  return task;
+}
+
 const FLOATING_HOST_ID = 'zephyr-floating-modal-host';
 const FLOATING_EXPANDED_STORAGE_KEY = FLOATING_EXPANDED_KEY;
 let persistedFloatingExpanded = false;
@@ -898,8 +1298,29 @@ export default defineContentScript({
         return true;
       }
 
+      if (message.type === 'ZEPHYR_CAPTURE_VIDEO_HD_FRAME') {
+        if (typeof message.seconds !== 'number') {
+          sendResponse({ ok: false });
+          return false;
+        }
+        enqueueSilentHdCapture(message.seconds, message.video as VideoMeta | undefined)
+          .then(sendResponse)
+          .catch(() => sendResponse({ ok: false }));
+        return true;
+      }
+
       if (message.type === 'ZEPHYR_SEEK_VIDEO') {
-        const ok = typeof message.seconds === 'number' ? seekVideoTo(message.seconds) : false;
+        if (typeof message.seconds !== 'number') {
+          sendResponse({ ok: false });
+          return false;
+        }
+        if (message.captureHd) {
+          seekVideoAndCaptureFrame(message.seconds)
+            .then(sendResponse)
+            .catch(() => sendResponse({ ok: false }));
+          return true;
+        }
+        const ok = seekVideoTo(message.seconds);
         sendResponse({ ok });
         return false;
       }

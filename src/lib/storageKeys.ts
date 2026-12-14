@@ -6,6 +6,7 @@ export const SESSIONS_KEY = 'zephyr:sessions:v1';
 export const SESSION_KEY_PREFIX = 'zephyr:session:';
 export const SESSION_INDEX_KEY = 'zephyr:session-index:v2';
 export const SEEDED_PRESETS_KEY = 'zephyr:seeded-presets:v1';
+export const MAGPIE_ORIGIN_KEY = 'zephyr:magpie-origin:v1';
 export const FLOATING_EXPANDED_KEY = 'zephyr_floating_expanded';
 /**
  * Non-sensitive UI preference mirror (themeMode / uiLanguage) written alongside settings.

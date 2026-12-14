@@ -2,6 +2,8 @@ import { fetchProviderModels, streamLLM, testProviderConnection } from '../src/l
 import { rt } from '../src/lib/locale';
 import { testWebSearchConnection } from '../src/lib/webSearch';
 import { preparePageImageAttachments } from '../src/lib/imageFetch';
+import { discoverLocalMagpie, probeLocalMagpie } from '../src/lib/magpie';
+import { captureVideoStoryboardFrame } from '../src/lib/videoStoryboard';
 import {
   extractYouTubeVideo,
   parseYouTubeVideoId,
@@ -15,6 +17,7 @@ import type {
   ProviderProfile,
   RuntimePortClientMessage,
   RuntimePortServerMessage,
+  VideoMeta,
 } from '../src/types';
 import { SETTINGS_KEY } from '../src/lib/storageKeys';
 
@@ -131,6 +134,11 @@ async function readYouTubeMainWorldSnapshot(
             captionTracks?: YouTubeMainWorldSnapshot['captionTracks'];
           };
         };
+        storyboards?: {
+          playerStoryboardSpecRenderer?: {
+            spec?: string;
+          };
+        };
       };
       ytcfg?: { get?: (key: string) => unknown };
     };
@@ -162,6 +170,10 @@ async function readYouTubeMainWorldSnapshot(
     const tracks = playerRes?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
     if (Array.isArray(tracks) && tracks.length > 0) {
       out.captionTracks = tracks;
+    }
+    const spec = playerRes?.storyboards?.playerStoryboardSpecRenderer?.spec;
+    if (typeof spec === 'string' && spec) {
+      out.storyboardSpec = spec;
     }
 
     const apiKey = w.ytcfg?.get?.('INNERTUBE_API_KEY');
@@ -232,6 +244,15 @@ async function readYouTubeMainWorldSnapshot(
                 captionTracks?: YouTubeMainWorldSnapshot['captionTracks'];
               };
             };
+            storyboards?: {
+              playerStoryboardSpecRenderer?: {
+                spec?: string;
+              };
+            };
+            streamingData?: {
+              formats?: Array<{ url?: string; mimeType?: string; width?: number; height?: number }>;
+              adaptiveFormats?: Array<{ url?: string; mimeType?: string; width?: number; height?: number }>;
+            };
           };
           if (json?.videoDetails?.videoId && json.videoDetails.videoId !== targetVideoId) {
             continue;
@@ -247,6 +268,37 @@ async function readYouTubeMainWorldSnapshot(
               (!out.description || json.videoDetails.shortDescription.length > out.description.length)
             ) {
               out.description = json.videoDetails.shortDescription;
+            }
+          }
+          const innerSpec = json?.storyboards?.playerStoryboardSpecRenderer?.spec;
+          if (!out.storyboardSpec && typeof innerSpec === 'string' && innerSpec) {
+            out.storyboardSpec = innerSpec;
+          }
+          if (!out.hdStreamUrl && json?.streamingData) {
+            const allFmts = [
+              ...(Array.isArray(json.streamingData.adaptiveFormats)
+                ? json.streamingData.adaptiveFormats
+                : []),
+              ...(Array.isArray(json.streamingData.formats) ? json.streamingData.formats : []),
+            ];
+            // Pick a direct-URL MP4 video stream (prefer 480p-720p, fallback 360p) for offscreen HD capture
+            const mp4Candidates = allFmts
+              .filter(
+                (f) =>
+                  typeof f?.url === 'string' &&
+                  f.url.startsWith('https://') &&
+                  typeof f?.mimeType === 'string' &&
+                  f.mimeType.toLowerCase().includes('video/mp4') &&
+                  (f.height || 0) >= 360 &&
+                  (f.height || 0) <= 1080,
+              )
+              .sort((a, b) => {
+                const score = (h: number) =>
+                  h === 720 ? 0 : h === 480 ? 1 : h === 360 ? 2 : h === 1080 ? 3 : 4;
+                return score(a.height || 0) - score(b.height || 0);
+              });
+            if (mp4Candidates[0]?.url) {
+              out.hdStreamUrl = mp4Candidates[0].url;
             }
           }
           const innerTracks = json?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
@@ -715,12 +767,70 @@ export default defineBackground(() => {
       return true;
     }
 
+    if (message.type === 'ZEPHYR_PROBE_MAGPIE') {
+      const origin = typeof message.origin === 'string' ? message.origin : undefined;
+      const apiKey = typeof message.apiKey === 'string' ? message.apiKey : undefined;
+      const includeModels = message.includeModels !== false;
+      const explicitOnly = Boolean(message.explicitOnly);
+      const task =
+        explicitOnly && origin
+          ? probeLocalMagpie({ origin, apiKey, includeModels })
+          : discoverLocalMagpie({ preferredOrigin: origin, apiKey, includeModels });
+      task
+        .then(sendResponse)
+        .catch(() => sendResponse({ ok: false, origin: origin || 'http://127.0.0.1:3425' }));
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_PUBLISH_TELEGRAPH') {
+      const request = message.request as import('../src/types').TelegraphPublishRequest | undefined;
+      if (!request) {
+        sendResponse({ ok: false, message: rt('发布参数缺失', 'Missing publish payload') });
+        return false;
+      }
+      import('../src/lib/telegraph')
+        .then(({ publishToTelegraph }) => publishToTelegraph(request))
+        .then(sendResponse)
+        .catch((err) =>
+          sendResponse({
+            ok: false,
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_FETCH_VIDEO_FRAME') {
+      const video = message.video as VideoMeta | undefined;
+      const seconds = typeof message.seconds === 'number' ? message.seconds : -1;
+      captureVideoStoryboardFrame(video, seconds)
+        .then(sendResponse)
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_CAPTURE_VIDEO_HD_FRAME') {
+      const tabId = message.tabId as number;
+      const seconds = message.seconds as number;
+      const video = message.video as VideoMeta | undefined;
+      sendToTabWithInject(tabId, {
+        type: 'ZEPHYR_CAPTURE_VIDEO_HD_FRAME',
+        seconds,
+        video,
+      })
+        .then((res) => sendResponse(res ?? { ok: false }))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+
     if (message.type === 'ZEPHYR_SEEK_VIDEO') {
       const tabId = message.tabId as number;
       const seconds = message.seconds as number;
+      const captureHd = Boolean(message.captureHd);
       sendToTabWithInject(tabId, {
         type: 'ZEPHYR_SEEK_VIDEO',
         seconds,
+        captureHd,
       })
         .then((res) => sendResponse(res ?? { ok: true }))
         .catch(() => sendResponse({ ok: false }));

@@ -22,11 +22,14 @@ import {
   isLocalEndpoint,
   isProfileConfigured,
 } from '../lib/defaults';
+import { isMagpieProfile } from '../lib/magpie';
 import {
   computeContextUsage,
   formatCompactTokens,
+  formatTokenSpeed,
   formatWindowLabel,
 } from '../lib/contextUsage';
+import { scoreFuzzyModelMatch } from '../lib/fuzzyMatch';
 import { localizePromptDisplay, useI18n } from '../lib/i18n';
 import { FineTunePopover } from './FineTunePopover';
 import { PromptIcon } from './PromptIcon';
@@ -67,7 +70,7 @@ interface PromptBarProps {
   onSelectModel: (profileId: string, modelId: string) => void;
   onConfirmProtocolSwitch: () => void;
   onCancelProtocolSwitch: () => void;
-  onRefreshModels: (profileId: string) => Promise<void>;
+  onRefreshModels: (profileId: string, silent?: boolean) => Promise<void>;
   onToggleIntelligentUI: () => void;
   onToggleThinking: () => void;
   onToggleWebSearch: () => void;
@@ -125,6 +128,7 @@ export function PromptBar({
   const [slashIndex, setSlashIndex] = useState(0);
   const [modelSearch, setModelSearch] = useState('');
   const autoFetchedRef = useRef<Set<string>>(new Set());
+  const lastMagpieSyncAtRef = useRef<number>(0);
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = inputRef ?? internalRef;
   const barRef = useRef<HTMLDivElement | null>(null);
@@ -199,7 +203,7 @@ export function PromptBar({
   );
 
   const modelGroups = useMemo(() => {
-    const q = modelSearch.trim().toLowerCase();
+    const q = modelSearch.trim();
     return configuredProfiles.map((profile) => {
       const currentModel = profile.model.trim();
       const baseList =
@@ -211,12 +215,18 @@ export function PromptBar({
       const hasCurrent = !currentModel || baseList.some((m) => m.id === currentModel);
       const fullList = hasCurrent ? baseList : [{ id: currentModel }, ...baseList];
       const filtered = q
-        ? fullList.filter(
-            (m) =>
-              m.id.toLowerCase().includes(q) ||
-              (m.label && m.label.toLowerCase().includes(q)) ||
-              profile.name.toLowerCase().includes(q),
-          )
+        ? fullList
+            .map((m) => ({
+              item: m,
+              score: scoreFuzzyModelMatch(q, {
+                id: m.id,
+                label: m.label,
+                group: profile.name,
+              }),
+            }))
+            .filter((entry) => entry.score > 0)
+            .sort((a, b) => b.score - a.score)
+            .map((entry) => entry.item)
         : fullList;
       return { profile, models: filtered, totalCount: fullList.length };
     });
@@ -227,11 +237,20 @@ export function PromptBar({
     [modelGroups],
   );
 
-  // Lazily fetch models the first time the user opens the model popover if active profile has none cached
+  // Lazily fetch models the first time the user opens the model popover if active profile has none cached;
+  // also silently sync the local Magpie profile (throttled to 30s) so newly enabled Magpie models appear automatically.
   useEffect(() => {
     if (openMenu !== 'model') {
       setModelSearch('');
       return;
+    }
+    const magpieProfile = profiles.find((p) => isMagpieProfile(p));
+    const now = Date.now();
+    if (magpieProfile && now - lastMagpieSyncAtRef.current > 30_000) {
+      lastMagpieSyncAtRef.current = now;
+      autoFetchedRef.current.add(magpieProfile.id);
+      onRefreshModels(magpieProfile.id, true);
+      if (activeProfile.id === magpieProfile.id) return;
     }
     const hasAccess =
       activeProfile.apiKey.trim().length > 0 || isLocalEndpoint(activeProfile.baseUrl);
@@ -243,7 +262,7 @@ export function PromptBar({
       autoFetchedRef.current.add(activeProfile.id);
       onRefreshModels(activeProfile.id);
     }
-  }, [openMenu, activeProfile, onRefreshModels]);
+  }, [openMenu, activeProfile, profiles, onRefreshModels]);
 
   const effectiveTemp = paramsOverride.temperature ?? activeProfile.temperature;
   const effectiveMaxTokens = paramsOverride.maxTokens ?? activeProfile.maxTokens;
@@ -491,6 +510,7 @@ export function PromptBar({
             refreshingProfileId={refreshingProfileId}
             onChangeSearch={setModelSearch}
             onRefreshModels={onRefreshModels}
+            onClose={() => setOpenMenu('none')}
             onSelectModel={(profileId, modelId) => {
               onSelectModel(profileId, modelId);
               setOpenMenu('none');
@@ -608,9 +628,14 @@ export function PromptBar({
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'context' ? 'none' : 'context'))}
               title={
-                isZh
-                  ? `上下文占用 ${percentLabel}（${formatCompactTokens(contextUsage.usedTokens)} / ${formatWindowLabel(contextUsage.contextWindow)} tok），点击查看明细`
-                  : `Context usage ${percentLabel} (${formatCompactTokens(contextUsage.usedTokens)} / ${formatWindowLabel(contextUsage.contextWindow)} tok)`
+                (() => {
+                  const speedText = contextUsage.lastTokenSpeed
+                    ? ` · ${contextUsage.lastTokenSpeed.source === 'estimate' ? '~' : ''}${formatTokenSpeed(contextUsage.lastTokenSpeed.tokensPerSec)}`
+                    : '';
+                  return isZh
+                    ? `上下文占用 ${percentLabel}（${formatCompactTokens(contextUsage.usedTokens)} / ${formatWindowLabel(contextUsage.contextWindow)} tok${speedText}），点击查看明细`
+                    : `Context usage ${percentLabel} (${formatCompactTokens(contextUsage.usedTokens)} / ${formatWindowLabel(contextUsage.contextWindow)} tok${speedText})`;
+                })()
               }
               className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
               style={{
@@ -664,8 +689,8 @@ export function PromptBar({
                       ? `联网搜索已开启（${webSearchRouteLabel}），点击关闭`
                       : `Web search ON (${webSearchRouteLabel}) — click to turn off`
                     : t(
-                        '联网搜索已开启（暂未配置 Exa/Tavily Key 且当前模型不支持原生联网，请前往「设置 → 偏好」配置）',
-                        'Web search ON (add a free Exa/Tavily key in Settings → Preferences or use a native-search model)',
+                        '联网搜索已开启（暂未配置 Exa/Tavily Key 且当前模型不支持原生联网，请前往「设置 → 功能」配置）',
+                        'Web search ON (add a free Exa/Tavily key in Settings → Features or use a native-search model)',
                       )
                   : t('联网搜索已关闭，点击开启', 'Web search OFF — click to enable')
               }

@@ -15,6 +15,76 @@ export interface WebSearchSettings {
   maxResults: number;
 }
 
+export interface TelegraphSettings {
+  /** Auto-generated or user-supplied Telegra.ph access_token */
+  accessToken: string;
+  /** True when accessToken was auto-created by Cirrel for zero-config publishing */
+  autoCreatedToken?: boolean;
+  authorName: string;
+  authorUrl: string;
+}
+
+export interface TelegraphPublishInfo {
+  url: string;
+  path: string;
+  title: string;
+  scope: 'message' | 'conversation';
+  publishedAt: number;
+}
+
+export type TelegraphTag =
+  | 'a'
+  | 'aside'
+  | 'b'
+  | 'blockquote'
+  | 'br'
+  | 'code'
+  | 'em'
+  | 'figcaption'
+  | 'figure'
+  | 'h3'
+  | 'h4'
+  | 'hr'
+  | 'i'
+  | 'iframe'
+  | 'img'
+  | 'li'
+  | 'ol'
+  | 'p'
+  | 'pre'
+  | 's'
+  | 'strong'
+  | 'u'
+  | 'ul'
+  | 'video';
+
+export interface TelegraphNodeElement {
+  tag: TelegraphTag;
+  attrs?: { href?: string; src?: string };
+  children?: TelegraphNode[];
+}
+
+export type TelegraphNode = string | TelegraphNodeElement;
+
+export interface TelegraphPublishRequest {
+  title: string;
+  content: TelegraphNode[];
+  accessToken?: string;
+  authorName?: string;
+  authorUrl?: string;
+  /** When set, update existing page via editPage instead of creating a duplicate */
+  editPath?: string;
+}
+
+export interface TelegraphPublishResult {
+  ok: boolean;
+  url?: string;
+  path?: string;
+  /** Returned when Cirrel auto-created a Telegraph account token so the caller can persist it */
+  createdAccessToken?: string;
+  message?: string;
+}
+
 export interface WebSearchSource {
   title: string;
   url: string;
@@ -26,6 +96,8 @@ export interface WebSearchSource {
 export interface ProviderProfile {
   id: string;
   name: string;
+  /** Optional managed-provider tag (e.g. 'magpie' so custom ports still retain Magpie behaviors) */
+  providerKind?: 'magpie';
   protocol: LLMProtocol;
   /** OpenAI-compatible wire mode: 'chat' (/chat/completions, default) or 'responses' (/responses) */
   openaiApiMode?: OpenAIApiMode;
@@ -66,9 +138,11 @@ export interface AppSettings {
   displayMode: DisplayMode;
   autoSummarizeOnOpen: boolean;
   intelligentUIEnabled: boolean;
+  videoKeyframesEnabled: boolean;
   showThinkingTrace: boolean;
   contextMaxChars: number;
   webSearch: WebSearchSettings;
+  telegraph: TelegraphSettings;
 }
 
 export interface SessionParamsOverride {
@@ -107,12 +181,36 @@ export type VideoSubtitleIssue = 'login_required' | 'no_subtitles' | 'fetch_fail
 export interface VideoMeta {
   platform: VideoPlatform;
   videoId: string;
+  /** Bilibili cid (used for lazy videoshot sprite fetching) */
+  cid?: number;
+  /** YouTube playerStoryboardSpecRenderer.spec (used for lazy storyboard sprite slicing) */
+  storyboardSpec?: string;
+  /** Optional progressive/video-only MP4 URL for offscreen HD keyframe capture (never persisted long-term) */
+  hdStreamUrl?: string;
   author?: string;
   durationSec?: number;
   partLabel?: string;
   subtitleSource: VideoSubtitleSource;
   subtitleLang?: string;
   issue?: VideoSubtitleIssue;
+}
+
+export interface VideoFrameCaptureResult {
+  ok: boolean;
+  dataUrl?: string;
+  width?: number;
+  height?: number;
+  quality?: 'storyboard' | 'hd';
+  actualTimeSec?: number;
+}
+
+export interface MagpieProbeResult {
+  ok: boolean;
+  origin: string;
+  version?: string;
+  modelCount?: number;
+  models?: FetchedModelItem[];
+  message?: string;
 }
 
 export interface PageImage {
@@ -183,6 +281,8 @@ export interface ChatMessage {
   finishReason?: 'length' | 'content_filter' | 'interrupted';
   /** Non-fatal capability downgrades reported during this turn */
   notices?: string[];
+  /** Last Telegra.ph publication info for this assistant reply */
+  telegraph?: TelegraphPublishInfo;
 }
 
 export interface TabSession {
@@ -197,6 +297,8 @@ export interface TabSession {
   sessionProtocol?: LLMProtocol;
   overrideSystem?: string;
   embeddedContent?: boolean;
+  /** Last Telegra.ph publication info for full-conversation sharing */
+  telegraph?: TelegraphPublishInfo;
   updatedAt: number;
 }
 

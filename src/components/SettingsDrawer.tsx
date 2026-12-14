@@ -12,21 +12,22 @@ import {
 } from '../lib/motion';
 import { ProvidersTab } from './settings/ProvidersTab';
 import { PromptsTab } from './settings/PromptsTab';
+import { FeaturesTab } from './settings/FeaturesTab';
 import { GeneralTab } from './settings/GeneralTab';
 import { PromptEditorLayer } from './settings/PromptEditorLayer';
 import { confirmDiscardProfileDraft, type NotifyFn } from './settings/shared';
 
+export type SettingsTab = 'providers' | 'prompts' | 'features' | 'general';
+
 interface SettingsDrawerProps {
   open: boolean;
   settings: AppSettings;
-  initialTab?: 'providers' | 'prompts' | 'general';
+  initialTab?: SettingsTab;
   onClose: () => void;
   onUpdateSettings: (next: AppSettings) => void;
   onChangeDisplayMode: (mode: DisplayMode) => void;
   onNotify: NotifyFn;
 }
-
-type SettingsTab = 'providers' | 'prompts' | 'general';
 
 export function SettingsDrawer({
   open,
@@ -134,11 +135,11 @@ export function SettingsDrawer({
                 opacity: hasNestedLayer ? 0.55 : 1,
               }}
               transition={{ duration: 0.2, ease: EASE_FUNCTIONAL }}
-              className="flex flex-col h-full origin-left"
+              className="flex flex-col h-full min-h-0 origin-left"
             >
               {/* Header */}
               <div
-                className="flex items-center justify-between px-3.5 py-2.5 border-b"
+                className="shrink-0 flex items-center justify-between px-3.5 py-2.5 border-b"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-subtle)',
@@ -167,21 +168,22 @@ export function SettingsDrawer({
 
               {/* Segmented Tabs */}
               <div
-                className="px-3 pt-2.5 pb-2 border-b"
+                className="shrink-0 px-3 pt-2.5 pb-2 border-b"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-subtle)',
                 }}
               >
                 <div
-                  className="grid grid-cols-3 p-0.5 rounded-[9px]"
+                  className="grid grid-cols-4 p-0.5 rounded-[9px]"
                   style={{ backgroundColor: 'var(--bg-subtle)' }}
                 >
                   {(
                     [
-                      { id: 'providers', label: t('模型与协议', 'Models') },
+                      { id: 'providers', label: t('模型', 'Models') },
                       { id: 'prompts', label: t('提示词', 'Prompts') },
-                      { id: 'general', label: t('偏好', 'Preferences') },
+                      { id: 'general', label: t('通用', 'General') },
+                      { id: 'features', label: t('功能', 'Features') },
                     ] as const
                   ).map((item) => {
                     const active = tab === item.id;
@@ -212,8 +214,8 @@ export function SettingsDrawer({
               </div>
 
               {/* Tab Content */}
-              <div className="flex-1 overflow-y-auto p-3 space-y-3">
-                {tab === 'providers' && (
+              {tab === 'providers' ? (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   <ProvidersTab
                     open={open}
                     settings={settings}
@@ -221,27 +223,37 @@ export function SettingsDrawer({
                     onNotify={onNotify}
                     onDirtyChange={handleProviderDirtyChange}
                   />
-                )}
+                </div>
+              ) : (
+                <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
+                  {tab === 'prompts' && (
+                    <PromptsTab
+                      settings={settings}
+                      onUpdateSettings={onUpdateSettings}
+                      onEditPrompt={setEditingPrompt}
+                      onNotify={onNotify}
+                    />
+                  )}
 
-                {tab === 'prompts' && (
-                  <PromptsTab
-                    settings={settings}
-                    onUpdateSettings={onUpdateSettings}
-                    onEditPrompt={setEditingPrompt}
-                    onNotify={onNotify}
-                  />
-                )}
+                  {tab === 'features' && (
+                    <FeaturesTab
+                      settings={settings}
+                      onUpdateSettings={onUpdateSettings}
+                      onNotify={onNotify}
+                    />
+                  )}
 
-                {tab === 'general' && (
-                  <GeneralTab
-                    open={open}
-                    settings={settings}
-                    onUpdateSettings={onUpdateSettings}
-                    onChangeDisplayMode={onChangeDisplayMode}
-                    onNotify={onNotify}
-                  />
-                )}
-              </div>
+                  {tab === 'general' && (
+                    <GeneralTab
+                      open={open}
+                      settings={settings}
+                      onUpdateSettings={onUpdateSettings}
+                      onChangeDisplayMode={onChangeDisplayMode}
+                      onNotify={onNotify}
+                    />
+                  )}
+                </div>
+              )}
             </m.div>
 
             {/* Nested Layer: Custom Prompt Editor */}

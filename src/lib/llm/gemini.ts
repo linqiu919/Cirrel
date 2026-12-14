@@ -27,6 +27,8 @@ import {
 import { rt } from '../locale';
 import { createTextEmitter } from './shared';
 import { resolveGeminiApiBase, resolveGeminiEndpoint } from './endpoints';
+import { extractMagpieOrigin, isMagpieProfile, resolveEffectiveApiKey } from '../magpie';
+import { fetchOpenAIModels } from './openai';
 
 type GeminiThinkingMode =
   | 'level-minimal'
@@ -121,7 +123,7 @@ function buildThinkingConfig(
 function buildHeaders(profile: ProviderProfile): Record<string, string> {
   return {
     'Content-Type': 'application/json',
-    'x-goog-api-key': profile.apiKey.trim(),
+    'x-goog-api-key': resolveEffectiveApiKey(profile),
   };
 }
 
@@ -513,6 +515,12 @@ export async function fetchGeminiModels(
   profile: ProviderProfile,
   signal: AbortSignal,
 ): Promise<FetchedModelItem[]> {
+  if (isMagpieProfile(profile)) {
+    return fetchOpenAIModels(
+      { ...profile, baseUrl: `${extractMagpieOrigin(profile.baseUrl)}/v1` },
+      signal,
+    );
+  }
   const endpoint = `${resolveGeminiApiBase(profile.baseUrl)}/models?pageSize=100`;
   const res = await fetch(endpoint, {
     method: 'GET',

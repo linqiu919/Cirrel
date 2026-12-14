@@ -6,6 +6,7 @@ import type {
   WebSearchSource,
 } from '../../types';
 import { isDeepSeekOfficialUrl } from '../defaults';
+import { resolveEffectiveApiKey } from '../magpie';
 import { getSessionCache, hasSessionCache, hydrateSessionCache, setSessionCache } from '../sessionCache';
 import {
   MAX_WEB_SEARCH_TOOL_ROUNDS,
@@ -32,7 +33,7 @@ import { resolveAnthropicEndpoint, resolveAnthropicModelsEndpoint } from './endp
 function buildHeaders(profile: ProviderProfile): Record<string, string> {
   return {
     'Content-Type': 'application/json',
-    'x-api-key': profile.apiKey.trim(),
+    'x-api-key': resolveEffectiveApiKey(profile),
     'anthropic-version': '2023-06-01',
     'anthropic-dangerous-direct-browser-access': 'true',
   };

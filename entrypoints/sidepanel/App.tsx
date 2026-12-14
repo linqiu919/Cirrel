@@ -5,6 +5,7 @@ import {
   ArrowUp,
   KeyRound,
   Lock,
+  Plug,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
@@ -15,12 +16,17 @@ import type {
   FetchModelsResult,
   LLMImageAttachment,
   LLMProtocol,
+  MagpieProbeResult,
   PageContext,
   PromptTemplate,
   ProviderProfile,
   SessionParamsOverride,
+  TelegraphPublishInfo,
+  TelegraphPublishRequest,
+  TelegraphPublishResult,
   ToastItem,
   ToastType,
+  VideoFrameCaptureResult,
 } from '../../src/types';
 import {
   BUILTIN_PROMPTS,
@@ -29,6 +35,14 @@ import {
   formatTokenPreset,
   isProfileConfigured,
 } from '../../src/lib/defaults';
+import {
+  MAGPIE_DEFAULT_ORIGIN,
+  buildMagpieProfile,
+  discoverLocalMagpie,
+  isMagpieProfile,
+  normalizeMagpieOriginInput,
+  probeLocalMagpie,
+} from '../../src/lib/magpie';
 import { estimateTokens, formatWindowLabel, inferModelContextWindow } from '../../src/lib/contextUsage';
 import { resolveModelSwitchPatch } from '../../src/lib/modelSpecs';
 import {
@@ -61,6 +75,10 @@ import { ContextCard } from '../../src/components/ContextCard';
 import { StreamingMessage } from '../../src/components/StreamingMessage';
 import { PromptBar, type PendingProtocolSwitch } from '../../src/components/PromptBar';
 import { ToastStack } from '../../src/components/ToastStack';
+import {
+  TelegraphPublishModal,
+  type TelegraphPublishScope,
+} from '../../src/components/TelegraphPublishModal';
 import { useThemeAndFont } from './hooks/useThemeAndFont';
 import { useChatStream } from './hooks/useChatStream';
 import { cleanHistoryForRequest, toLLMMessages, trimHistoryToBudget } from './chatState';
@@ -92,7 +110,13 @@ export default function App() {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsMounted, setSettingsMounted] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'providers' | 'prompts' | 'general'>('providers');
+  const [settingsTab, setSettingsTab] = useState<'providers' | 'prompts' | 'features' | 'general'>('providers');
+  const [telegraphTargetId, setTelegraphTargetId] = useState<string | null>(null);
+  const [sessionTelegraph, setSessionTelegraph] = useState<TelegraphPublishInfo | undefined>(
+    undefined,
+  );
+  const sessionTelegraphRef = useRef<TelegraphPublishInfo | undefined>(undefined);
+  sessionTelegraphRef.current = sessionTelegraph;
 
   const {
     isFloatingMode,
@@ -103,7 +127,10 @@ export default function App() {
     verifyFloatingLaunchToken,
     handleCloseFloating,
     handleToggleFloatingExpanded,
-  } = useFloatingWindow(settingsOpen, settingsLoaded ? settings.themeMode : undefined);
+  } = useFloatingWindow(
+    settingsOpen || Boolean(telegraphTargetId),
+    settingsLoaded ? settings.themeMode : undefined,
+  );
 
   useEffect(() => {
     if (settingsOpen && !settingsMounted) {
@@ -123,6 +150,10 @@ export default function App() {
   const [activePromptId, setActivePromptId] = useState<string>(DEFAULT_SETTINGS.defaultSummaryPromptId);
   const [refreshingProfileId, setRefreshingProfileId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [emptyMagpieProbe, setEmptyMagpieProbe] = useState<MagpieProbeResult | null>(null);
+  const [connectingEmptyMagpie, setConnectingEmptyMagpie] = useState(false);
+  const [showEmptyMagpiePort, setShowEmptyMagpiePort] = useState(false);
+  const [emptyMagpiePortInput, setEmptyMagpiePortInput] = useState('');
 
   const activeSessionKeyRef = useRef<string>('');
   const extractSeqRef = useRef<number>(0);
@@ -208,6 +239,7 @@ export default function App() {
       nextPage?: PageContext | null,
       nextOverride?: SessionParamsOverride,
       nextProtocol?: LLMProtocol | null,
+      nextTelegraph?: TelegraphPublishInfo | null,
     ) => {
       const page = nextPage !== undefined ? nextPage : pageRef.current;
       if (!page || !page.url) return;
@@ -215,6 +247,8 @@ export default function App() {
       activeSessionKeyRef.current = key;
       const resolvedProtocol =
         nextProtocol !== undefined ? nextProtocol : sessionProtocolRef.current;
+      const resolvedTelegraph =
+        nextTelegraph !== undefined ? nextTelegraph ?? undefined : sessionTelegraphRef.current;
       saveSession({
         key,
         tabId: page.tabId,
@@ -227,6 +261,7 @@ export default function App() {
         sessionProtocol: resolvedProtocol ?? undefined,
         overrideSystem: sessionOverrideSystemRef.current,
         embeddedContent: sessionEmbeddedContentRef.current || undefined,
+        telegraph: resolvedTelegraph,
         updatedAt: Date.now(),
       }).catch(() => {});
     },
@@ -577,6 +612,7 @@ export default function App() {
         !effectiveEmbeddedContent,
         effectiveIntelligentUI,
         Boolean(llmWebSearchConfig),
+        curSettings.videoKeyframesEnabled,
       );
 
       const contextWindow =
@@ -689,6 +725,8 @@ export default function App() {
             sessionProtocolRef.current = cachedProto;
             sessionOverrideSystemRef.current = cached.overrideSystem;
             sessionEmbeddedContentRef.current = Boolean(cached.embeddedContent);
+            setSessionTelegraph(cached.telegraph);
+            sessionTelegraphRef.current = cached.telegraph;
             setPendingProtocolSwitch(null);
             return;
           }
@@ -701,6 +739,8 @@ export default function App() {
         sessionProtocolRef.current = null;
         sessionOverrideSystemRef.current = undefined;
         sessionEmbeddedContentRef.current = false;
+        setSessionTelegraph(undefined);
+        sessionTelegraphRef.current = undefined;
         setPendingProtocolSwitch(null);
 
         const profile =
@@ -902,6 +942,33 @@ export default function App() {
     [pushToast, t],
   );
 
+  const handleSeekVideoCapture = useCallback(
+    async (seconds: number): Promise<VideoFrameCaptureResult | null> => {
+      const page = pageRef.current;
+      if (!page || page.tabId < 0) return null;
+      const res = (await chrome.runtime
+        .sendMessage({
+          type: 'ZEPHYR_SEEK_VIDEO',
+          tabId: page.tabId,
+          seconds,
+          captureHd: true,
+        })
+        .catch(() => ({ ok: false }))) as { ok?: boolean; frame?: VideoFrameCaptureResult };
+      if (!res?.ok) {
+        pushToast(
+          'info',
+          localeRef.current === 'zh-CN'
+            ? `未能跳转至 ${formatTimestamp(seconds)}`
+            : `Could not seek to ${formatTimestamp(seconds)}`,
+          t('原视频标签页可能已切换或刷新', 'The original video tab may have navigated or reloaded'),
+        );
+        return null;
+      }
+      return res.frame?.ok && res.frame.dataUrl ? res.frame : null;
+    },
+    [pushToast, t],
+  );
+
   const handleCiteClick = useCallback(
     async (index: number, snippet?: string) => {
       const page = pageRef.current;
@@ -962,6 +1029,8 @@ export default function App() {
     sessionProtocolRef.current = null;
     sessionOverrideSystemRef.current = undefined;
     sessionEmbeddedContentRef.current = false;
+    setSessionTelegraph(undefined);
+    sessionTelegraphRef.current = undefined;
     setPendingProtocolSwitch(null);
     if (activeSessionKeyRef.current) {
       deleteSession(activeSessionKeyRef.current).catch(() => {});
@@ -1144,11 +1213,11 @@ export default function App() {
   );
 
   const handleRefreshProfileModels = useCallback(
-    async (profileId: string) => {
+    async (profileId: string, silent = false) => {
       const cur = settingsRef.current;
       const target = cur.profiles.find((p) => p.id === profileId);
       if (!target) return;
-      setRefreshingProfileId(profileId);
+      if (!silent) setRefreshingProfileId(profileId);
       try {
         let result: FetchModelsResult | undefined;
         try {
@@ -1166,11 +1235,16 @@ export default function App() {
         if (result.ok) {
           const models = Array.isArray(result.models) ? result.models : [];
           const latest = settingsRef.current;
-          const nextProfiles = latest.profiles.map((p) =>
-            p.id === profileId ? { ...p, availableModels: models } : p,
-          );
-          handleUpdateSettings({ ...latest, profiles: nextProfiles });
-          if (models.length > 0) {
+          const prevTarget = latest.profiles.find((p) => p.id === profileId);
+          const changed =
+            !prevTarget || JSON.stringify(prevTarget.availableModels || []) !== JSON.stringify(models);
+          if (changed) {
+            const nextProfiles = latest.profiles.map((p) =>
+              p.id === profileId ? { ...p, availableModels: models } : p,
+            );
+            handleUpdateSettings({ ...latest, profiles: nextProfiles });
+          }
+          if (!silent && models.length > 0) {
             pushToast(
               'success',
               localeRef.current === 'zh-CN'
@@ -1178,20 +1252,187 @@ export default function App() {
                 : `Updated ${target.name} models (${models.length})`,
             );
           }
-        } else {
+        } else if (!silent) {
           pushToast('error', t('获取模型列表失败', 'Failed to fetch models'), result.message);
         }
       } catch (err) {
-        pushToast(
-          'error',
-          t('获取模型列表失败', 'Failed to fetch models'),
-          err instanceof Error ? err.message : String(err),
-        );
+        if (!silent) {
+          pushToast(
+            'error',
+            t('获取模型列表失败', 'Failed to fetch models'),
+            err instanceof Error ? err.message : String(err),
+          );
+        }
       } finally {
-        setRefreshingProfileId(null);
+        if (!silent) setRefreshingProfileId(null);
       }
     },
-    [handleUpdateSettings, pushToast],
+    [handleUpdateSettings, pushToast, t],
+  );
+
+  // Silently auto-discover local Magpie when the user has no configured model yet (first-run onboarding)
+  const anyProfileConfigured = useMemo(
+    () => settings.profiles.some((p) => isProfileConfigured(p)),
+    [settings.profiles],
+  );
+  const hasAnyMagpieProfile = useMemo(
+    () => settings.profiles.some((p) => isMagpieProfile(p)),
+    [settings.profiles],
+  );
+  useEffect(() => {
+    if (!settingsLoaded || anyProfileConfigured || hasAnyMagpieProfile) return;
+    let cancelled = false;
+    let inFlight = false;
+    const runProbe = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        let res: MagpieProbeResult | undefined;
+        try {
+          res = (await chrome.runtime.sendMessage({
+            type: 'ZEPHYR_PROBE_MAGPIE',
+            includeModels: true,
+          })) as MagpieProbeResult | undefined;
+        } catch {
+          res = undefined;
+        }
+        if (!res || typeof res.ok !== 'boolean') {
+          res = await discoverLocalMagpie({ includeModels: true });
+        }
+        if (!cancelled && res.ok) {
+          setEmptyMagpieProbe(res);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+    runProbe();
+    const onFocus = () => {
+      if (!cancelled && !emptyMagpieProbe?.ok) {
+        runProbe();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [settingsLoaded, anyProfileConfigured, hasAnyMagpieProfile, emptyMagpieProbe?.ok]);
+
+  // Silently re-sync local Magpie models when returning focus/visibility to the extension
+  useEffect(() => {
+    if (!settingsLoaded || !hasAnyMagpieProfile) return;
+    let inFlight = false;
+    let lastSyncAt = 0;
+
+    const triggerSync = () => {
+      if (inFlight) return;
+      const now = Date.now();
+      if (now - lastSyncAt < 5_000) return;
+      const magpie = settingsRef.current.profiles.find((p) => isMagpieProfile(p));
+      if (!magpie) return;
+      inFlight = true;
+      lastSyncAt = now;
+      handleRefreshProfileModels(magpie.id, true).finally(() => {
+        inFlight = false;
+      });
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSync();
+      }
+    };
+
+    window.addEventListener('focus', triggerSync);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', triggerSync);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [settingsLoaded, hasAnyMagpieProfile, handleRefreshProfileModels]);
+
+  const handleQuickConnectMagpie = useCallback(
+    async (explicitInput?: string) => {
+      if (connectingEmptyMagpie) return;
+      const hasCustom = typeof explicitInput === 'string' && explicitInput.trim().length > 0;
+      const origin = hasCustom
+        ? normalizeMagpieOriginInput(explicitInput)
+        : emptyMagpieProbe?.origin || MAGPIE_DEFAULT_ORIGIN;
+      if (!origin) {
+        pushToast(
+          'error',
+          t('端口或地址格式无效', 'Invalid port or address'),
+          t('请输入有效端口号（如 3425）或完整地址', 'Enter a valid port (e.g. 3425) or URL'),
+        );
+        return;
+      }
+      setConnectingEmptyMagpie(true);
+      try {
+        let res: MagpieProbeResult | undefined =
+          !hasCustom && emptyMagpieProbe?.ok && Array.isArray(emptyMagpieProbe.models)
+            ? emptyMagpieProbe
+            : undefined;
+        if (!res) {
+          try {
+            res = (await chrome.runtime.sendMessage({
+              type: 'ZEPHYR_PROBE_MAGPIE',
+              origin,
+              includeModels: true,
+              explicitOnly: hasCustom,
+            })) as MagpieProbeResult | undefined;
+          } catch {
+            res = undefined;
+          }
+          if (!res || typeof res.ok !== 'boolean') {
+            res = hasCustom
+              ? await probeLocalMagpie({ origin, includeModels: true })
+              : await discoverLocalMagpie({ preferredOrigin: origin, includeModels: true });
+          }
+        }
+        if (!res.ok) {
+          pushToast(
+            'error',
+            t('未检测到本地 Magpie 网关', 'Local Magpie gateway not found'),
+            isZh
+              ? `未能连接到 ${origin}，请确认 Magpie 已启动且端口正确`
+              : `Could not reach ${origin}. Check that Magpie is running on this port.`,
+          );
+          return;
+        }
+        setEmptyMagpieProbe(res);
+        const latest = settingsRef.current;
+        const existing = latest.profiles.find((p) => isMagpieProfile(p));
+        const nextMagpie = buildMagpieProfile({
+          origin: res.origin,
+          models: res.models || [],
+          existing,
+        });
+        const nextProfiles = existing
+          ? latest.profiles.map((p) => (p.id === existing.id ? nextMagpie : p))
+          : [nextMagpie, ...latest.profiles];
+        handleUpdateSettings({
+          ...latest,
+          profiles: nextProfiles,
+          activeProfileId: nextMagpie.id,
+        });
+        setShowEmptyMagpiePort(false);
+        setEmptyMagpiePortInput('');
+        const count = nextMagpie.availableModels?.length || 0;
+        pushToast(
+          'success',
+          t('已连接本地 Magpie', 'Connected to local Magpie'),
+          count > 0
+            ? isZh
+              ? `已同步 ${count} 个模型，当前使用 ${nextMagpie.model}`
+              : `Synced ${count} models · using ${nextMagpie.model}`
+            : t('连接成功，请在 Magpie 中启用模型', 'Connected; enable models in Magpie'),
+        );
+      } finally {
+        setConnectingEmptyMagpie(false);
+      }
+    },
+    [connectingEmptyMagpie, emptyMagpieProbe, handleUpdateSettings, isZh, pushToast, t],
   );
 
   const handleChangeDisplayMode = useCallback(
@@ -1293,6 +1534,127 @@ export default function App() {
         .catch(() => pushToast('error', t('复制失败', 'Copy failed')));
     },
     [pushToast, t],
+  );
+
+  const publishableConversationCount = useMemo(
+    () =>
+      messages.filter(
+        (m) =>
+          (m.role === 'assistant' && m.status !== 'streaming' && m.status !== 'error' && m.content.trim()) ||
+          (m.role === 'user' && !m.hidden && m.content.trim()),
+      ).length,
+    [messages],
+  );
+
+  const telegraphTargetMessage = useMemo(
+    () => (telegraphTargetId ? messages.find((m) => m.id === telegraphTargetId) || null : null),
+    [messages, telegraphTargetId],
+  );
+
+  const handlePublishTelegraph = useCallback(
+    async (opts: {
+      scope: TelegraphPublishScope;
+      title: string;
+      authorName: string;
+      editPath?: string;
+    }): Promise<TelegraphPublishResult> => {
+      const targetMsg = telegraphTargetId
+        ? messagesRef.current.find((m) => m.id === telegraphTargetId)
+        : null;
+      if (opts.scope === 'message' && !targetMsg) {
+        return { ok: false, message: t('未找到要发布的消息', 'Target message not found') };
+      }
+
+      const {
+        buildTelegraphNodesForConversation,
+        buildTelegraphNodesForMessage,
+        publishToTelegraph,
+      } = await import('../../src/lib/telegraph');
+
+      const curSettings = settingsRef.current;
+      const nodes =
+        opts.scope === 'conversation'
+          ? buildTelegraphNodesForConversation({
+              messages: messagesRef.current,
+              pageContext: pageRef.current,
+              isZh: isZhRef.current,
+            })
+          : buildTelegraphNodesForMessage({
+              message: targetMsg!,
+              pageContext: pageRef.current,
+              isZh: isZhRef.current,
+            });
+
+      const request: TelegraphPublishRequest = {
+        title: opts.title,
+        content: nodes,
+        accessToken: curSettings.telegraph.accessToken || undefined,
+        authorName: opts.authorName || undefined,
+        authorUrl: curSettings.telegraph.authorUrl || undefined,
+        editPath: opts.editPath,
+      };
+
+      let result: TelegraphPublishResult | undefined;
+      try {
+        result = (await chrome.runtime.sendMessage({
+          type: 'ZEPHYR_PUBLISH_TELEGRAPH',
+          request,
+        })) as TelegraphPublishResult | undefined;
+      } catch {
+        result = undefined;
+      }
+      if (!result || typeof result.ok !== 'boolean') {
+        result = await publishToTelegraph(request);
+      }
+
+      if (result.ok && result.url && result.path) {
+        if (result.createdAccessToken) {
+          const latest = settingsRef.current;
+          if (!latest.telegraph.accessToken.trim()) {
+            handleUpdateSettings({
+              ...latest,
+              telegraph: {
+                ...latest.telegraph,
+                accessToken: result.createdAccessToken,
+                autoCreatedToken: true,
+              },
+            });
+          }
+        }
+
+        const publishInfo: TelegraphPublishInfo = {
+          url: result.url,
+          path: result.path,
+          title: opts.title,
+          scope: opts.scope,
+          publishedAt: Date.now(),
+        };
+
+        if (opts.scope === 'conversation') {
+          setSessionTelegraph(publishInfo);
+          sessionTelegraphRef.current = publishInfo;
+          persistCurrentSession(messagesRef.current, undefined, undefined, undefined, publishInfo);
+        } else if (targetMsg) {
+          const nextMessages = messagesRef.current.map((m) =>
+            m.id === targetMsg.id ? { ...m, telegraph: publishInfo } : m,
+          );
+          setMessages(nextMessages);
+          persistCurrentSession(nextMessages);
+        }
+
+        navigator.clipboard.writeText(result.url).catch(() => {});
+        pushToast(
+          'success',
+          opts.editPath
+            ? t('已更新 Telegra.ph 页面并复制链接', 'Updated Telegra.ph page & copied link')
+            : t('已发布到 Telegra.ph 并复制链接', 'Published to Telegra.ph & copied link'),
+          result.url.replace(/^https?:\/\//, ''),
+        );
+      }
+
+      return result;
+    },
+    [handleUpdateSettings, persistCurrentSession, pushToast, t, telegraphTargetId],
   );
 
   const handleFollowUpClick = useCallback(
@@ -1406,20 +1768,137 @@ export default function App() {
                     'Supports OpenAI (and compatible gateways / Ollama), Anthropic & Google Gemini. API keys stay locally in your browser.',
                   )}
                 </p>
+                {emptyMagpieProbe?.ok && (
+                  <div
+                    className="rounded-[10px] border p-2.5 space-y-2"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--accent-border)',
+                    }}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap text-[12px] font-semibold">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: 'var(--success)' }}
+                        />
+                        <span>{t('发现本地 Magpie，支持一键配置', 'Local Magpie Detected')}</span>
+                        {emptyMagpieProbe.version && (
+                          <span
+                            className="font-mono-tabular text-[10.5px] font-normal"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            v{emptyMagpieProbe.version}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="text-[11px] font-mono-tabular pl-3.5"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {emptyMagpieProbe.origin.replace(/^https?:\/\//, '')}
+                        {typeof emptyMagpieProbe.modelCount === 'number' &&
+                        emptyMagpieProbe.modelCount > 0
+                          ? isZh
+                            ? ` · 已就绪 ${emptyMagpieProbe.modelCount} 个模型`
+                            : ` · ${emptyMagpieProbe.modelCount} models ready`
+                          : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={connectingEmptyMagpie}
+                      onClick={() => handleQuickConnectMagpie()}
+                      className="fm-pressable w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-[9px] text-[12.5px] font-medium cursor-pointer hover:opacity-90 disabled:opacity-55"
+                      style={{
+                        backgroundColor: 'var(--btn-primary-bg)',
+                        color: 'var(--btn-primary-fg)',
+                      }}
+                    >
+                      <Plug strokeWidth={1.9} className="w-3.5 h-3.5" />
+                      <span>
+                        {connectingEmptyMagpie
+                          ? t('连接中...', 'Connecting...')
+                          : t('一键配置本地 Magpie（免填 Key）', 'One-Click Connect Magpie (No Key)')}
+                      </span>
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     setSettingsTab('providers');
                     setSettingsOpen(true);
                   }}
-                  className="fm-pressable w-full py-2 rounded-[9px] text-[12.5px] font-medium cursor-pointer hover:opacity-90"
-                  style={{
-                    backgroundColor: 'var(--btn-primary-bg)',
-                    color: 'var(--btn-primary-fg)',
-                  }}
+                  className={`fm-pressable w-full py-2 rounded-[9px] text-[12.5px] font-medium cursor-pointer ${
+                    emptyMagpieProbe?.ok
+                      ? 'border hover:bg-[var(--bg-subtle)]'
+                      : 'hover:opacity-90'
+                  }`}
+                  style={
+                    emptyMagpieProbe?.ok
+                      ? {
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-strong)',
+                          color: 'var(--text-primary)',
+                        }
+                      : {
+                          backgroundColor: 'var(--btn-primary-bg)',
+                          color: 'var(--btn-primary-fg)',
+                        }
+                  }
                 >
                   {t('前往配置协议与 API Key', 'Configure Provider & API Key')}
                 </button>
+                {!emptyMagpieProbe?.ok && !hasAnyMagpieProfile && (
+                  <div className="pt-0.5 space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowEmptyMagpiePort((v) => !v)}
+                      className="w-full text-center text-[11.5px] hover:underline cursor-pointer"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {t(
+                        '已运行 Magpie 但修改过端口？指定端口一键连接',
+                        'Running Magpie on a custom port? Connect by port',
+                      )}
+                    </button>
+                    {showEmptyMagpiePort && (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={emptyMagpiePortInput}
+                          onChange={(e) => setEmptyMagpiePortInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleQuickConnectMagpie(emptyMagpiePortInput || '3425');
+                            }
+                          }}
+                          placeholder={t('端口，如 8765', 'Port, e.g. 8765')}
+                          className="min-w-0 flex-1 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-mono-tabular outline-none focus:border-[var(--accent-border)]"
+                          style={{
+                            backgroundColor: 'var(--bg-canvas)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={connectingEmptyMagpie}
+                          onClick={() => handleQuickConnectMagpie(emptyMagpiePortInput || '3425')}
+                          className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[12px] font-medium shrink-0 hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-55"
+                          style={{
+                            borderColor: 'var(--border-strong)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <Plug strokeWidth={1.85} className="w-3.5 h-3.5" />
+                          <span>{connectingEmptyMagpie ? t('探测中...', 'Probing...') : t('连接', 'Connect')}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             ) : !pageContext?.restricted &&
               pageContext &&
@@ -1544,13 +2023,18 @@ export default function App() {
               message={msg}
               isFirstMessage={idx === 0}
               isVideo={isVideoPage}
+              videoKeyframesEnabled={settings.videoKeyframesEnabled}
+              tabId={pageContext?.tabId}
+              videoMeta={pageContext?.video}
               paragraphs={pageParagraphs}
               showThinkingTrace={settings.showThinkingTrace}
               onCiteClick={handleCiteClick}
               onSeekVideo={isVideoPage ? handleSeekVideo : undefined}
+              onSeekVideoCapture={isVideoPage ? handleSeekVideoCapture : undefined}
               onFollowUpClick={handleFollowUpClick}
               onRegenerate={handleRegenerate}
               onCopy={handleCopyText}
+              onShareTelegraph={(messageId) => setTelegraphTargetId(messageId)}
             />
           ))
         )}
@@ -1677,8 +2161,8 @@ export default function App() {
                 'info',
                 t('已开启联网搜索（需配置搜索引擎）', 'Web search enabled (setup needed)'),
                 t(
-                  '前往「设置 → 偏好」免费填入 Exa / Tavily Key，或切换支持原生联网的模型',
-                  'Add a free Exa / Tavily key in Settings → Preferences, or switch to a native-search model',
+                  '前往「设置 → 功能」免费填入 Exa / Tavily Key，或切换支持原生联网的模型',
+                  'Add a free Exa / Tavily key in Settings → Features, or switch to a native-search model',
                 ),
               );
             } else {
@@ -1700,6 +2184,27 @@ export default function App() {
         onSubmitText={(text) => runChatTurn({ userContent: text })}
         onTriggerPromptTemplate={(tpl) => runPromptTemplate(tpl)}
         onAbort={abortActiveStream}
+      />
+
+      {/* Telegra.ph Share / Publish Confirmation Modal */}
+      <TelegraphPublishModal
+        open={Boolean(telegraphTargetId && telegraphTargetMessage)}
+        defaultTitle={
+          telegraphTargetMessage?.telegraph?.title ||
+          pageContext?.title ||
+          t('Cirrel 网页总结', 'Cirrel Summary')
+        }
+        defaultAuthorName={settings.telegraph.authorName || 'Cirrel'}
+        hasMultipleTurns={publishableConversationCount > 1}
+        conversationCount={publishableConversationCount}
+        existingMessagePublish={telegraphTargetMessage?.telegraph}
+        existingConversationPublish={sessionTelegraph}
+        hasCustomToken={Boolean(
+          settings.telegraph.accessToken.trim() && !settings.telegraph.autoCreatedToken,
+        )}
+        onClose={() => setTelegraphTargetId(null)}
+        onPublish={handlePublishTelegraph}
+        onCopyUrl={handleCopyText}
       />
 
       {/* Layered Settings Drawer (lazy-loaded on first open) */}

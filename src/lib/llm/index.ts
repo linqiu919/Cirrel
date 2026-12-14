@@ -10,6 +10,24 @@ import { fetchGeminiModels, streamGemini, testGemini } from './gemini';
 import { fetchOpenAIModels, streamOpenAI, testOpenAI } from './openai';
 import { classifyHttpError, extractErrorMessage } from './sse';
 import { rt } from '../locale';
+import { extractMagpieOrigin, isMagpieProfile } from '../magpie';
+
+function formatNetworkFailureMessage(profile: ProviderProfile, rawMessage: string): string {
+  if (isMagpieProfile(profile)) {
+    const origin = extractMagpieOrigin(profile.baseUrl);
+    return rt(
+      `无法连接本地 Magpie 网关（${origin}），请确认 Magpie 已启动`,
+      `Could not reach local Magpie gateway (${origin}). Make sure Magpie is running.`,
+    );
+  }
+  return (
+    rawMessage ||
+    rt(
+      '网络请求失败，请检查 Base URL 或代理配置',
+      'Network request failed. Check Base URL or proxy settings.',
+    )
+  );
+}
 
 export async function streamLLM(
   payload: LLMRequestPayload,
@@ -39,12 +57,7 @@ export async function streamLLM(
     onEvent({
       type: 'error',
       code: 'NETWORK',
-      message:
-        msg ||
-        rt(
-          '网络请求失败，请检查 Base URL 或代理配置',
-          'Network request failed. Check Base URL or proxy settings.',
-        ),
+      message: formatNetworkFailureMessage(payload.profile, msg),
     });
   }
 }
@@ -98,7 +111,7 @@ export async function testProviderConnection(
       ok: false,
       latencyMs,
       code: 'NETWORK',
-      message: msg || rt('网络请求失败', 'Network request failed'),
+      message: formatNetworkFailureMessage(profile, msg),
     };
   } finally {
     clearTimeout(timer);

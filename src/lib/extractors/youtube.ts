@@ -28,6 +28,10 @@ export interface YouTubeMainWorldSnapshot {
   innertubeCaptionTracks?: YouTubeCaptionTrack[];
   /** Caption tracks read from the WEB playerResponse (often PoToken-gated; used as fallback) */
   captionTracks?: YouTubeCaptionTrack[];
+  /** Storyboard spec string from playerStoryboardSpecRenderer.spec for keyframe preview slicing */
+  storyboardSpec?: string;
+  /** Direct MP4 stream URL from streamingData (when available without cipher) for offscreen HD frames */
+  hdStreamUrl?: string;
   domTranscriptCues?: SubtitleCue[];
 }
 
@@ -299,6 +303,15 @@ interface InnerTubePlayerResponse {
       captionTracks?: YouTubeCaptionTrack[];
     };
   };
+  storyboards?: {
+    playerStoryboardSpecRenderer?: {
+      spec?: string;
+    };
+  };
+  streamingData?: {
+    formats?: Array<{ url?: string; mimeType?: string; width?: number; height?: number }>;
+    adaptiveFormats?: Array<{ url?: string; mimeType?: string; width?: number; height?: number }>;
+  };
 }
 
 interface InnerTubeClientSpec {
@@ -386,6 +399,8 @@ export async function extractYouTubeVideo(opts: {
   let author = snapshot?.author;
   let durationSec = snapshot?.durationSec;
   let description = snapshot?.description;
+  let storyboardSpec = snapshot?.storyboardSpec;
+  let hdStreamUrl = snapshot?.hdStreamUrl;
 
   const mergeDetails = (details?: InnerTubePlayerResponse['videoDetails']) => {
     if (!details) return;
@@ -439,6 +454,9 @@ export async function extractYouTubeVideo(opts: {
       const playerRes = await fetchInnerTubePlayer(videoId, client, deadline);
       if (!playerRes) continue;
       mergeDetails(playerRes.videoDetails);
+      if (!storyboardSpec && playerRes.storyboards?.playerStoryboardSpecRenderer?.spec) {
+        storyboardSpec = playerRes.storyboards.playerStoryboardSpecRenderer.spec;
+      }
       const tracks = playerRes.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
       if (tracks.length > 0) {
         sawAnyTrack = true;
@@ -474,6 +492,8 @@ export async function extractYouTubeVideo(opts: {
       video: {
         platform: 'youtube',
         videoId,
+        storyboardSpec,
+        hdStreamUrl,
         author,
         durationSec,
         subtitleSource,
@@ -503,6 +523,8 @@ export async function extractYouTubeVideo(opts: {
     video: {
       platform: 'youtube',
       videoId,
+      storyboardSpec,
+      hdStreamUrl,
       author,
       durationSec,
       subtitleSource: descFallback.paragraphs.length > 0 ? 'description' : 'none',

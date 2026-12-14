@@ -27,11 +27,15 @@ import baichuanColorUrl from '@lobehub/icons-static-svg/icons/baichuan-color.svg
 import openrouterColorUrl from '@lobehub/icons-static-svg/icons/openrouter-color.svg?url';
 import ollamaMonoUrl from '@lobehub/icons-static-svg/icons/ollama.svg?url';
 import groqMonoUrl from '@lobehub/icons-static-svg/icons/groq.svg?url';
+import magpieMonoUrl from '../assets/magpie.svg?url';
 
 interface ModelIconProps {
   model: string;
   protocol: LLMProtocol;
   profileName?: string;
+  providerKind?: 'magpie';
+  /** When true, pin managed gateway providers (e.g. Magpie) to their fixed brand icon */
+  preferProviderIcon?: boolean;
   className?: string;
 }
 
@@ -44,9 +48,15 @@ function resolveBrandIcon(
   model: string,
   protocol: LLMProtocol,
   profileName = '',
+  providerKind?: 'magpie',
+  preferProviderIcon = false,
 ): ResolvedIcon | null {
   const m = model.trim().toLowerCase();
   const hay = `${m} ${profileName.toLowerCase()}`;
+
+  if (preferProviderIcon && (providerKind === 'magpie' || profileName.toLowerCase().includes('magpie'))) {
+    return { url: magpieMonoUrl, mono: true };
+  }
 
   // Prioritize model ID specific brand matching before falling back to profileName / protocol
   if (m.includes('deepseek') || hay.includes('deepseek')) {
@@ -130,6 +140,9 @@ function resolveBrandIcon(
   if (hay.includes('groq')) {
     return { url: groqMonoUrl, mono: true };
   }
+  if (hay.includes('magpie') || providerKind === 'magpie') {
+    return { url: magpieMonoUrl, mono: true };
+  }
   if (hay.includes('openai')) {
     return { url: openaiMonoUrl, mono: true };
   }
@@ -146,9 +159,11 @@ export function ModelIcon({
   model,
   protocol,
   profileName,
+  providerKind,
+  preferProviderIcon = false,
   className = 'w-[18px] h-[18px] shrink-0',
 }: ModelIconProps) {
-  const resolved = resolveBrandIcon(model, protocol, profileName);
+  const resolved = resolveBrandIcon(model, protocol, profileName, providerKind, preferProviderIcon);
 
   if (!resolved) {
     return <Cpu className={className} style={{ color: 'var(--text-secondary)' }} />;

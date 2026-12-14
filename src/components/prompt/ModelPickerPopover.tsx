@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { m } from 'motion/react';
 import { Check, RefreshCw, Search, X } from 'lucide-react';
 import type { FetchedModelItem, LLMProtocol, ProviderProfile } from '../../types';
@@ -22,6 +23,7 @@ interface ModelPickerPopoverProps {
   onChangeSearch: (q: string) => void;
   onRefreshModels: (profileId: string) => Promise<void>;
   onSelectModel: (profileId: string, modelId: string) => void;
+  onClose?: () => void;
 }
 
 export function ModelPickerPopover({
@@ -34,8 +36,85 @@ export function ModelPickerPopover({
   onChangeSearch,
   onRefreshModels,
   onSelectModel,
+  onClose,
 }: ModelPickerPopoverProps) {
   const { isZh, t } = useI18n();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const hasQuery = modelSearch.trim().length > 0;
+
+  const visibleGroups = useMemo(
+    () => (hasQuery ? modelGroups.filter((g) => g.models.length > 0) : modelGroups),
+    [hasQuery, modelGroups],
+  );
+
+  const flatEntries = useMemo(() => {
+    const list: Array<{ profileId: string; modelId: string }> = [];
+    for (const g of visibleGroups) {
+      for (const item of g.models) {
+        list.push({ profileId: g.profile.id, modelId: item.id });
+      }
+    }
+    return list;
+  }, [visibleGroups]);
+
+  const [highlightIndex, setHighlightIndex] = useState(0);
+  const keyboardNavRef = useRef(false);
+
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, []);
+
+  useEffect(() => {
+    keyboardNavRef.current = false;
+    if (!hasQuery) {
+      const currentIdx = flatEntries.findIndex(
+        (e) => e.profileId === activeProfile.id && e.modelId === activeProfile.model,
+      );
+      setHighlightIndex(currentIdx >= 0 ? currentIdx : 0);
+    } else {
+      setHighlightIndex(0);
+    }
+  }, [hasQuery, modelSearch, flatEntries, activeProfile.id, activeProfile.model]);
+
+  useEffect(() => {
+    if (!keyboardNavRef.current) return;
+    keyboardNavRef.current = false;
+    itemRefs.current[highlightIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [highlightIndex]);
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (modelSearch) {
+        onChangeSearch('');
+      } else {
+        onClose?.();
+      }
+      return;
+    }
+    if (flatEntries.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      keyboardNavRef.current = true;
+      setHighlightIndex((i) => (i + 1) % flatEntries.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      keyboardNavRef.current = true;
+      setHighlightIndex((i) => (i - 1 + flatEntries.length) % flatEntries.length);
+    } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      const target = flatEntries[highlightIndex] ?? flatEntries[0];
+      if (target) onSelectModel(target.profileId, target.modelId);
+    }
+  };
+
+  itemRefs.current.length = flatEntries.length;
+  let flatCursor = 0;
 
   return (
     <m.div
@@ -44,34 +123,40 @@ export function ModelPickerPopover({
       initial="initial"
       animate="animate"
       exit="exit"
-      className="origin-bottom-left absolute bottom-full left-0 mb-2 w-[280px] max-w-full rounded-[12px] border overflow-hidden z-30"
+      className="origin-bottom-left absolute bottom-full left-0 mb-2 w-[288px] max-w-full rounded-[12px] border overflow-hidden z-30"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-strong)',
         boxShadow: 'var(--shadow-popover)',
       }}
     >
-      {totalAvailableModels > 6 && (
+      {totalAvailableModels > 0 && (
         <div
           className="flex items-center gap-2 px-2.5 py-2 border-b"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
           <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
           <input
+            ref={inputRef}
             type="text"
             value={modelSearch}
             onChange={(e) => onChangeSearch(e.target.value)}
+            onKeyDown={handleSearchKeyDown}
             placeholder={
               isZh
-                ? `搜索 ${totalAvailableModels} 个模型...`
-                : `Search ${totalAvailableModels} models...`
+                ? `模糊搜索 ${totalAvailableModels} 个模型（支持缩写）...`
+                : `Fuzzy search ${totalAvailableModels} models...`
             }
+            aria-label={t('模糊搜索模型', 'Fuzzy search models')}
             className="w-full bg-transparent text-[12.5px] outline-none placeholder:text-[var(--text-muted)]"
           />
           {modelSearch && (
             <button
               type="button"
-              onClick={() => onChangeSearch('')}
+              onClick={() => {
+                onChangeSearch('');
+                inputRef.current?.focus();
+              }}
               className="p-0.5 cursor-pointer"
               style={{ color: 'var(--text-muted)' }}
               aria-label={t('清空搜索', 'Clear search')}
@@ -93,8 +178,29 @@ export function ModelPickerPopover({
               'No models configured yet. Open Settings to add one.',
             )}
           </div>
+        ) : visibleGroups.length === 0 ? (
+          <div
+            className="px-3 py-5 text-center space-y-1.5"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            <div className="text-[12px]">
+              {isZh
+                ? `未找到匹配「${modelSearch.trim()}」的模型`
+                : `No models matching "${modelSearch.trim()}"`}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onChangeSearch('');
+                inputRef.current?.focus();
+              }}
+              className="text-[11.5px] underline underline-offset-2 hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              {t('清空搜索', 'Clear search')}
+            </button>
+          </div>
         ) : (
-          modelGroups.map(({ profile, models }) => {
+          visibleGroups.map(({ profile, models }) => {
             const isRefreshing = refreshingProfileId === profile.id;
             const isCrossProtocol = Boolean(
               conversationProtocol && profile.protocol !== conversationProtocol,
@@ -166,16 +272,26 @@ export function ModelPickerPopover({
                   </div>
                 ) : (
                   models.map((item) => {
+                    const entryIdx = flatCursor++;
                     const isCurrent =
                       profile.id === activeProfile.id && item.id === activeProfile.model;
+                    const isHighlighted = entryIdx === highlightIndex;
                     return (
                       <button
                         key={`${profile.id}-${item.id}`}
+                        ref={(el) => {
+                          itemRefs.current[entryIdx] = el;
+                        }}
                         type="button"
+                        onMouseEnter={() => setHighlightIndex(entryIdx)}
                         onClick={() => onSelectModel(profile.id, item.id)}
-                        className="w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 rounded-[8px] text-left hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
+                        className="w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 rounded-[8px] text-left cursor-pointer transition-colors"
                         style={{
-                          backgroundColor: isCurrent ? 'var(--accent-soft)' : 'transparent',
+                          backgroundColor: isHighlighted
+                            ? 'var(--bg-subtle)'
+                            : isCurrent
+                              ? 'var(--accent-soft)'
+                              : 'transparent',
                         }}
                       >
                         <div className="flex items-center gap-2.5 min-w-0 flex-1">

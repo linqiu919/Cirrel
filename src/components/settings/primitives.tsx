@@ -170,3 +170,66 @@ export function SecretInput({
     </div>
   );
 }
+
+/* ---------- Grouped settings section & row ---------- */
+
+interface SettingsGroupProps {
+  title: string;
+  icon?: ReactNode;
+  badge?: ReactNode;
+  children: ReactNode;
+}
+
+export function SettingsGroup({ title, icon, badge, children }: SettingsGroupProps) {
+  return (
+    <section className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 px-1">
+        <div
+          className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold tracking-wide"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          {icon}
+          <span>{title}</span>
+        </div>
+        {badge}
+      </div>
+      <div
+        className="rounded-[11px] border overflow-hidden divide-y divide-[var(--border-subtle)]"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-subtle)',
+        }}
+      >
+        {children}
+      </div>
+    </section>
+  );
+}
+
+interface SettingsToggleRowProps {
+  title: string;
+  description: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}
+
+export function SettingsToggleRow({
+  title,
+  description,
+  checked,
+  onChange,
+}: SettingsToggleRowProps) {
+  return (
+    <div className="px-3 py-2.5 flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+          {title}
+        </div>
+        <div className="text-[11px] leading-snug mt-0.5" style={{ color: 'var(--text-muted)' }}>
+          {description}
+        </div>
+      </div>
+      <Switch checked={checked} onChange={onChange} />
+    </div>
+  );
+}

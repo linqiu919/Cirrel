@@ -16,16 +16,29 @@ import {
   ExternalLink,
   ChevronDown,
   Info,
+  Share2,
 } from 'lucide-react';
-import type { ChatMessage, PageParagraph } from '../types';
+import type {
+  ChatMessage,
+  PageParagraph,
+  VideoFrameCaptureResult,
+  VideoMeta,
+} from '../types';
 import { extractDomain, sanitizeHttpUrl } from '../lib/webSearchRouting';
 import { rehypeLiteHighlight } from '../lib/rehypeLiteHighlight';
+import { remarkCjkEmphasis } from '../lib/remarkCjkEmphasis';
 import { extractFollowUps } from '../lib/prompts';
 import {
   hasIntelligentUIBlocks,
   parseMessageSegments,
   segmentsToCleanMarkdown,
 } from '../lib/iui';
+import {
+  buildVideoMarkdownParts,
+  hasVideoFrameMarkers,
+  stripVideoFramesToMarkdown,
+} from '../lib/videoKeyframes';
+import { computeMessageTokenSpeed, formatTokenSpeed } from '../lib/contextUsage';
 import { EASE_FUNCTIONAL, LIST_ITEM_VARIANTS, POPOVER_VARIANTS } from '../lib/motion';
 import { localizePromptNameById, useI18n } from '../lib/i18n';
 import { formatTimestamp, parseTimestampToSeconds } from '../lib/extractors/common';
@@ -33,18 +46,24 @@ import { PixelLoader } from './PixelLoader';
 import { PromptIcon } from './PromptIcon';
 import { ThinkingTrace } from './ThinkingTrace';
 import { IntelligentUIBlock } from './iui/IntelligentUIBlock';
+import { VideoFrameCard } from './VideoFrameCard';
 
 interface StreamingMessageProps {
   message: ChatMessage;
   isFirstMessage?: boolean;
   isVideo?: boolean;
+  videoKeyframesEnabled?: boolean;
+  tabId?: number;
+  videoMeta?: VideoMeta;
   paragraphs: PageParagraph[];
   showThinkingTrace: boolean;
   onCiteClick: (index: number, snippet?: string) => void;
   onSeekVideo?: (seconds: number) => void;
+  onSeekVideoCapture?: (seconds: number) => Promise<VideoFrameCaptureResult | null>;
   onFollowUpClick: (question: string) => void;
   onRegenerate: (messageId: string) => void;
   onCopy: (text: string) => void;
+  onShareTelegraph?: (messageId: string) => void;
 }
 
 function renderTextWithCitations(
@@ -241,7 +260,7 @@ function CodeBlock({
 }
 
 const REHYPE_PLUGINS = [rehypeLiteHighlight];
-const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS = [remarkGfm, remarkCjkEmphasis];
 
 function isOverviewHeading(children: React.ReactNode): boolean {
   return /^(概述|总览|导语|核心结论|overview|tl;?dr)$/i.test(extractTextContent(children).trim());
@@ -350,13 +369,18 @@ export const StreamingMessage = memo(function StreamingMessage({
   message,
   isFirstMessage = false,
   isVideo = false,
+  videoKeyframesEnabled = true,
+  tabId,
+  videoMeta,
   paragraphs,
   showThinkingTrace,
   onCiteClick,
   onSeekVideo,
+  onSeekVideoCapture,
   onFollowUpClick,
   onRegenerate,
   onCopy,
+  onShareTelegraph,
 }: StreamingMessageProps) {
   const { locale, isZh, t } = useI18n();
   const [copied, setCopied] = useState(false);
@@ -385,11 +409,46 @@ export const StreamingMessage = memo(function StreamingMessage({
     [message.role, cleanText],
   );
   const hasIUI = useMemo(() => hasIntelligentUIBlocks(segments), [segments]);
-  // Plain-markdown export is only needed for the plain view / copy; avoid re-deriving it per token
-  const plainMarkdown = useMemo(
-    () => (hasIUI && showPlainText ? segmentsToCleanMarkdown(segments) : cleanText),
-    [hasIUI, showPlainText, segments, cleanText],
+  const isStreaming = message.status === 'streaming';
+  const canAutoInjectFrames = Boolean(
+    isVideo &&
+      videoKeyframesEnabled &&
+      videoMeta &&
+      videoMeta.subtitleSource !== 'description' &&
+      videoMeta.subtitleSource !== 'none',
   );
+  const renderedMarkdownParts = useMemo(() => {
+    // Zero per-token allocation/scanning overhead while streaming
+    if (isStreaming || !isVideo || message.role !== 'assistant') return null;
+    const map = new Map<number, ReturnType<typeof buildVideoMarkdownParts>>();
+    // Track whether any markdown segment ends up containing frames
+    let totalFrames = 0;
+    segments.forEach((seg, idx) => {
+      if (seg.kind !== 'markdown') return;
+      const parts = buildVideoMarkdownParts(seg.content, {
+        isStreaming: false,
+        autoKeyframes: canAutoInjectFrames && totalFrames === 0,
+        paragraphMap,
+        durationSec: videoMeta?.durationSec,
+      });
+      totalFrames += parts.filter((p) => p.kind === 'frame').length;
+      map.set(idx, parts);
+    });
+    return { map, totalFrames };
+  }, [isStreaming, isVideo, message.role, segments, canAutoInjectFrames, paragraphMap, videoMeta?.durationSec]);
+
+  const hasExplicitFrames = useMemo(
+    () => Boolean(!isStreaming && isVideo && hasVideoFrameMarkers(cleanText)),
+    [isStreaming, isVideo, cleanText],
+  );
+  const hasFrames = hasExplicitFrames || Boolean(renderedMarkdownParts && renderedMarkdownParts.totalFrames > 0);
+  const hasRichView = hasIUI || hasFrames;
+  // Plain-markdown export is only needed for the plain view / copy; avoid re-deriving it per token
+  const plainMarkdown = useMemo(() => {
+    if (!showPlainText) return cleanText;
+    const base = hasIUI ? segmentsToCleanMarkdown(segments) : cleanText;
+    return hasExplicitFrames ? stripVideoFramesToMarkdown(base) : base;
+  }, [hasIUI, hasExplicitFrames, showPlainText, segments, cleanText]);
 
   if (message.hidden) {
     if (isFirstMessage) return null;
@@ -492,7 +551,6 @@ export const StreamingMessage = memo(function StreamingMessage({
     );
   }
 
-  const isStreaming = message.status === 'streaming';
   const isLoadingImages = Boolean(
     isStreaming && message.steps?.some((s) => s.id === 'step-images' && s.status === 'running'),
   );
@@ -513,15 +571,18 @@ export const StreamingMessage = memo(function StreamingMessage({
     cachedTokens && message.usage?.inputTokens && message.usage.inputTokens > 0
       ? Math.min(100, Math.round((cachedTokens / message.usage.inputTokens) * 100))
       : undefined;
+  const tokenSpeed = !isStreaming ? computeMessageTokenSpeed(message) : null;
   const hasTelemetry = Boolean(
     message.modelLabel ||
       totalTokens !== undefined ||
       cachedTokens !== undefined ||
-      message.durationMs !== undefined,
+      message.durationMs !== undefined ||
+      tokenSpeed,
   );
 
   const handleCopy = () => {
-    onCopy(hasIUI ? segmentsToCleanMarkdown(segments) : cleanText);
+    const base = hasIUI ? segmentsToCleanMarkdown(segments) : cleanText;
+    onCopy(hasExplicitFrames ? stripVideoFramesToMarkdown(base) : base);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1600);
   };
@@ -538,6 +599,41 @@ export const StreamingMessage = memo(function StreamingMessage({
       onSeekVideo={onSeekVideo}
     />
   );
+
+  const renderMarkdownWithVideoFrames = (md: string, segIdx: number, keyPrefix: string) => {
+    if (isStreaming) {
+      const displayMd =
+        isVideo && md.includes('[[')
+          ? buildVideoMarkdownParts(md, { isStreaming: true, autoKeyframes: false })
+              .map((p) => (p.kind === 'markdown' ? p.content : ''))
+              .join('')
+          : md;
+      return renderMarkdownBlock(displayMd, keyPrefix);
+    }
+    const parts = renderedMarkdownParts?.map.get(segIdx);
+    if (!parts || (parts.length === 1 && parts[0].kind === 'markdown')) {
+      return renderMarkdownBlock(parts?.[0]?.kind === 'markdown' ? parts[0].content : md, keyPrefix);
+    }
+    return (
+      <div key={keyPrefix} className="space-y-2">
+        {parts.map((part, pIdx) =>
+          part.kind === 'markdown' ? (
+            renderMarkdownBlock(part.content, `${keyPrefix}-md-${pIdx}`)
+          ) : (
+            <VideoFrameCard
+              key={`${keyPrefix}-frame-${part.frame.seconds}-${pIdx}`}
+              seconds={part.frame.seconds}
+              timestamp={part.frame.timestamp}
+              caption={part.frame.caption}
+              tabId={tabId}
+              videoMeta={videoMeta}
+              onSeekAndCapture={onSeekVideoCapture}
+            />
+          ),
+        )}
+      </div>
+    );
+  };
 
   return (
     <m.div
@@ -574,13 +670,13 @@ export const StreamingMessage = memo(function StreamingMessage({
       )}
 
       {cleanText && (
-        showPlainText && hasIUI ? (
+        showPlainText && hasRichView ? (
           renderMarkdownBlock(plainMarkdown, 'plain-md')
         ) : (
           <div className="space-y-3">
             {segments.map((seg, idx) =>
               seg.kind === 'markdown' ? (
-                renderMarkdownBlock(seg.content, `md-${idx}`)
+                renderMarkdownWithVideoFrames(seg.content, idx, `md-${idx}`)
               ) : (seg.isClosed || !isStreaming) && seg.widgets.length === 0 ? (
                 // Unparseable / unknown block: fall back to showing the raw payload rather than dropping it
                 seg.raw.trim() ? renderMarkdownBlock(`\`\`\`json\n${seg.raw.trim()}\n\`\`\``, `iui-raw-${idx}`) : null
@@ -782,7 +878,7 @@ export const StreamingMessage = memo(function StreamingMessage({
               <RotateCcw strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
               <span>{t('重试', 'Retry')}</span>
             </button>
-            {hasIUI && (
+            {hasRichView && (
               <button
                 type="button"
                 onClick={() => setShowPlainText((v) => !v)}
@@ -790,7 +886,9 @@ export const StreamingMessage = memo(function StreamingMessage({
                 style={{ color: 'var(--text-secondary)' }}
                 title={
                   showPlainText
-                    ? t('切回智能视图', 'Switch to Intelligent UI')
+                    ? hasIUI
+                      ? t('切回智能视图', 'Switch to Intelligent UI')
+                      : t('切回图文视图', 'Switch to visual view')
                     : t('切换为纯文本 Markdown', 'Switch to plain Markdown')
                 }
               >
@@ -800,6 +898,36 @@ export const StreamingMessage = memo(function StreamingMessage({
                   <FileText strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span>{showPlainText ? t('视图', 'View') : t('纯文本', 'Text')}</span>
+              </button>
+            )}
+            {cleanText && onShareTelegraph && (
+              <button
+                type="button"
+                onClick={() => onShareTelegraph(message.id)}
+                className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] whitespace-nowrap hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                style={{
+                  color: message.telegraph?.url ? 'var(--text-primary)' : 'var(--text-secondary)',
+                }}
+                title={
+                  message.telegraph?.url
+                    ? t(
+                        '已发布到 Telegra.ph，点击查看链接或更新内容',
+                        'Published on Telegra.ph — click to view link or update',
+                      )
+                    : t(
+                        '发布到 Telegra.ph 生成公开分享链接',
+                        'Publish to Telegra.ph for a public share link',
+                      )
+                }
+              >
+                <Share2 strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
+                <span>{message.telegraph?.url ? t('已分享', 'Shared') : t('分享', 'Share')}</span>
+                {message.telegraph?.url && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: 'var(--success)' }}
+                  />
+                )}
               </button>
             )}
           </div>
@@ -899,6 +1027,18 @@ export const StreamingMessage = memo(function StreamingMessage({
                         style={{ color: 'var(--text-primary)' }}
                       >
                         {(message.durationMs / 1000).toFixed(1)}s
+                      </span>
+                    </div>
+                  )}
+                  {tokenSpeed && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span style={{ color: 'var(--text-muted)' }}>{t('生成速度', 'Speed')}</span>
+                      <span
+                        className="font-mono-tabular font-medium"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {tokenSpeed.source === 'estimate' ? '~' : ''}
+                        {formatTokenSpeed(tokenSpeed.tokensPerSec)}
                       </span>
                     </div>
                   )}

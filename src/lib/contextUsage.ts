@@ -2,6 +2,12 @@ import type { ChatMessage, FetchedModelItem, LLMProtocol, PageContext } from '..
 import { INTELLIGENT_UI_SYSTEM_PROMPT } from './iui';
 import { getModelSpecRecommendation } from './modelSpecs';
 
+export interface TokenSpeedStats {
+  tokensPerSec: number;
+  source: 'api' | 'estimate';
+  streaming: boolean;
+}
+
 export interface ContextUsageStats {
   usedTokens: number;
   contextWindow: number;
@@ -14,6 +20,7 @@ export interface ContextUsageStats {
   systemTokens: number;
   draftTokens: number;
   messageCount: number;
+  lastTokenSpeed?: TokenSpeedStats;
 }
 
 /**
@@ -108,6 +115,45 @@ export function formatWindowLabel(tokens: number): string {
   return `${Math.round(tokens / 1000)}k`;
 }
 
+export function computeMessageTokenSpeed(
+  msg: ChatMessage,
+  now = Date.now(),
+): TokenSpeedStats | null {
+  if (msg.role !== 'assistant') return null;
+  const isStreaming = msg.status === 'streaming';
+  if (!isStreaming && msg.status !== 'done' && msg.status !== 'aborted') return null;
+
+  const elapsedMs = isStreaming
+    ? Math.max(0, now - msg.createdAt)
+    : typeof msg.durationMs === 'number'
+      ? msg.durationMs
+      : 0;
+  const minElapsedMs = isStreaming ? 300 : 100;
+  if (elapsedMs < minElapsedMs) return null;
+
+  const apiOut = msg.usage?.outputTokens;
+  let tokens = 0;
+  let source: 'api' | 'estimate' = 'estimate';
+  if (typeof apiOut === 'number' && apiOut > 0) {
+    tokens = apiOut;
+    source = 'api';
+  } else {
+    tokens = estimateTokens(msg.content) + (msg.thinking ? estimateTokens(msg.thinking) : 0);
+  }
+  if (tokens <= 0) return null;
+
+  const tokensPerSec = tokens / (elapsedMs / 1000);
+  if (!Number.isFinite(tokensPerSec) || tokensPerSec <= 0) return null;
+  return { tokensPerSec, source, streaming: isStreaming };
+}
+
+export function formatTokenSpeed(tokensPerSec: number): string {
+  if (tokensPerSec >= 100) {
+    return `${Math.round(tokensPerSec)} tok/s`;
+  }
+  return `${tokensPerSec.toFixed(1)} tok/s`;
+}
+
 export function computeContextUsage(params: {
   model: string;
   protocol: LLMProtocol;
@@ -185,6 +231,15 @@ export function computeContextUsage(params: {
   const ratio = Math.min(1, Math.max(0, rawRatio));
   const percent = rawRatio * 100;
 
+  let lastTokenSpeed: TokenSpeedStats | undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const speed = computeMessageTokenSpeed(messages[i]);
+    if (speed) {
+      lastTokenSpeed = speed;
+      break;
+    }
+  }
+
   return {
     usedTokens,
     contextWindow,
@@ -197,5 +252,6 @@ export function computeContextUsage(params: {
     systemTokens,
     draftTokens,
     messageCount: validMessages.length,
+    lastTokenSpeed,
   };
 }

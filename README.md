@@ -3,7 +3,7 @@
   <h1>Cirrel</h1>
   <p><strong>A gentle AI reading companion Chrome extension — distill webpages and converse effortlessly</strong></p>
   <p>
-    Web Search &amp; Fact-Checking · Multimodal Image Reading · Bilibili &amp; YouTube Video Summaries · OpenAI / Anthropic / Gemini · Intelligent UI · Clickable Citations
+    Local Magpie Gateway · Video HD Keyframes · Telegra.ph Publishing · Web Search &amp; Fact-Checking · Multimodal Image Reading · OpenAI / Anthropic / Gemini · Intelligent UI
   </p>
   <p>
     <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
@@ -53,23 +53,29 @@
   - Per-tab/URL LRU session caching with a non-intrusive tab-switch banner so switching pages never interrupts an active conversation.
 
 - **Web Search & Fact-Checking (Toggleable Anytime)**
-  - Enabled by default with a one-click 🌐 toggle in the composer bar and full controls in **Settings → Preferences**.
-  - Supports **BYOK AI Search** (**Exa** & **Tavily** free monthly tiers, triggered on follow-up questions to conserve quota) plus **native model search** (**DeepSeek** `deepseek_web_search`, **Gemini** `googleSearch`, **OpenRouter** `web`) with automatic 400 fallback.
+  - Enabled by default with a one-click 🌐 toggle in the composer bar and full controls in **Settings → Features**.
+  - Supports **BYOK AI Search** (**Exa** & **Tavily** free tiers, plus **Exa keyless MCP** fallback) and **native model search** (**DeepSeek** `deepseek_web_search`, **Gemini** `googleSearch`, **OpenRouter** `web`, **OpenAI Responses** `web_search`) with automatic fallback and final-round empty-response protection.
   - Displays collapsible **Web Sources** pills below replies so external references never crowd out the summary viewport.
 
-- **Bilibili & YouTube Video Summarization & Timestamp Seeking**
+- **Bilibili & YouTube Video Summaries, HD Keyframes & Timestamp Seeking**
   - Pure client-side transcript extraction with zero backend server: supports **Bilibili** (manual & AI captions with WBI signing, plus multi-part `?p=N` videos) and **YouTube** (`watch`, `shorts`, `live`, `embed` manual & auto-generated captions).
+  - **Visual Keyframe Summaries (Zero LLM Latency)**: Automatically interleaves 2–4 relevant video frames directly under matching summary points after streaming finishes — instant storyboard previews silently upgraded to 720px HD frames (offscreen MP4 / paused-player fallback), click to seek or open lightbox, stored in memory only.
   - Highlighted clickable seek pills (`▶ 08:12`) across summary citations, inline timestamps, Intelligent UI `Timeline` chapters, and the expandable top transcript preview — click any pill to jump the `<video>` player directly to that moment.
   - Automatic SPA navigation detection when switching videos or Bilibili parts, plus graceful title/description fallback (without wasting tokens on auto-summary) when captions are unavailable or require Bilibili sign-in.
+
+- **One-Click Telegra.ph Publishing**
+  - Publish any single summary or an entire multi-turn conversation to `telegra.ph` directly from the reply action bar — zero-config auto account creation out of the box, or link your own `@Telegraph` token & author profile in **Settings → Features**.
+  - Automatically converts Markdown, tables, and Intelligent UI widgets into clean Telegraph nodes, turns video `[mm:ss]` timestamps into direct jump links, appends source/web references, supports overwriting existing pages (`editPage`), and stays safely within the 64 KB limit.
 
 - **Intelligent UI (Declarative Visual Widgets)**
   - Mixes 7 narrow-width declarative components inline with streaming Markdown: **Metrics (`metrics`)**, **Tabs (`tabs`)**, **Filterable Table (`table`)**, **Timeline (`timeline`)**, **Pros & Cons (`proscons`)**, **Mini Chart (`chart`)**, and **Interactive Checklist (`checklist`)**.
   - One-click toggle between Intelligent UI and plain Markdown globally or per message; copying automatically exports clean, readable Markdown.
 
-- **Multi-Protocol & Modern Model Compatibility**
-  - Ships with a ready-to-use **DeepSeek** primary preset (OpenAI & Anthropic dual-protocol with auto-synced endpoints — just paste your API key), alongside **OpenAI**, **Anthropic Messages API**, **Google Gemini API**, and custom OpenAI-compatible gateways (OpenRouter, keyless local Ollama / vLLM, etc.).
-  - Built-in remote model list fetching, search, connection testing, manual **Deep Thinking** opt-in (off by default, with automatic fallback for mandatory-reasoning gateways), and clear HTTP 402 billing hints.
-  - Independent **Context Window** (auto-inferred up to 1M+ for 2026 models, or manual `128k / 200k / 512k / 1M` override) and **Max Output Tokens** (`8k / 16k / 32k / 64k`, default `16k`).
+- **Local Magpie Gateway & Multi-Protocol Compatibility**
+  - **Zero-Config Local Magpie Support**: Auto-discovers local Magpie gateways (default & custom ports) with one-click first-run onboarding, live online/version status, automatic silent model list syncing on focus/open, and keyless local attribution — completely independent of manual API Key profiles.
+  - Ships with a ready-to-use **DeepSeek** primary preset (OpenAI & Anthropic dual-protocol with auto-synced endpoints — just paste your API key), alongside **OpenAI** (Chat Completions & Responses API), **Anthropic Messages API**, **Google Gemini API**, and custom OpenAI-compatible gateways (OpenRouter, keyless local Ollama / vLLM, etc.).
+  - Always-available **fuzzy model search** (multi-word & abbreviation matching + keyboard navigation) in the composer switcher and settings, fixed-header/footer profile editor, remote model fetching, connection testing, manual **Deep Thinking** opt-in, and clear HTTP 402 billing hints.
+  - Independent **Context Window** (auto-inferred up to 1M+ for 2026 models, or manual `128k / 200k / 512k / 1M` override), **Max Output Tokens** (`8k / 16k / 32k / 64k`), and real-time **Token Speed (`tok/s`)** telemetry in the context ring and message stats.
   - Seamless mid-chat model switching within the same protocol, plus a safe reset confirmation when switching across protocols.
 
 - **Prompt Templates & `/slash` Workflow**
@@ -78,7 +84,7 @@
 
 - **Browser-Native Localization, Theme & Typography**
   - **Follows Browser Language**: Automatically detects Chrome's default UI language for both the extension interface (`Follow Browser / 简体中文 / English`) and initial summary output language (`简体中文`, `繁體中文`, `English`, `日本語`, `한국어`).
-  - **Follows Browser Dark/Light Mode**: Syncs live with system/browser color scheme (or manual lock) with 4 reading font sizes, `rehype-highlight` syntax-highlighted code blocks with 1-click copy, and a live **Context Usage Ring**.
+  - **Follows Browser Dark/Light Mode**: Syncs live with system/browser color scheme (or manual lock) with 4 reading font sizes, `rehype-highlight` syntax-highlighted code blocks with 1-click copy, CJK-friendly Markdown bold rendering, and a live **Context Usage Ring** with token speed (`tok/s`).
 
 - **Local-First & Private**
   - All API keys, model profiles, and chat sessions stay strictly inside your browser's `chrome.storage.local`. Requests go directly from the extension to your configured endpoints with no intermediary server.
@@ -129,9 +135,9 @@ Load the extension in Chrome:
 
 ### First-Time Model Setup
 
-1. Click the Cirrel icon in Chrome's toolbar (or press `Alt+Z` / `⌥ Z`) and open **Settings → Models**.
-2. Expand the top **DeepSeek** preset and paste your API Key to start right away, or expand **OpenAI / Anthropic / Gemini** (or click **Add Profile**) to configure another provider (leave Key blank for local Ollama / vLLM).
-3. Click **Fetch Models** to pick a model (or type a Model ID manually), click **Test Connection**, and **Save Profile**.
+1. Click the Cirrel icon in Chrome's toolbar (or press `Alt+Z` / `⌥ Z`). If a local **Magpie** gateway is running, click **Connect** directly on the home screen for zero-config setup.
+2. Otherwise open **Settings → Models**, edit the top **DeepSeek** preset and paste your API Key to start right away, or edit **OpenAI / Anthropic / Gemini** (or click **Add Profile**) to configure another provider (leave Key blank for local Ollama / vLLM).
+3. Click **Fetch Models** to pick a model (with fuzzy search) or type a Model ID manually, click **Test Connection**, and **Save Profile**.
 
 ---
 

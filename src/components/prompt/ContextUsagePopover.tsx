@@ -3,6 +3,7 @@ import type { ProviderProfile } from '../../types';
 import { PROTOCOL_META, formatTokenPreset } from '../../lib/defaults';
 import {
   formatCompactTokens,
+  formatTokenSpeed,
   formatWindowLabel,
   type ContextUsageStats,
 } from '../../lib/contextUsage';
@@ -149,6 +150,23 @@ export function ContextUsagePopover({
             {formatTokenPreset(effectiveMaxTokens)} tok
           </span>
         </div>
+
+        {contextUsage.lastTokenSpeed && (
+          <div className="flex items-center justify-between">
+            <span style={{ color: 'var(--text-muted)' }}>
+              {contextUsage.lastTokenSpeed.streaming
+                ? t('生成速度（实时）', 'Output speed (live)')
+                : t('生成速度', 'Output speed')}
+            </span>
+            <span
+              className="font-mono-tabular font-medium"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {contextUsage.lastTokenSpeed.source === 'estimate' ? '~' : ''}
+              {formatTokenSpeed(contextUsage.lastTokenSpeed.tokensPerSec)}
+            </span>
+          </div>
+        )}
       </div>
 
       <div

@@ -76,6 +76,10 @@ function normalizeStoredSettings(stored: Partial<AppSettings>): {
         ...DEFAULT_SETTINGS.webSearch,
         ...(stored.webSearch && typeof stored.webSearch === 'object' ? stored.webSearch : {}),
       },
+      telegraph: {
+        ...DEFAULT_SETTINGS.telegraph,
+        ...(stored.telegraph && typeof stored.telegraph === 'object' ? stored.telegraph : {}),
+      },
     },
     contextMaxCharsChanged: contextMaxChars !== stored.contextMaxChars,
   };
@@ -338,11 +342,16 @@ function compactSessionForStorage(session: TabSession): TabSession {
           .slice(0, 8)
       : undefined;
 
+    const compactVideo = compactPage.video
+      ? { ...compactPage.video, hdStreamUrl: undefined }
+      : undefined;
+
     compactPage = {
       ...compactPage,
       content: compactPage.content.slice(0, MAX_STORED_PAGE_CONTENT_CHARS),
       paragraphs: compactParagraphs,
       images: compactImages,
+      video: compactVideo,
     };
   }
 
