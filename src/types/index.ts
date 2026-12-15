@@ -68,6 +68,8 @@ export type TelegraphNode = string | TelegraphNodeElement;
 
 export interface TelegraphPublishRequest {
   title: string;
+  /** Optional short ASCII slug used at createPage time so the resulting URL stays compact, then replaced with `title` via editPage */
+  slugTitle?: string;
   content: TelegraphNode[];
   accessToken?: string;
   authorName?: string;

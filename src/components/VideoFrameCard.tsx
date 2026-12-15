@@ -301,7 +301,7 @@ export const VideoFrameCard = memo(function VideoFrameCard({
   return (
     <>
       <figure
-        className="my-2 max-w-[520px] rounded-[11px] border overflow-hidden group/frame"
+        className="my-2 mx-auto w-[90%] max-w-[468px] rounded-[11px] border overflow-hidden group/frame"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',

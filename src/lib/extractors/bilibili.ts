@@ -118,18 +118,18 @@ function md5(input: string): string {
     d = hh(d, a, b, c, words[k + 8], 11, 0x8771f681);
     c = hh(c, d, a, b, words[k + 11], 16, 0x6d9d6122);
     b = hh(b, c, d, a, words[k + 14], 23, 0xfde5380c);
-    a = hh(a, b, c, d, words[k], 4, 0xa4beea44);
-    d = hh(d, a, b, c, words[k + 3], 11, 0x4bdecfa9);
-    c = hh(c, d, a, b, words[k + 6], 16, 0xf6bb4b60);
-    b = hh(b, c, d, a, words[k + 9], 23, 0xbebfbc70);
-    a = hh(a, b, c, d, words[k + 12], 4, 0x289b7ec6);
-    d = hh(d, a, b, c, words[k + 15], 11, 0xeaa127fa);
-    c = hh(c, d, a, b, words[k + 2], 16, 0xd4ef3085);
-    b = hh(b, c, d, a, words[k + 5], 23, 0x04881d05);
-    a = hh(a, b, c, d, words[k + 8], 4, 0xd9d4d039);
-    d = hh(d, a, b, c, words[k + 11], 11, 0xe6db99e5);
-    c = hh(c, d, a, b, words[k + 14], 16, 0x1fa27cf8);
-    b = hh(b, c, d, a, words[k + 1], 23, 0xc4ac5665);
+    a = hh(a, b, c, d, words[k + 1], 4, 0xa4beea44);
+    d = hh(d, a, b, c, words[k + 4], 11, 0x4bdecfa9);
+    c = hh(c, d, a, b, words[k + 7], 16, 0xf6bb4b60);
+    b = hh(b, c, d, a, words[k + 10], 23, 0xbebfbc70);
+    a = hh(a, b, c, d, words[k + 13], 4, 0x289b7ec6);
+    d = hh(d, a, b, c, words[k], 11, 0xeaa127fa);
+    c = hh(c, d, a, b, words[k + 3], 16, 0xd4ef3085);
+    b = hh(b, c, d, a, words[k + 6], 23, 0x04881d05);
+    a = hh(a, b, c, d, words[k + 9], 4, 0xd9d4d039);
+    d = hh(d, a, b, c, words[k + 12], 11, 0xe6db99e5);
+    c = hh(c, d, a, b, words[k + 15], 16, 0x1fa27cf8);
+    b = hh(b, c, d, a, words[k + 2], 23, 0xc4ac5665);
 
     a = ii(a, b, c, d, words[k], 6, 0xf4292244);
     d = ii(d, a, b, c, words[k + 7], 10, 0x432aff97);
@@ -188,11 +188,11 @@ export function parseBilibiliUrl(rawUrl: string): BilibiliVideoRef | null {
   }
 }
 
-async function getWbiKeys(): Promise<{ mixinKey: string; isLogin: boolean }> {
+async function getWbiKeys(forceRefresh = false): Promise<{ mixinKey: string; isLogin: boolean }> {
   const now = Date.now();
   // Use a short TTL when logged out so logging into Bilibili and retrying works immediately
   const ttlMs = cachedWbi?.isLogin ? 20 * 60 * 1000 : 30 * 1000;
-  if (cachedWbi && now - cachedWbi.fetchedAt < ttlMs) {
+  if (!forceRefresh && cachedWbi && now - cachedWbi.fetchedAt < ttlMs) {
     return { mixinKey: cachedWbi.mixinKey, isLogin: cachedWbi.isLogin };
   }
 
@@ -202,7 +202,8 @@ async function getWbiKeys(): Promise<{ mixinKey: string; isLogin: boolean }> {
     8000,
   );
   if (!res.ok) {
-    return { mixinKey: cachedWbi?.mixinKey || '', isLogin: false };
+    if (forceRefresh) cachedWbi = null;
+    return { mixinKey: forceRefresh ? '' : cachedWbi?.mixinKey || '', isLogin: false };
   }
   const json = (await res.json()) as {
     data?: {
@@ -230,7 +231,7 @@ async function getWbiKeys(): Promise<{ mixinKey: string; isLogin: boolean }> {
 function signWbiParams(
   params: Record<string, string | number>,
   mixinKey: string,
-): URLSearchParams {
+): string {
   const wts = Math.floor(Date.now() / 1000);
   const merged: Record<string, string> = {};
   for (const [k, v] of Object.entries({ ...params, wts })) {
@@ -241,21 +242,74 @@ function signWbiParams(
     .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(merged[k])}`)
     .join('&');
   const wRid = md5(query + mixinKey);
-
-  const out = new URLSearchParams();
-  for (const k of sortedKeys) {
-    out.set(k, merged[k]);
-  }
-  out.set('w_rid', wRid);
-  return out;
+  return `${query}&w_rid=${wRid}`;
 }
 
 interface BiliSubtitleTrack {
+  id?: number;
+  id_str?: string;
   lan?: string;
   lan_doc?: string;
   subtitle_url?: string;
   ai_type?: number;
   ai_status?: number;
+}
+
+const TRUSTED_BILI_SUBTITLE_HOST_RE = /(^|\.)(hdslb\.com|bilibili\.com|biliapi\.net)$/i;
+
+function normalizeBiliSubtitleUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed === '/') return null;
+  const candidate = trimmed.startsWith('//')
+    ? `https:${trimmed}`
+    : trimmed.startsWith('http://')
+      ? trimmed.replace(/^http:\/\//i, 'https://')
+      : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:') return null;
+    if (!TRUSTED_BILI_SUBTITLE_HOST_RE.test(parsed.hostname)) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verify that a Bilibili subtitle track URL is valid and, when it embeds an AI subtitle
+ * `<aid><cid><32-hex>` identifier in `/bfs/ai_subtitle/prod/`, strictly belongs to the
+ * current video's `aid` + `cid` (fail-closed guard against cross-video subtitle poisoning).
+ */
+function isTrustedBiliSubtitleTrack(
+  track: BiliSubtitleTrack | null | undefined,
+  aid?: number,
+  cid?: number,
+): boolean {
+  if (!track?.subtitle_url) return false;
+  const normalized = normalizeBiliSubtitleUrl(track.subtitle_url);
+  if (!normalized) return false;
+
+  if (aid && cid) {
+    try {
+      const { pathname } = new URL(normalized);
+      const aiMatch = pathname.match(/\/bfs\/ai_subtitle\/prod\/([0-9a-f]+)(?:\.[a-z0-9]+)?$/i);
+      if (aiMatch) {
+        const token = aiMatch[1];
+        const expectedId = `${aid}${cid}`;
+        // Avoid mistaking a bare 40-char SHA-1 hash for `<8-digit-id><32-hex>` when aid+cid isn't 8 digits
+        if (token.length > 32 && !(token.length === 40 && expectedId.length !== 8)) {
+          const idPrefix = token.slice(0, token.length - 32);
+          if (/^\d{6,}$/.test(idPrefix) && idPrefix !== expectedId) {
+            return false;
+          }
+        }
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function isAiTrack(track: BiliSubtitleTrack): boolean {
@@ -281,7 +335,13 @@ function rankBiliTrack(track: BiliSubtitleTrack): number {
 function pickBestBiliTrack(tracks: BiliSubtitleTrack[]): BiliSubtitleTrack | null {
   const usable = tracks.filter((t) => Boolean(t?.subtitle_url && t.subtitle_url.trim()));
   if (usable.length === 0) return null;
-  usable.sort((a, b) => rankBiliTrack(a) - rankBiliTrack(b));
+  usable.sort((a, b) => {
+    const rankDiff = rankBiliTrack(a) - rankBiliTrack(b);
+    if (rankDiff !== 0) return rankDiff;
+    const lanDiff = (a.lan || '').localeCompare(b.lan || '');
+    if (lanDiff !== 0) return lanDiff;
+    return String(a.id_str ?? a.id ?? '').localeCompare(String(b.id_str ?? b.id ?? ''));
+  });
   return usable[0];
 }
 
@@ -304,98 +364,131 @@ interface BiliViewData {
   };
 }
 
+interface BiliPlayerV2Response {
+  code?: number;
+  data?: {
+    aid?: number;
+    cid?: number;
+    bvid?: string;
+    need_login_subtitle?: boolean;
+    subtitle?: { subtitles?: BiliSubtitleTrack[] };
+  };
+}
+
+interface BiliSubtitleFetchOutcome {
+  tracks: BiliSubtitleTrack[];
+  failed: boolean;
+  needLoginSubtitle?: boolean;
+}
+
 async function fetchBiliSubtitleTracks(
   aid: number,
   cid: number,
   bvid: string | undefined,
   mixinKey: string,
-): Promise<BiliSubtitleTrack[]> {
-  // Primary: /x/player/wbi/v2 (WBI-signed)
-  if (mixinKey.length === 32) {
-    try {
-      const qs = signWbiParams({ aid, cid }, mixinKey);
-      const res = await fetchWithTimeout(
-        `https://api.bilibili.com/x/player/wbi/v2?${qs.toString()}`,
-        { credentials: 'include' },
-        8000,
-      );
-      if (res.ok) {
-        const json = (await res.json()) as {
-          code?: number;
-          data?: { subtitle?: { subtitles?: BiliSubtitleTrack[] } };
-        };
-        const list = json?.data?.subtitle?.subtitles;
-        if (Array.isArray(list) && list.some((t) => Boolean(t?.subtitle_url))) {
-          return list;
-        }
-      }
-    } catch {
-      // fall through to secondary endpoints
+): Promise<BiliSubtitleFetchOutcome> {
+  // Always use WBI-signed /x/player/wbi/v2 with strict identity + URL ownership validation.
+  // Unsigned /x/player/v2 is intentionally NOT used as fallback because Bilibili's anti-scraping
+  // downgrade may silently return HTTP 200 with subtitles from unrelated random videos.
+  const requestSignedTracks = async (
+    key: string,
+  ): Promise<BiliSubtitleFetchOutcome & { shouldRetryWithFreshKey: boolean }> => {
+    if (key.length !== 32) {
+      return { tracks: [], failed: true, shouldRetryWithFreshKey: true };
     }
-  }
-
-  // Fallback 1: /x/player/v2 (legacy unsigned)
-  try {
-    const query = bvid
-      ? `bvid=${encodeURIComponent(bvid)}&cid=${cid}`
-      : `aid=${aid}&cid=${cid}`;
+    const params: Record<string, string | number> = {
+      aid,
+      cid,
+      isGaiaAvoided: 'false',
+      web_location: 1315873,
+    };
+    if (bvid) {
+      params.bvid = bvid;
+    }
+    const qs = signWbiParams(params, key);
     const res = await fetchWithTimeout(
-      `https://api.bilibili.com/x/player/v2?${query}`,
+      `https://api.bilibili.com/x/player/wbi/v2?${qs}`,
       { credentials: 'include' },
       8000,
     );
-    if (res.ok) {
-      const json = (await res.json()) as {
-        data?: { subtitle?: { subtitles?: BiliSubtitleTrack[] } };
-      };
-      const list = json?.data?.subtitle?.subtitles;
-      if (Array.isArray(list) && list.some((t) => Boolean(t?.subtitle_url))) {
-        return list;
-      }
+    if (res.status === 412) {
+      return { tracks: [], failed: true, shouldRetryWithFreshKey: true };
     }
-  } catch {
-    // fall through
-  }
+    if (!res.ok) {
+      return { tracks: [], failed: true, shouldRetryWithFreshKey: false };
+    }
+    const json = (await res.json()) as BiliPlayerV2Response;
+    if (json?.code === -352 || json?.code === -403 || json?.code === -400) {
+      return { tracks: [], failed: true, shouldRetryWithFreshKey: true };
+    }
+    if (json?.code !== 0 || !json.data) {
+      return { tracks: [], failed: true, shouldRetryWithFreshKey: false };
+    }
 
-  // Fallback 2: /x/v2/subtitle/web/view (no WBI needed)
+    // Identity check: reject response if Bilibili returned metadata for another video/part
+    const respAid = json.data.aid;
+    const respCid = json.data.cid;
+    const respBvid = json.data.bvid;
+    if (
+      (typeof respAid === 'number' && respAid !== aid) ||
+      (typeof respCid === 'number' && respCid !== cid) ||
+      (bvid && respBvid && respBvid.toLowerCase() !== bvid.toLowerCase())
+    ) {
+      return { tracks: [], failed: true, shouldRetryWithFreshKey: false };
+    }
+
+    const needLoginSubtitle =
+      typeof json.data.need_login_subtitle === 'boolean'
+        ? json.data.need_login_subtitle
+        : undefined;
+    const list = json.data.subtitle?.subtitles;
+    if (!Array.isArray(list)) {
+      return { tracks: [], failed: false, needLoginSubtitle, shouldRetryWithFreshKey: false };
+    }
+    const nonEmptyCount = list.filter((t) => Boolean(t?.subtitle_url && t.subtitle_url.trim())).length;
+    const trusted = list.filter((t) => isTrustedBiliSubtitleTrack(t, aid, cid));
+    // If Bilibili returned non-empty subtitle URLs but all failed ownership validation, surface fetch_failed
+    const rejectedAll = nonEmptyCount > 0 && trusted.length === 0;
+    return {
+      tracks: trusted,
+      failed: rejectedAll,
+      needLoginSubtitle,
+      shouldRetryWithFreshKey: false,
+    };
+  };
+
   try {
-    const qs = new URLSearchParams({
-      oid: String(cid),
-      pid: String(aid),
-      type: '1',
-      context_ext: JSON.stringify({ video_type: 1 }),
-      cur_production_type: '0',
-    });
-    const res = await fetchWithTimeout(
-      `https://api.bilibili.com/x/v2/subtitle/web/view?${qs.toString()}`,
-      { credentials: 'include' },
-      8000,
-    );
-    if (res.ok) {
-      const json = (await res.json()) as {
-        data?: {
-          subtitles?: BiliSubtitleTrack[];
-          subtitle?: { subtitles?: BiliSubtitleTrack[] };
+    const first = await requestSignedTracks(mixinKey);
+    if (first.tracks.length > 0) {
+      return { tracks: first.tracks, failed: false, needLoginSubtitle: first.needLoginSubtitle };
+    }
+    if (first.shouldRetryWithFreshKey) {
+      const refreshed = await getWbiKeys(true);
+      if (refreshed.mixinKey.length === 32 && refreshed.mixinKey !== mixinKey) {
+        const second = await requestSignedTracks(refreshed.mixinKey);
+        return {
+          tracks: second.tracks,
+          failed: second.failed,
+          needLoginSubtitle: second.needLoginSubtitle,
         };
-      };
-      const list = json?.data?.subtitles || json?.data?.subtitle?.subtitles;
-      if (Array.isArray(list) && list.some((t) => Boolean(t?.subtitle_url))) {
-        return list;
       }
     }
+    return {
+      tracks: first.tracks,
+      failed: first.failed,
+      needLoginSubtitle: first.needLoginSubtitle,
+    };
   } catch {
-    // ignore
+    // Fail closed and let extractBilibiliVideo fall back to description metadata
+    return { tracks: [], failed: true };
   }
-
-  return [];
 }
 
 async function fetchBiliSubtitleCues(subtitleUrl: string): Promise<SubtitleCue[]> {
-  const normalized = subtitleUrl.startsWith('//')
-    ? `https:${subtitleUrl}`
-    : subtitleUrl.startsWith('http://')
-      ? subtitleUrl.replace(/^http:\/\//i, 'https://')
-      : subtitleUrl;
+  const normalized = normalizeBiliSubtitleUrl(subtitleUrl);
+  if (!normalized) {
+    throw new Error('Untrusted or invalid Bilibili subtitle URL');
+  }
 
   const res = await fetchWithTimeout(normalized, {}, 8000);
   if (!res.ok) {
@@ -481,7 +574,7 @@ export async function fetchBilibiliMp4StreamUrl(
       if (wbi.mixinKey.length === 32) {
         const qs = signWbiParams(baseParams, wbi.mixinKey);
         const res = await fetchWithTimeout(
-          `https://api.bilibili.com/x/player/wbi/playurl?${qs.toString()}`,
+          `https://api.bilibili.com/x/player/wbi/playurl?${qs}`,
           { credentials: 'include' },
           8000,
         );
@@ -588,15 +681,20 @@ export async function extractBilibiliVideo(
   const durationSec = activePart?.duration ?? viewData?.duration;
 
   let tracks: BiliSubtitleTrack[] = [];
+  let trackLookupFailed = false;
+  let needLoginSubtitle: boolean | undefined;
   if (aid && cid) {
-    tracks = await fetchBiliSubtitleTracks(aid, cid, bvid, mixinKey);
+    const outcome = await fetchBiliSubtitleTracks(aid, cid, bvid, mixinKey);
+    tracks = outcome.tracks;
+    trackLookupFailed = outcome.failed;
+    needLoginSubtitle = outcome.needLoginSubtitle;
   }
   if (tracks.length === 0 && Array.isArray(viewData?.subtitle?.list)) {
-    tracks = viewData.subtitle.list;
+    tracks = viewData.subtitle.list.filter((t) => isTrustedBiliSubtitleTrack(t, aid, cid));
   }
 
   const chosen = pickBestBiliTrack(tracks);
-  let subtitleFetchFailed = false;
+  let subtitleFetchFailed = trackLookupFailed;
   if (chosen?.subtitle_url) {
     try {
       const cues = await fetchBiliSubtitleCues(chosen.subtitle_url);
@@ -647,11 +745,16 @@ export async function extractBilibiliVideo(
   }
 
   const descFallback = buildDescriptionFallback(viewData?.desc, extraLines, maxChars);
-  const issue = subtitleFetchFailed
-    ? 'fetch_failed'
-    : !isLogin
+  const issue =
+    needLoginSubtitle === true
       ? 'login_required'
-      : 'no_subtitles';
+      : subtitleFetchFailed
+        ? 'fetch_failed'
+        : needLoginSubtitle === false
+          ? 'no_subtitles'
+          : !isLogin
+            ? 'login_required'
+            : 'no_subtitles';
 
   return {
     url,

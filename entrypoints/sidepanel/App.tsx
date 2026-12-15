@@ -1568,6 +1568,7 @@ export default function App() {
       const {
         buildTelegraphNodesForConversation,
         buildTelegraphNodesForMessage,
+        buildTelegraphSlugTitle,
         publishToTelegraph,
       } = await import('../../src/lib/telegraph');
 
@@ -1587,6 +1588,7 @@ export default function App() {
 
       const request: TelegraphPublishRequest = {
         title: opts.title,
+        slugTitle: buildTelegraphSlugTitle(pageRef.current),
         content: nodes,
         accessToken: curSettings.telegraph.accessToken || undefined,
         authorName: opts.authorName || undefined,

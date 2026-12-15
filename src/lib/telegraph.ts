@@ -15,7 +15,7 @@ import { hasVideoFrameMarkers, stripVideoFramesToMarkdown } from './videoKeyfram
 import { extractDomain, mergeWebSources, sanitizeHttpUrl } from './webSearchRouting';
 
 const TELEGRAPH_API_BASE = 'https://api.telegra.ph';
-const TELEGRAPH_TIMEOUT_MS = 12_000;
+const TELEGRAPH_TIMEOUT_MS = 18_000;
 /** Official Telegraph content limit is 64 KB (UTF-8 JSON bytes); leave headroom for truncation note. */
 const TELEGRAPH_MAX_CONTENT_BYTES = 60_000;
 
@@ -27,6 +27,26 @@ const utf8Encoder = new TextEncoder();
 
 function measureUtf8Bytes(str: string): number {
   return utf8Encoder.encode(str).length;
+}
+
+/**
+ * Build a compact ASCII slug for video summaries (Bilibili BV/av ID or YouTube `yt-<id>`)
+ * so Telegra.ph generates a clean short URL instead of a long percent-encoded CJK path.
+ */
+export function buildTelegraphSlugTitle(page: PageContext | null): string | undefined {
+  if (!page || page.contentType !== 'video' || !page.video?.videoId) return undefined;
+  const rawId = page.video.videoId.trim().replace(/[^A-Za-z0-9_-]+/g, '');
+  if (!rawId) return undefined;
+
+  if (page.video.platform === 'bilibili') {
+    const partMatch = page.video.partLabel?.match(/^P(\d+)\b/i);
+    const partSuffix = partMatch && Number(partMatch[1]) > 1 ? `-P${partMatch[1]}` : '';
+    return `${rawId}${partSuffix}`;
+  }
+  if (page.video.platform === 'youtube') {
+    return `yt-${rawId}`;
+  }
+  return undefined;
 }
 
 /**
@@ -803,9 +823,16 @@ export async function publishToTelegraph(
       }
     }
 
+    const cleanSlug = (req.slugTitle || '')
+      .trim()
+      .replace(/[^A-Za-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64);
+    const shouldUseShortSlug = Boolean(cleanSlug && cleanSlug !== title);
+
     const created = await callTelegraphApi<{ url?: string; path?: string }>(
       'createPage',
-      pagePayload,
+      shouldUseShortSlug ? { ...pagePayload, title: cleanSlug } : pagePayload,
       ctrl.signal,
     );
     if (!created.ok || !created.result.url || !created.result.path) {
@@ -815,7 +842,28 @@ export async function publishToTelegraph(
       };
     }
 
-    const safeUrl = sanitizeHttpUrl(created.result.url);
+    let finalUrl = created.result.url;
+    let finalPath = created.result.path;
+
+    // Immediately restore the real display title while keeping the compact ASCII URL path.
+    // Guarded with its own try/catch so a transient timeout never discards the already-created page or token.
+    if (shouldUseShortSlug) {
+      try {
+        const restored = await callTelegraphApi<{ url?: string; path?: string }>(
+          `editPage/${encodeURIComponent(finalPath)}`,
+          pagePayload,
+          ctrl.signal,
+        );
+        if (restored.ok && restored.result.url && restored.result.path) {
+          finalUrl = restored.result.url;
+          finalPath = restored.result.path;
+        }
+      } catch {
+        // Keep the already-published short-slug page (which already carries the full summary content)
+      }
+    }
+
+    const safeUrl = sanitizeHttpUrl(finalUrl);
     if (!safeUrl) {
       return { ok: false, message: rt('返回了无效的页面链接', 'Invalid page URL returned') };
     }
@@ -823,7 +871,7 @@ export async function publishToTelegraph(
     return {
       ok: true,
       url: safeUrl,
-      path: created.result.path,
+      path: finalPath,
       ...(createdAccessToken ? { createdAccessToken } : {}),
     };
   } catch (err) {
@@ -831,8 +879,8 @@ export async function publishToTelegraph(
       return {
         ok: false,
         message: rt(
-          '连接 telegra.ph 超时（12s），请检查网络或代理设置',
-          'Timed out connecting to telegra.ph (12s). Check your network or proxy.',
+          '连接 telegra.ph 超时（18s），请检查网络或代理设置',
+          'Timed out connecting to telegra.ph (18s). Check your network or proxy.',
         ),
       };
     }
