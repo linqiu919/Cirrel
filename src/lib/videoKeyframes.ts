@@ -154,6 +154,58 @@ function findInsertionLineAfterSubItems(lines: string[], lineIdx: number): numbe
   return target;
 }
 
+function isMarkdownTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|') || !trimmed.includes('-')) return false;
+  const cells = trimmed
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim());
+  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+/**
+ * Mark lines belonging to Markdown GFM tables so keyframe cards are never inserted mid-table
+ * (splitting a table would orphan the lower rows without a header/separator).
+ */
+function buildTableLineMask(lines: string[]): boolean[] {
+  const mask = new Array<boolean>(lines.length).fill(false);
+  let inCodeFence = false;
+  let i = 0;
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inCodeFence = !inCodeFence;
+      i++;
+      continue;
+    }
+    if (inCodeFence) {
+      i++;
+      continue;
+    }
+    if (trimmed.includes('|') && i + 1 < lines.length && isMarkdownTableSeparator(lines[i + 1])) {
+      mask[i] = true;
+      mask[i + 1] = true;
+      i += 2;
+      while (i < lines.length) {
+        const row = lines[i].trim();
+        if (!row || !row.includes('|') || /^#{1,6}\s|^(`{3,}|~{3,})/.test(row)) break;
+        mask[i] = true;
+        i++;
+      }
+      continue;
+    }
+    if (/^\|.+\|$/.test(trimmed)) {
+      mask[i] = true;
+    }
+    i++;
+  }
+
+  return mask;
+}
+
 /**
  * Automatically pick 2-4 well-spaced key points from finished video summary Markdown using the
  * model's own `[n]` / `[mm:ss]` citations — zero extra LLM prompt/output latency, and every frame
@@ -165,6 +217,7 @@ function injectAutoFramesIntoMarkdown(
   durationSec?: number,
 ): MarkdownFramePart[] {
   const lines = md.split('\n');
+  const tableMask = buildTableLineMask(lines);
   interface Candidate {
     lineIdx: number;
     seconds: number;
@@ -183,7 +236,7 @@ function injectAutoFramesIntoMarkdown(
       inCodeFence = !inCodeFence;
       continue;
     }
-    if (inCodeFence || !trimmed) continue;
+    if (inCodeFence || tableMask[i] || !trimmed) continue;
 
     if (/^#{1,6}\s/.test(trimmed)) {
       inOverviewSection = OVERVIEW_HEADING_RE.test(trimmed);
@@ -311,6 +364,7 @@ function relocateTrailingClusteredFrames(
   if (anchorPart.kind !== 'markdown') return parts;
 
   const lines = anchorPart.content.split('\n');
+  const tableMask = buildTableLineMask(lines);
   const lineAnchors: Array<{ lineIdx: number; times: number[] }> = [];
   let inCodeFence = false;
   for (let i = 0; i < lines.length; i++) {
@@ -319,7 +373,7 @@ function relocateTrailingClusteredFrames(
       inCodeFence = !inCodeFence;
       continue;
     }
-    if (inCodeFence || !trimmed || /^#{1,6}\s/.test(trimmed)) continue;
+    if (inCodeFence || tableMask[i] || !trimmed || /^#{1,6}\s/.test(trimmed)) continue;
     const times = extractLineTimestamps(trimmed, paragraphMap);
     if (times.length > 0) {
       lineAnchors.push({ lineIdx: i, times });

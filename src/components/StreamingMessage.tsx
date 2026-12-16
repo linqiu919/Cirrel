@@ -26,7 +26,7 @@ import type {
 } from '../types';
 import { extractDomain, sanitizeHttpUrl } from '../lib/webSearchRouting';
 import { rehypeLiteHighlight } from '../lib/rehypeLiteHighlight';
-import { remarkCjkEmphasis } from '../lib/remarkCjkEmphasis';
+import { preprocessMarkdownForCjk, remarkCjkEmphasis } from '../lib/remarkCjkEmphasis';
 import { extractFollowUps } from '../lib/prompts';
 import {
   hasIntelligentUIBlocks,
@@ -260,7 +260,10 @@ function CodeBlock({
 }
 
 const REHYPE_PLUGINS = [rehypeLiteHighlight];
-const REMARK_PLUGINS = [remarkGfm, remarkCjkEmphasis];
+const REMARK_PLUGINS: NonNullable<React.ComponentProps<typeof ReactMarkdown>['remarkPlugins']> = [
+  [remarkGfm, { singleTilde: false }],
+  remarkCjkEmphasis,
+];
 
 function isOverviewHeading(children: React.ReactNode): boolean {
   return /^(概述|总览|导语|核心结论|overview|tl;?dr)$/i.test(extractTextContent(children).trim());
@@ -298,13 +301,19 @@ const MarkdownSegment = memo(function MarkdownSegment({
         </div>
       ),
       h2: ({ children }) => (
-        <h2 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>{children}</h2>
+        <h2 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>
+          {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}
+        </h2>
       ),
       h3: ({ children }) => (
-        <h3 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>{children}</h3>
+        <h3 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>
+          {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}
+        </h3>
       ),
       h4: ({ children }) => (
-        <h4 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>{children}</h4>
+        <h4 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>
+          {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}
+        </h4>
       ),
       p: ({ children }) => (
         <p>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}</p>
@@ -316,6 +325,12 @@ const MarkdownSegment = memo(function MarkdownSegment({
         <blockquote>
           {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}
         </blockquote>
+      ),
+      td: ({ children }) => (
+        <td>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}</td>
+      ),
+      th: ({ children }) => (
+        <th>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}</th>
       ),
       a: ({ href, children }) => {
         const safeHref = sanitizeHttpUrl(href);
@@ -356,10 +371,12 @@ const MarkdownSegment = memo(function MarkdownSegment({
     [paragraphMap, onCiteClick, onCopy, isZh, isVideo, onSeekVideo],
   );
 
+  const processedMd = useMemo(() => preprocessMarkdownForCjk(md), [md]);
+
   return (
     <div className="zephyr-md">
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={components}>
-        {md}
+        {processedMd}
       </ReactMarkdown>
     </div>
   );

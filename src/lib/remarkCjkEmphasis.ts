@@ -1,11 +1,109 @@
 /**
- * Minimal remark plugin that fixes CommonMark's CJK punctuation flanking limitation:
- * e.g. `一次**“清人机 + 找最后一名真人”的收尾拉力赛**：` fails standard CommonMark strong
- * parsing because `**` sits between a CJK word char and a Unicode punctuation char.
- *
- * Operates on mdast parent containers after remark-parse, naturally skipping `code` and
- * `inlineCode` nodes while preserving inline formatting and citation badges inside `strong`.
+ * CJK Markdown compatibility helpers + remark plugin:
+ * 1. `preprocessMarkdownForCjk` fixes four CommonMark/GFM pitfalls before parsing (while skipping
+ *    fenced code blocks, inline code spans, Markdown link destinations, and angle-bracket links):
+ *    - Prevents GFM autolink literals from swallowing trailing CJK punctuation or text after a TLD
+ *      (e.g. `https://example.com，继续` -> link stops before `，`).
+ *    - Escapes intraword single `*` between ASCII alphanumerics so `1920*1080` or `2*3 + 4*5` are
+ *      not misparsed as `<em>`.
+ *    - Inserts a temporary Unicode whitespace sentinel (`\u205F`) at CJK/symbol punctuation
+ *      boundaries around `***`, `**`, `*`, and `~~` so CommonMark flanking rules pair them cleanly
+ *      without failing or inverting across multiple adjacent phrases (e.g. `**“A”**、**“B”**`).
+ * 2. `remarkCjkEmphasis` strips the sentinel from all parsed mdast text nodes (leaving zero
+ *    invisible characters in rendered DOM) and keeps the mdast bold fallback for the rare case
+ *    where raw input already contained `\u205F`.
  */
+
+const CJK_SENTINEL = '\u205f';
+
+const CJK_CHAR = '[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]';
+const CJK_OPEN_PUNCT = '[“‘（【《「『〈〔]';
+const CJK_CLOSE_PUNCT = '[”’）】》」』〉〕。！？]';
+const CJK_URL_STOP_PUNCT = '[，。！？；：、（）【】《》「」『』“”‘’〈〉〔〕—…·｜￥]';
+const ASCII_OPEN_PUNCT = '[($\\[#@"+-]';
+const ASCII_CLOSE_PUNCT = '[)\\]%+#!?"]';
+
+const RE_AUTOLINK_CJK_PUNCT = new RegExp(
+  `((?:https?:\\/\\/|www\\.)[^\\s<>"'\`]+?)(?=${CJK_URL_STOP_PUNCT})`,
+  'g',
+);
+const RE_AUTOLINK_TLD_CJK = new RegExp(
+  `((?:https?:\\/\\/|www\\.)[A-Za-z0-9.-]+\\.(?:com|cn|net|org|io|ai|dev|app|gov|edu|me|co|tv|cc|gg|xyz|top|vip|site|info|uk|jp|de|fr|kr|hk|tw))(?=${CJK_CHAR})`,
+  'gi',
+);
+const RE_INTRAWORD_ASTERISK =
+  /(https?:\/\/[^\s]+|www\.[^\s]+)|(?<![\\*])(?<=[0-9A-Za-z])\*(?=[0-9A-Za-z])(?!\*)/g;
+const RE_URL_OR_NON_URL = /(https?:\/\/[^\s]+|www\.[^\s]+)|((?:(?!https?:\/\/|www\.)[^\s])+)/g;
+
+const RE_CJK_OPEN = new RegExp(`(?<!\\\\)(?<=[^\\s*~])(\\*{1,3}|~~)(?=${CJK_OPEN_PUNCT})`, 'g');
+const RE_CJK_CLOSE = new RegExp(`(?<=${CJK_CLOSE_PUNCT})(\\*{1,3}|~~)(?=[^\\s*~])`, 'g');
+const RE_ASCII_OPEN_BY_CJK = new RegExp(
+  `(?<!\\\\)(?<=${CJK_CHAR})(\\*{2,3}|~~)(?=${ASCII_OPEN_PUNCT})`,
+  'g',
+);
+const RE_ASCII_CLOSE_BY_CJK = new RegExp(
+  `(?<=${ASCII_CLOSE_PUNCT})(\\*{2,3}|~~)(?=${CJK_CHAR})`,
+  'g',
+);
+
+// Preserve fenced code blocks, inline code spans, Markdown link/image destinations `](...)`, and `<https://...>`
+const PRESERVE_TOKEN_RE =
+  /(^|\n)([ \t]*)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\3[ \t]*(?=\n|$)|$)|(`+)(?:[^\n`]|(?<!`)\n(?!`))*?\4|\]\((?:[^()\n]|\([^()\n]*\))*\)|<https?:\/\/[^>\s]+>/g;
+
+function transformPlainChunk(text: string, allowSentinel: boolean): string {
+  let s = text;
+
+  if (allowSentinel) {
+    // 1. Stop GFM bare autolinks before CJK punctuation or CJK text right after bare TLD
+    s = s.replace(RE_AUTOLINK_CJK_PUNCT, `$1${CJK_SENTINEL}`);
+    s = s.replace(RE_AUTOLINK_TLD_CJK, `$1${CJK_SENTINEL}`);
+  }
+
+  // 2. Escape intraword single `*` between ASCII alphanumerics (e.g. `1920*1080`, `2*3 + 4*5`)
+  s = s.replace(RE_INTRAWORD_ASTERISK, (full, url: string | undefined) => (url ? full : '\\*'));
+
+  if (allowSentinel) {
+    // 3. Disambiguate CJK/symbol-adjacent emphasis & strikethrough delimiters without touching URLs
+    s = s.replace(RE_URL_OR_NON_URL, (full, url: string | undefined) => {
+      if (url) return full;
+      return full
+        .replace(RE_CJK_OPEN, `${CJK_SENTINEL}$1`)
+        .replace(RE_CJK_CLOSE, `$1${CJK_SENTINEL}`)
+        .replace(RE_ASCII_OPEN_BY_CJK, `${CJK_SENTINEL}$1`)
+        .replace(RE_ASCII_CLOSE_BY_CJK, `$1${CJK_SENTINEL}`);
+    });
+  }
+
+  return s;
+}
+
+/**
+ * Preprocess Markdown text before handing it to `react-markdown`.
+ * Safe during streaming (handles unclosed trailing code fences) and leaves code/URLs untouched.
+ */
+export function preprocessMarkdownForCjk(md: string): string {
+  if (!md) return md;
+  const allowSentinel = !md.includes(CJK_SENTINEL);
+
+  PRESERVE_TOKEN_RE.lastIndex = 0;
+  let out = '';
+  let last = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = PRESERVE_TOKEN_RE.exec(md)) !== null) {
+    if (match.index > last) {
+      out += transformPlainChunk(md.slice(last, match.index), allowSentinel);
+    }
+    out += match[0];
+    last = match.index + match[0].length;
+  }
+
+  if (last < md.length) {
+    out += transformPlainChunk(md.slice(last), allowSentinel);
+  }
+
+  return out;
+}
 
 interface MdastNode {
   type: string;
@@ -216,8 +314,21 @@ function walk(node: MdastNode): void {
   }
 }
 
+function stripSentinel(node: MdastNode): void {
+  if (!node || node.type === 'code' || node.type === 'inlineCode') return;
+  if (node.type === 'text' && typeof node.value === 'string' && node.value.includes(CJK_SENTINEL)) {
+    node.value = node.value.replaceAll(CJK_SENTINEL, '');
+  }
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      stripSentinel(child);
+    }
+  }
+}
+
 export function remarkCjkEmphasis() {
   return (tree: MdastNode) => {
+    stripSentinel(tree);
     walk(tree);
   };
 }

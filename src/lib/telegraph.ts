@@ -234,10 +234,47 @@ function parseInlineMarkdown(text: string, ctx: InlineConvertContext): Telegraph
       }
     }
 
-    // 4. Bold: **...** (handles CJK punctuation adjacency cleanly while avoiding `2 ** 3`)
+    // 4a. Bold + Italic: ***...***
+    if (text[i] === '*' && text[i + 1] === '*' && text[i + 2] === '*' && text[i + 3] !== '*') {
+      let searchFrom = i + 3;
+      let end = -1;
+      while (searchFrom < len) {
+        const cand = text.indexOf('***', searchFrom);
+        if (cand === -1) break;
+        if (text[cand - 1] !== '*' && text[cand + 3] !== '*') {
+          end = cand;
+          break;
+        }
+        searchFrom = cand + 3;
+      }
+      if (end > i + 3) {
+        const inner = text.slice(i + 3, end);
+        if (!inner.includes('\n') && inner.length > 0 && !/^\s|\s$/.test(inner)) {
+          flushBuf();
+          nodes.push({
+            tag: 'strong',
+            children: [{ tag: 'em', children: parseInlineMarkdown(inner, ctx) }],
+          });
+          i = end + 3;
+          continue;
+        }
+      }
+    }
+
+    // 4b. Bold: **...** (handles CJK punctuation adjacency cleanly while avoiding `2 ** 3`)
     if (text[i] === '*' && text[i + 1] === '*' && text[i + 2] !== '*') {
-      const end = text.indexOf('**', i + 2);
-      if (end > i + 2 && text[end + 2] !== '*') {
+      let searchFrom = i + 2;
+      let end = -1;
+      while (searchFrom < len) {
+        const cand = text.indexOf('**', searchFrom);
+        if (cand === -1) break;
+        if (text[cand - 1] !== '*' && text[cand + 2] !== '*') {
+          end = cand;
+          break;
+        }
+        searchFrom = cand + 2;
+      }
+      if (end > i + 2) {
         const inner = text.slice(i + 2, end);
         if (!inner.includes('\n') && inner.length > 0 && !/^\s|\s$/.test(inner)) {
           flushBuf();
@@ -262,16 +299,43 @@ function parseInlineMarkdown(text: string, ctx: InlineConvertContext): Telegraph
       }
     }
 
-    // 6. Italic: *...*
-    if (text[i] === '*' && text[i + 1] !== '*' && text[i + 1] !== ' ') {
-      const end = text.indexOf('*', i + 1);
-      if (end > i + 1 && text[end - 1] !== ' ' && text[end + 1] !== '*') {
-        const inner = text.slice(i + 1, end);
-        if (!inner.includes('\n') && inner.trim().length > 0) {
-          flushBuf();
-          nodes.push({ tag: 'em', children: parseInlineMarkdown(inner, ctx) });
-          i = end + 1;
-          continue;
+    // 6. Italic: *...* (skip intraword ASCII multiplication like `1920*1080` or `2*3 + 4*5`)
+    if (text[i] === '*' && text[i + 1] !== '*' && text[i + 1] !== ' ' && text[i + 1] !== '\n') {
+      const isIntrawordOpen =
+        i > 0 && /[0-9A-Za-z]/.test(text[i - 1]) && i + 1 < len && /[0-9A-Za-z]/.test(text[i + 1]);
+      if (!isIntrawordOpen) {
+        let searchFrom = i + 1;
+        let end = -1;
+        while (searchFrom < len) {
+          const cand = text.indexOf('*', searchFrom);
+          if (cand === -1) break;
+          // Skip `**` runs and intraword `*` between ASCII alphanumerics
+          if (text[cand + 1] === '*') {
+            let runEnd = cand + 2;
+            while (runEnd < len && text[runEnd] === '*') runEnd++;
+            searchFrom = runEnd;
+            continue;
+          }
+          const isIntrawordClose =
+            /[0-9A-Za-z]/.test(text[cand - 1] ?? '') && /[0-9A-Za-z]/.test(text[cand + 1] ?? '');
+          if (isIntrawordClose) {
+            searchFrom = cand + 1;
+            continue;
+          }
+          if (cand > i + 1 && text[cand - 1] !== ' ' && text[cand - 1] !== '\n') {
+            end = cand;
+            break;
+          }
+          searchFrom = cand + 1;
+        }
+        if (end > i + 1) {
+          const inner = text.slice(i + 1, end);
+          if (!inner.includes('\n') && inner.trim().length > 0) {
+            flushBuf();
+            nodes.push({ tag: 'em', children: parseInlineMarkdown(inner, ctx) });
+            i = end + 1;
+            continue;
+          }
         }
       }
     }

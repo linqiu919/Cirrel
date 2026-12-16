@@ -470,6 +470,21 @@ a:focus-visible,
   list-style-type: disc;
 }
 
+.zephyr-md ul.contains-task-list {
+  list-style-type: none;
+  padding-left: 0.35em;
+}
+
+.zephyr-md li.task-list-item {
+  padding-left: 0;
+}
+
+.zephyr-md li.task-list-item > input[type="checkbox"] {
+  margin-right: 0.45em;
+  vertical-align: -0.1em;
+  accent-color: var(--text-primary);
+}
+
 .zephyr-md ol {
   list-style-type: decimal;
 }
