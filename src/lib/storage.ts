@@ -8,7 +8,14 @@ import {
   isLocalEndpoint,
   isProfileConfigured,
 } from './defaults';
-import type { AppSettings, ProviderProfile, TabSession } from '../types';
+import type {
+  AppSettings,
+  ChatMessage,
+  HistorySessionItem,
+  ProviderProfile,
+  SessionIndexEntry,
+  TabSession,
+} from '../types';
 import {
   SEEDED_PRESETS_KEY,
   SESSIONS_KEY,
@@ -18,8 +25,9 @@ import {
   UI_PREFS_KEY,
   type UIPrefsMirror,
 } from './storageKeys';
-const MAX_CACHED_SESSIONS = 15;
-const MAX_SESSIONS_STORAGE_BYTES = 4 * 1024 * 1024; // 4 MB cap for sessions, preserving headroom for settings within 10 MB quota
+const MAX_HOT_SESSIONS = 15;
+const MAX_HISTORY_SESSIONS = 200;
+const MAX_SESSIONS_STORAGE_BYTES = 5 * 1024 * 1024; // 5 MB cap for sessions (hot + cold history), preserving 5 MB headroom for settings within 10 MB quota
 const MAX_STORED_AVAILABLE_MODELS = 500;
 const MAX_STORED_PAGE_CONTENT_CHARS = 30000;
 const MAX_STORED_PARAGRAPHS = 100;
@@ -28,6 +36,7 @@ const MAX_STORED_PARAGRAPHS_TOTAL_CHARS = 20000;
 const MAX_STORED_MESSAGES = 40;
 const MAX_STORED_MESSAGE_CHARS = 24000;
 const MAX_STORED_THINKING_CHARS = 8000;
+const MAX_PREVIEW_CHARS = 140;
 
 function sanitizeProfiles(profiles: ProviderProfile[]): ProviderProfile[] {
   return profiles.map((p) => {
@@ -85,9 +94,7 @@ function normalizeStoredSettings(stored: Partial<AppSettings>): {
   };
 }
 
-const TRANSIENT_QUERY_PARAMS = new Set([
-  't',
-  'time_continue',
+const TRANSIENT_TRACKING_PARAMS = new Set([
   'spm_id_from',
   'vd_source',
   'from_spmid',
@@ -95,15 +102,43 @@ const TRANSIENT_QUERY_PARAMS = new Set([
   'gclid',
 ]);
 
+const VIDEO_PLAYBACK_PARAMS = new Set(['t', 'time_continue']);
+
+const VIDEO_HOST_RE = /(?:^|\.)(?:youtube\.com|youtu\.be|bilibili\.com|b23\.tv|vimeo\.com|twitch\.tv)$/i;
+
 /**
  * Normalize a URL for same-page comparison and session keying:
- * - ignores #hash fragments and trailing slashes
- * - strips Discourse scroll-synced post/floor numbers (/t/<slug>/<id>/<postNum>)
- * - strips transient playback timestamp & tracking query parameters
+ * - preserves SPA hash routes (e.g. `#/privacy`, `#!/changelog`, `#inbox/123`, `#/?id=2`)
+ *   while stripping plain in-page section anchors (e.g. `#top`, `#section-1`, `#L42`)
+ * - strips trailing slashes and Discourse scroll-synced post/floor numbers (/t/<slug>/<id>/<postNum>)
+ * - strips tracking query parameters, and strips playback timestamp params (`t`/`time_continue`) on video sites only
  */
 export function normalizeComparableUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);
+
+    // Keep route-like hashes (SPA subpages), strip plain in-page anchors
+    const rawHash = u.hash;
+    let normalizedHash = '';
+    if (rawHash.length > 1) {
+      const body = rawHash.slice(1);
+      const isHashRoute =
+        body.startsWith('/') ||
+        body.startsWith('!') ||
+        body.includes('/') ||
+        body.includes('?') ||
+        body.includes('=');
+      if (isHashRoute) {
+        const qIdx = body.indexOf('?');
+        if (qIdx >= 0) {
+          const hashPath = body.slice(0, qIdx).replace(/\/+$/, '') || '/';
+          normalizedHash = `#${hashPath}${body.slice(qIdx)}`;
+        } else {
+          const trimmed = body.replace(/\/+$/, '');
+          normalizedHash = `#${trimmed || '/'}`;
+        }
+      }
+    }
     u.hash = '';
 
     let pathname = u.pathname.replace(/\/+$/, '') || '/';
@@ -111,21 +146,32 @@ export function normalizeComparableUrl(rawUrl: string): string {
     pathname = pathname.replace(/^(\/t\/\d+)\/\d+$/, '$1');
     u.pathname = pathname;
 
+    const isVideoHost = VIDEO_HOST_RE.test(u.hostname);
     for (const key of Array.from(u.searchParams.keys())) {
       const lower = key.toLowerCase();
-      if (lower.startsWith('utm_') || TRANSIENT_QUERY_PARAMS.has(lower)) {
+      if (
+        lower.startsWith('utm_') ||
+        TRANSIENT_TRACKING_PARAMS.has(lower) ||
+        (isVideoHost && VIDEO_PLAYBACK_PARAMS.has(lower))
+      ) {
         u.searchParams.delete(key);
       }
     }
     u.searchParams.sort();
-    return `${u.origin}${u.pathname}${u.search}`;
+    const origin =
+      u.origin && u.origin !== 'null'
+        ? u.origin
+        : rawUrl.startsWith(`${u.protocol}//`)
+          ? `${u.protocol}//`
+          : u.protocol;
+    return `${origin}${u.pathname}${u.search}${normalizedHash}`;
   } catch {
     return rawUrl;
   }
 }
 
-export function makeSessionKey(tabId: number, url: string): string {
-  return `${tabId}:${normalizeComparableUrl(url)}`;
+export function makeSessionKey(url: string): string {
+  return normalizeComparableUrl(url);
 }
 
 export async function loadSettings(): Promise<AppSettings> {
@@ -241,8 +287,9 @@ export function subscribeSettings(listener: (next: AppSettings) => void): () => 
   return () => chrome.storage.onChanged.removeListener(handler);
 }
 
-type SessionIndex = Record<string, { updatedAt: number; bytes: number }>;
+type SessionIndex = Record<string, SessionIndexEntry>;
 
+const LEGACY_TAB_KEY_RE = /^\d+:([a-z][a-z0-9+.-]*:\/\/.+)$/i;
 const sessionStorageKey = (key: string) => `${SESSION_KEY_PREFIX}${key}`;
 
 // Serialize read-modify-write of the session index within this JS context
@@ -277,37 +324,291 @@ async function reconcileSessionIndex(index: SessionIndex): Promise<SessionIndex>
   return index;
 }
 
-let legacyMigration: Promise<void> | null = null;
-function migrateLegacySessions(): Promise<void> {
-  legacyMigration ??= (async () => {
-    try {
-      const raw = await chrome.storage.local.get(SESSIONS_KEY);
-      const legacy = raw[SESSIONS_KEY] as Record<string, TabSession> | undefined;
-      if (!legacy || typeof legacy !== 'object') return;
-      const index = await readSessionIndex();
-      const payload: Record<string, unknown> = {};
-      for (const [key, session] of Object.entries(legacy)) {
-        if (!session || index[key]) continue;
-        payload[sessionStorageKey(key)] = session;
-        index[key] = { updatedAt: session.updatedAt || 0, bytes: estimateUtf8Bytes(session) };
-      }
-      payload[SESSION_INDEX_KEY] = index;
-      await chrome.storage.local.set(payload);
-      await chrome.storage.local.remove(SESSIONS_KEY);
-    } catch {
-      // Leave legacy data in place; retry on next context start
-      legacyMigration = null;
+export function hasPersistableMessages(messages: ChatMessage[]): boolean {
+  return messages.some(
+    (m) =>
+      (m.role === 'assistant' && (m.content.trim().length > 0 || m.status === 'streaming')) ||
+      (m.role === 'user' && !m.hidden && m.content.trim().length > 0),
+  );
+}
+
+export function countVisibleMessages(messages: ChatMessage[]): number {
+  let count = 0;
+  for (const m of messages) {
+    if (m.role === 'assistant' && (m.content.trim().length > 0 || m.status !== 'error')) {
+      count++;
+    } else if (m.role === 'user' && !m.hidden && m.content.trim().length > 0) {
+      count++;
     }
-  })();
-  return legacyMigration;
+  }
+  return count;
+}
+
+export function extractSessionPreview(messages: ChatMessage[]): string {
+  const source =
+    messages.find((m) => m.role === 'assistant' && m.content.trim().length > 0) ||
+    messages.find((m) => !m.hidden && m.content.trim().length > 0);
+  if (!source) return '';
+
+  const cleaned = source.content
+    // Strip Intelligent UI fenced blocks (```iui ... ``` or :::iui ... :::)
+    .replace(/```(?:iui|cirrel-ui|zephyr-ui|json|jsonl)[\s\S]*?```/gi, ' ')
+    .replace(/:::iui[\s\S]*?:::/gi, ' ')
+    // Strip fenced code delimiters while keeping brief code text
+    .replace(/```[^\n]*\n?/g, ' ')
+    // Strip video keyframe markers
+    .replace(/\[?\[frame:[^\]]+\]\]?/gi, ' ')
+    // Strip standalone boilerplate summary headings ("#### 概述", "#### Overview", "#### 摘要", "#### TL;DR")
+    .replace(
+      /^\s*#{1,6}\s*(?:概述|摘要|核心结论|要点|总结|overview|summary|tl;?dr|key\s+takeaways)\s*$/gim,
+      '',
+    )
+    // Strip remaining heading / blockquote / list markers
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, '')
+    // Convert markdown links [label](url) -> label
+    .replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1')
+    // Strip inline citation & timestamp pills like [1] / [01:23]
+    .replace(/\[(?:\d{1,3}|\d{1,2}:\d{2}(?::\d{2})?)\]/g, '')
+    // Strip emphasis / code punctuation
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleaned.length <= MAX_PREVIEW_CHARS) return cleaned;
+  return `${cleaned.slice(0, MAX_PREVIEW_CHARS).trimEnd()}…`;
+}
+
+function buildSessionIndexEntry(session: TabSession, bytes: number): SessionIndexEntry {
+  const url = session.url || session.pageContext?.url || '';
+  const title = (session.title || session.pageContext?.title || '').trim();
+  const favIconUrl = session.favIconUrl || session.pageContext?.favIconUrl;
+  const contentType = session.pageContext?.contentType;
+  const messageCount = countVisibleMessages(session.messages);
+  const preview = extractSessionPreview(session.messages);
+  return {
+    updatedAt: session.updatedAt || Date.now(),
+    bytes,
+    ...(url ? { url } : {}),
+    ...(title ? { title } : {}),
+    ...(favIconUrl ? { favIconUrl } : {}),
+    ...(contentType ? { contentType } : {}),
+    messageCount,
+    ...(preview ? { preview } : {}),
+    ...(session.contextStripped ? { contextStripped: true } : {}),
+  };
+}
+
+function indexToHistoryItems(index: SessionIndex): HistorySessionItem[] {
+  const items: HistorySessionItem[] = [];
+  for (const [key, entry] of Object.entries(index)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const url = entry.url || (/^https?:\/\//i.test(key) ? key : '');
+    if (!url) continue;
+    const messageCount = typeof entry.messageCount === 'number' ? entry.messageCount : 0;
+    if (messageCount <= 0) continue;
+    items.push({
+      key,
+      url,
+      title: entry.title || url,
+      favIconUrl: entry.favIconUrl,
+      contentType: entry.contentType,
+      messageCount,
+      preview: entry.preview || '',
+      contextStripped: entry.contextStripped,
+      updatedAt: entry.updatedAt || 0,
+      bytes: entry.bytes || 0,
+    });
+  }
+  items.sort((a, b) => b.updatedAt - a.updatedAt);
+  return items;
+}
+
+function stripSessionPageContext(session: TabSession): TabSession {
+  if (!session.pageContext) {
+    return { ...session, contextStripped: true };
+  }
+  const pc = session.pageContext;
+  return {
+    ...session,
+    contextStripped: true,
+    pageContext: {
+      ...pc,
+      content: '',
+      paragraphs: [],
+      images: undefined,
+      video: pc.video ? { ...pc.video, hdStreamUrl: undefined } : undefined,
+    },
+  };
+}
+
+let sessionsMigration: Promise<void> | null = null;
+
+/**
+ * One-time idempotent migration:
+ * 1. Migrates legacy single-map `zephyr:sessions:v1` to per-session keys.
+ * 2. Migrates legacy `<tabId>:<url>` keys to tab-independent normalized URL keys (merging duplicates by newest updatedAt).
+ * 3. Backfills lightweight index metadata (title/url/messageCount/preview) so HistoryDrawer renders without loading full sessions.
+ */
+function ensureSessionsMigrated(): Promise<void> {
+  sessionsMigration ??= enqueueSessionWrite(async () => {
+    try {
+      const index = await reconcileSessionIndex(await readSessionIndex());
+      let indexDirty = false;
+      const discardStorageKeys = new Set<string>();
+
+      // Step 1: Migrate legacy single-map sessions store if present (write per-key incrementally to avoid doubling quota peak)
+      const legacyRaw = await chrome.storage.local.get(SESSIONS_KEY);
+      const legacy = legacyRaw[SESSIONS_KEY] as Record<string, TabSession> | undefined;
+      if (legacy && typeof legacy === 'object') {
+        for (const [oldKey, rawSession] of Object.entries(legacy)) {
+          if (!rawSession || !Array.isArray(rawSession.messages) || !hasPersistableMessages(rawSession.messages)) {
+            continue;
+          }
+          const resolvedUrl = rawSession.url || rawSession.pageContext?.url || oldKey.replace(/^\d+:/, '');
+          if (!resolvedUrl) continue;
+          const nextKey = makeSessionKey(resolvedUrl);
+          const existingMeta = index[nextKey];
+          const candUpdatedAt = rawSession.updatedAt || 0;
+          if (existingMeta && existingMeta.updatedAt >= candUpdatedAt) continue;
+          const migrated: TabSession = { ...rawSession, key: nextKey, url: resolvedUrl };
+          const compact = compactSessionForStorage(migrated, true);
+          await chrome.storage.local.set({ [sessionStorageKey(nextKey)]: compact });
+          index[nextKey] = buildSessionIndexEntry(compact, estimateUtf8Bytes(compact));
+          indexDirty = true;
+        }
+        await chrome.storage.local.remove(SESSIONS_KEY);
+      }
+
+      // Step 2: Find legacy `<tabId>:<url>` keys or index entries missing history metadata
+      const keysNeedingInspect = Object.keys(index).filter((k) => {
+        if (LEGACY_TAB_KEY_RE.test(k)) return true;
+        const e = index[k];
+        return !e || !e.url || typeof e.messageCount !== 'number';
+      });
+
+      if (keysNeedingInspect.length > 0) {
+        const storageKeys = keysNeedingInspect.map(sessionStorageKey);
+        const rawSessions = await chrome.storage.local.get(storageKeys);
+
+        // First drop empty/invalid/error-only legacy entries to free quota before writing migrated keys
+        const validEntries: Array<{
+          oldKey: string;
+          rawSession: TabSession;
+          nextKey: string;
+          resolvedUrl: string;
+          candUpdatedAt: number;
+        }> = [];
+
+        for (const oldKey of keysNeedingInspect) {
+          const rawSession = rawSessions[sessionStorageKey(oldKey)] as TabSession | undefined;
+          const legacyMatch = LEGACY_TAB_KEY_RE.exec(oldKey);
+
+          if (
+            !rawSession ||
+            typeof rawSession !== 'object' ||
+            !Array.isArray(rawSession.messages) ||
+            !hasPersistableMessages(rawSession.messages)
+          ) {
+            delete index[oldKey];
+            discardStorageKeys.add(sessionStorageKey(oldKey));
+            indexDirty = true;
+            continue;
+          }
+
+          const resolvedUrl =
+            rawSession.url || rawSession.pageContext?.url || (legacyMatch ? legacyMatch[1] : oldKey);
+          const nextKey = makeSessionKey(resolvedUrl);
+          const candUpdatedAt = rawSession.updatedAt || index[oldKey]?.updatedAt || 0;
+          validEntries.push({ oldKey, rawSession, nextKey, resolvedUrl, candUpdatedAt });
+        }
+
+        if (discardStorageKeys.size > 0) {
+          await chrome.storage.local.remove(Array.from(discardStorageKeys));
+          discardStorageKeys.clear();
+        }
+
+        // Write each migrated key and immediately delete its old key to prevent 2x storage quota spikes
+        for (const { oldKey, rawSession, nextKey, resolvedUrl, candUpdatedAt } of validEntries) {
+          if (nextKey !== oldKey) {
+            const existingTarget = index[nextKey];
+            delete index[oldKey];
+            indexDirty = true;
+
+            if (existingTarget && (existingTarget.updatedAt || 0) >= candUpdatedAt) {
+              await chrome.storage.local.remove(sessionStorageKey(oldKey));
+              continue;
+            }
+            const migrated: TabSession = {
+              ...rawSession,
+              key: nextKey,
+              url: resolvedUrl,
+              updatedAt: candUpdatedAt || Date.now(),
+            };
+            const compact = compactSessionForStorage(migrated, true);
+            await chrome.storage.local.set({ [sessionStorageKey(nextKey)]: compact });
+            await chrome.storage.local.remove(sessionStorageKey(oldKey));
+            index[nextKey] = buildSessionIndexEntry(compact, estimateUtf8Bytes(compact));
+          } else {
+            // Same key: just backfill lightweight metadata without altering updatedAt
+            const normalized: TabSession = {
+              ...rawSession,
+              key: nextKey,
+              url: resolvedUrl,
+              updatedAt: candUpdatedAt || Date.now(),
+            };
+            index[nextKey] = buildSessionIndexEntry(
+              normalized,
+              index[nextKey]?.bytes || estimateUtf8Bytes(normalized),
+            );
+            indexDirty = true;
+          }
+        }
+      }
+
+      if (indexDirty) {
+        await chrome.storage.local.set({ [SESSION_INDEX_KEY]: index });
+      }
+    } catch {
+      // Retry on next context start if migration encountered a transient error
+      sessionsMigration = null;
+    }
+  });
+  return sessionsMigration;
 }
 
 export async function loadSession(key: string): Promise<TabSession | undefined> {
-  await migrateLegacySessions();
+  await ensureSessionsMigrated();
   const storageKey = sessionStorageKey(key);
   const raw = await chrome.storage.local.get(storageKey);
   const session = raw[storageKey] as TabSession | undefined;
   return session && typeof session === 'object' ? session : undefined;
+}
+
+export async function listSessionIndex(): Promise<HistorySessionItem[]> {
+  await ensureSessionsMigrated();
+  const index = await readSessionIndex();
+  return indexToHistoryItems(index);
+}
+
+export async function hasSessionForUrl(url: string): Promise<SessionIndexEntry | undefined> {
+  if (!url) return undefined;
+  await ensureSessionsMigrated();
+  const index = await readSessionIndex();
+  const entry = index[makeSessionKey(url)];
+  if (!entry || (entry.messageCount ?? 0) <= 0) return undefined;
+  return entry;
+}
+
+export function subscribeSessionIndex(
+  listener: (items: HistorySessionItem[]) => void,
+): () => void {
+  const handler = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+    if (areaName !== 'local' || !changes[SESSION_INDEX_KEY]) return;
+    const nextIndex = (changes[SESSION_INDEX_KEY].newValue as SessionIndex | undefined) || {};
+    listener(indexToHistoryItems(nextIndex));
+  };
+  chrome.storage.onChanged.addListener(handler);
+  return () => chrome.storage.onChanged.removeListener(handler);
 }
 
 /** Remove the oldest `fraction` of cached sessions; returns how many were evicted. */
@@ -324,8 +625,13 @@ async function evictOldestSessions(fraction: number): Promise<number> {
   });
 }
 
-function compactSessionForStorage(session: TabSession): TabSession {
+function compactSessionForStorage(session: TabSession, preserveUpdatedAt = false): TabSession {
   let compactPage = session.pageContext;
+  const hasFullPageBody = Boolean(
+    compactPage && (compactPage.content.trim().length > 0 || compactPage.paragraphs.length > 0),
+  );
+  const contextStripped = hasFullPageBody ? undefined : session.contextStripped || undefined;
+
   if (compactPage) {
     const compactParagraphs: typeof compactPage.paragraphs = [];
     let totalParagraphChars = 0;
@@ -377,7 +683,8 @@ function compactSessionForStorage(session: TabSession): TabSession {
     ...session,
     pageContext: compactPage,
     messages: compactMessages,
-    updatedAt: Date.now(),
+    contextStripped,
+    updatedAt: preserveUpdatedAt && session.updatedAt ? session.updatedAt : Date.now(),
   };
 }
 
@@ -389,25 +696,60 @@ function estimateUtf8Bytes(value: unknown): number {
   }
 }
 
-export function saveSession(session: TabSession): Promise<void> {
+export async function saveSession(
+  session: TabSession,
+  opts?: { preserveUpdatedAt?: boolean },
+): Promise<void> {
+  await ensureSessionsMigrated();
+  if (!session.messages || !hasPersistableMessages(session.messages)) {
+    await deleteSession(session.key);
+    return;
+  }
+
   return enqueueSessionWrite(async () => {
-    await migrateLegacySessions();
-    const compact = compactSessionForStorage(session);
+    const compact = compactSessionForStorage(session, Boolean(opts?.preserveUpdatedAt));
     const index = await reconcileSessionIndex(await readSessionIndex());
-    index[session.key] = { updatedAt: compact.updatedAt, bytes: estimateUtf8Bytes(compact) };
+    const currentBytes = estimateUtf8Bytes(compact);
+    index[session.key] = buildSessionIndexEntry(compact, currentBytes);
+
+    // Tiering: keep full pageContext on the newest MAX_HOT_SESSIONS (15);
+    // demote older sessions into cold archival (messages + metadata only) so up to 200 fit comfortably.
+    const newestFirst = Object.keys(index).sort(
+      (a, b) => (index[b]?.updatedAt || 0) - (index[a]?.updatedAt || 0),
+    );
+    const coldCandidates = newestFirst
+      .slice(MAX_HOT_SESSIONS)
+      .filter((k) => k !== session.key && !index[k]?.contextStripped && (index[k]?.bytes || 0) > 0);
+
+    const coldWrites: Record<string, unknown> = {};
+    if (coldCandidates.length > 0) {
+      const coldRaw = await chrome.storage.local.get(coldCandidates.map(sessionStorageKey));
+      for (const k of coldCandidates) {
+        const stored = coldRaw[sessionStorageKey(k)] as TabSession | undefined;
+        if (!stored || typeof stored !== 'object') {
+          delete index[k];
+          continue;
+        }
+        const stripped = stripSessionPageContext(stored);
+        const nextBytes = estimateUtf8Bytes(stripped);
+        coldWrites[sessionStorageKey(k)] = stripped;
+        index[k] = buildSessionIndexEntry(stripped, nextBytes);
+      }
+    }
 
     // Oldest first, never evicting the session being saved
     const evictionOrder = Object.keys(index)
       .filter((k) => k !== session.key)
-      .sort((a, b) => index[a].updatedAt - index[b].updatedAt);
+      .sort((a, b) => (index[a]?.updatedAt || 0) - (index[b]?.updatedAt || 0));
     const evicted: string[] = [];
     const totalBytes = () => Object.values(index).reduce((acc, e) => acc + (e.bytes || 0), 0);
     while (
       evictionOrder.length > 0 &&
-      (Object.keys(index).length > MAX_CACHED_SESSIONS || totalBytes() > MAX_SESSIONS_STORAGE_BYTES)
+      (Object.keys(index).length > MAX_HISTORY_SESSIONS || totalBytes() > MAX_SESSIONS_STORAGE_BYTES)
     ) {
       const oldest = evictionOrder.shift()!;
       delete index[oldest];
+      delete coldWrites[sessionStorageKey(oldest)];
       evicted.push(oldest);
     }
     if (evicted.length > 0) {
@@ -418,6 +760,7 @@ export function saveSession(session: TabSession): Promise<void> {
     while (true) {
       try {
         await chrome.storage.local.set({
+          ...coldWrites,
           [sessionStorageKey(session.key)]: compact,
           [SESSION_INDEX_KEY]: index,
         });
@@ -426,15 +769,16 @@ export function saveSession(session: TabSession): Promise<void> {
         const oldest = isQuotaError(err) ? evictionOrder.shift() : undefined;
         if (!oldest) throw err;
         delete index[oldest];
+        delete coldWrites[sessionStorageKey(oldest)];
         await chrome.storage.local.remove(sessionStorageKey(oldest)).catch(() => {});
       }
     }
   });
 }
 
-export function deleteSession(key: string): Promise<void> {
+export async function deleteSession(key: string): Promise<void> {
+  await ensureSessionsMigrated();
   return enqueueSessionWrite(async () => {
-    await migrateLegacySessions();
     const index = await readSessionIndex();
     delete index[key];
     await chrome.storage.local.remove(sessionStorageKey(key));
@@ -442,7 +786,8 @@ export function deleteSession(key: string): Promise<void> {
   });
 }
 
-export function clearAllSessions(): Promise<void> {
+export async function clearAllSessions(): Promise<void> {
+  await ensureSessionsMigrated();
   return enqueueSessionWrite(async () => {
     const index = await reconcileSessionIndex(await readSessionIndex());
     await chrome.storage.local.remove([

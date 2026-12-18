@@ -299,9 +299,39 @@ export interface TabSession {
   sessionProtocol?: LLMProtocol;
   overrideSystem?: string;
   embeddedContent?: boolean;
+  /** True when cold-tier archival stripped pageContext.content & paragraphs to save storage quota */
+  contextStripped?: boolean;
   /** Last Telegra.ph publication info for full-conversation sharing */
   telegraph?: TelegraphPublishInfo;
   updatedAt: number;
+}
+
+export interface SessionIndexEntry {
+  updatedAt: number;
+  bytes: number;
+  url?: string;
+  title?: string;
+  favIconUrl?: string;
+  contentType?: 'article' | 'video' | 'discussion';
+  /** Visible message count (assistant replies + non-hidden user questions) */
+  messageCount?: number;
+  /** Plain-text snippet of the first non-empty assistant summary */
+  preview?: string;
+  /** True when pageContext body was stripped in cold archival */
+  contextStripped?: boolean;
+}
+
+export interface HistorySessionItem {
+  key: string;
+  url: string;
+  title: string;
+  favIconUrl?: string;
+  contentType?: 'article' | 'video' | 'discussion';
+  messageCount: number;
+  preview: string;
+  contextStripped?: boolean;
+  updatedAt: number;
+  bytes: number;
 }
 
 export interface LLMImageAttachment {

@@ -352,16 +352,16 @@ export function GeneralTab({
           </div>
         </div>
 
-        {/* Clear cached sessions */}
+        {/* Clear cached sessions & history */}
         <div className="px-3 py-2.5 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-              {t('本地对话缓存', 'Local Session Cache')}
+              {t('历史记录与对话缓存', 'History & Session Cache')}
             </div>
             <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
               {t(
-                '清除所有标签页的缓存对话（保留模型配置与密钥）',
-                'Clear cached conversations across tabs (keeps profiles & keys)',
+                '清除全部历史总结与本地对话记录（保留模型配置与密钥）',
+                'Clear all saved summaries and chat history (keeps profiles & keys)',
               )}
             </div>
           </div>
@@ -371,14 +371,14 @@ export function GeneralTab({
               if (
                 !window.confirm(
                   isZh
-                    ? '确定清除全部本地缓存对话吗？'
-                    : 'Clear all locally cached conversations?',
+                    ? '确定清除全部历史总结与对话记录吗？此操作无法撤销。'
+                    : 'Clear all saved summaries and chat history? This cannot be undone.',
                 )
               ) {
                 return;
               }
               await clearAllSessions();
-              onNotify('success', t('已清除全部本地对话缓存', 'All cached sessions cleared'));
+              onNotify('success', t('已清除全部历史记录', 'All saved history cleared'));
             }}
             className="fm-pressable px-2.5 py-1.5 rounded-[8px] border text-[12px] font-medium shrink-0 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
             style={{
@@ -386,7 +386,7 @@ export function GeneralTab({
               color: 'var(--text-secondary)',
             }}
           >
-            {t('清除缓存', 'Clear')}
+            {t('清除全部', 'Clear all')}
           </button>
         </div>
       </SettingsGroup>

@@ -78,6 +78,7 @@ interface PromptBarProps {
   onSaveOverrideToProfile: () => void;
   onSubmitText: (text: string) => void;
   onTriggerPromptTemplate: (template: PromptTemplate) => void;
+  onManagePrompts?: () => void;
   onAbort: () => void;
 }
 
@@ -113,6 +114,7 @@ export function PromptBar({
   onSaveOverrideToProfile,
   onSubmitText,
   onTriggerPromptTemplate,
+  onManagePrompts,
   onAbort,
 }: PromptBarProps) {
   const { locale, isZh, t } = useI18n();
@@ -494,6 +496,15 @@ export function PromptBar({
             selectedIndex={slashIndex}
             onHoverIndex={setSlashIndex}
             onSelect={handleSelectSlashPrompt}
+            onManagePrompts={
+              onManagePrompts
+                ? () => {
+                    setOpenMenu('none');
+                    if (value.startsWith('/')) setValue('');
+                    onManagePrompts();
+                  }
+                : undefined
+            }
           />
         )}
       </AnimatePresence>

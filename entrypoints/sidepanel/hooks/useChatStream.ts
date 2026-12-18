@@ -76,7 +76,7 @@ export function useChatStream(opts: {
     };
   }, []);
 
-  const abortActiveStream = useCallback(() => {
+  const abortActiveStream = useCallback((opts?: { skipPersist?: boolean }) => {
     const reqId = activeRequestIdRef.current;
     const assistantId = activeAssistantIdRef.current;
     if (!reqId) return;
@@ -89,7 +89,7 @@ export function useChatStream(opts: {
       // ignore
     }
     if (assistantId) {
-      updateMessage(assistantId, markStreamAborted, true);
+      updateMessage(assistantId, markStreamAborted, !opts?.skipPersist);
     }
   }, [updateMessage]);
 

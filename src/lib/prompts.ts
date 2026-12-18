@@ -232,6 +232,16 @@ export function buildSystemPromptWithContext(
         ].join('\n'),
       );
     }
+  } else if (page && includePageContent && !page.restricted && page.title && page.url) {
+    sections.push(
+      [
+        '--- 历史记录元信息（原网页正文已归档释放） ---',
+        `网页标题：${page.title}`,
+        `网页链接：${page.url}`,
+        '说明：当前对话处于历史归档回看模式，原网页完整正文未随附，请基于已有历史对话内容继续回答用户追问。',
+        '--- 元信息结束 ---',
+      ].join('\n'),
+    );
   }
 
   // Allow web search & fact-checking beyond the page when web search is active

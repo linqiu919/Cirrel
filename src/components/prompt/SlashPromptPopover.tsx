@@ -1,4 +1,5 @@
 import { m } from 'motion/react';
+import { SlidersHorizontal } from 'lucide-react';
 import type { PromptTemplate } from '../../types';
 import { POPOVER_VARIANTS } from '../../lib/motion';
 import { localizePromptDisplay, useI18n } from '../../lib/i18n';
@@ -9,6 +10,7 @@ interface SlashPromptPopoverProps {
   selectedIndex: number;
   onHoverIndex: (idx: number) => void;
   onSelect: (tpl: PromptTemplate) => void;
+  onManagePrompts?: () => void;
 }
 
 export function SlashPromptPopover({
@@ -16,6 +18,7 @@ export function SlashPromptPopover({
   selectedIndex,
   onHoverIndex,
   onSelect,
+  onManagePrompts,
 }: SlashPromptPopoverProps) {
   const { locale, t } = useI18n();
 
@@ -34,16 +37,34 @@ export function SlashPromptPopover({
       }}
     >
       <div
-        className="px-2.5 py-1.5 border-b flex items-center justify-between text-[11px]"
+        className="px-2.5 py-1.5 border-b flex items-center justify-between gap-2 text-[11px]"
         style={{
           borderColor: 'var(--border-subtle)',
           color: 'var(--text-muted)',
         }}
       >
-        <span>{t('选择提示词模板', 'Prompt Templates')}</span>
-        <span className="font-mono-tabular">
-          {t('↑↓ 选择 · ⏎ 触发', '↑↓ Select · ⏎ Run')}
-        </span>
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="truncate">{t('选择提示词模板', 'Prompt Templates')}</span>
+          <span className="font-mono-tabular opacity-75 hidden sm:inline shrink-0">
+            {t('↑↓ · ⏎', '↑↓ · ⏎')}
+          </span>
+        </div>
+        {onManagePrompts ? (
+          <button
+            type="button"
+            onClick={onManagePrompts}
+            className="fm-pressable inline-flex items-center gap-1 px-1.5 py-0.5 -mr-1 rounded-[5px] text-[11px] font-medium shrink-0 hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+            style={{ color: 'var(--text-secondary)' }}
+            title={t('管理自定义提示词', 'Manage custom prompts')}
+          >
+            <SlidersHorizontal strokeWidth={1.85} className="w-3 h-3" />
+            <span>{t('管理', 'Manage')}</span>
+          </button>
+        ) : (
+          <span className="font-mono-tabular shrink-0">
+            {t('↑↓ 选择 · ⏎ 触发', '↑↓ Select · ⏎ Run')}
+          </span>
+        )}
       </div>
 
       <div className="max-h-[min(220px,38vh)] overflow-y-auto p-1">

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
 import {
   ChevronDown,
@@ -9,9 +9,11 @@ import {
   Maximize2,
   Minimize2,
   ArrowRight,
+  CornerUpLeft,
+  ExternalLink,
+  History,
   X,
   Trash2,
-  ScrollText,
   Settings,
   Subtitles,
   Info,
@@ -27,6 +29,13 @@ interface PendingTabNotice {
   url: string;
   title: string;
   favIconUrl?: string;
+  hasSavedHistory?: boolean;
+}
+
+export interface HistoryViewBanner {
+  savedAt: number;
+  url: string;
+  contextStripped?: boolean;
 }
 
 interface ContextCardProps {
@@ -34,10 +43,13 @@ interface ContextCardProps {
   extracting: boolean;
   hasMessages: boolean;
   pendingTab: PendingTabNotice | null;
+  historyBanner?: HistoryViewBanner | null;
   onRefresh: () => void;
   onClearChat: () => void;
-  onOpenPrompts: () => void;
+  onOpenHistory: () => void;
   onOpenSettings: () => void;
+  onReturnToCurrentPage?: () => void;
+  onOpenHistoryUrl?: () => void;
   onSwitchToPendingTab: (autoSummarize: boolean) => void;
   onDismissPendingTab: () => void;
   onSeekVideo?: (seconds: number) => void;
@@ -87,15 +99,34 @@ function resolveFaviconSrc(pageUrl: string, favIconUrl: string): string {
   return `${chrome.runtime.getURL('/_favicon/')}?pageUrl=${encodeURIComponent(pageUrl)}&size=32`;
 }
 
+function formatSavedTime(ts: number, isZh: boolean): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayMs = 24 * 60 * 60 * 1000;
+  if (ts >= startOfToday) return isZh ? `今天 ${hh}:${mm}` : `Today ${hh}:${mm}`;
+  if (ts >= startOfToday - dayMs) return isZh ? `昨天 ${hh}:${mm}` : `Yesterday ${hh}:${mm}`;
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  if (d.getFullYear() === now.getFullYear()) return `${month}-${day} ${hh}:${mm}`;
+  return `${d.getFullYear()}-${month}-${day}`;
+}
+
 export function ContextCard({
   page,
   extracting,
   hasMessages,
   pendingTab,
+  historyBanner,
   onRefresh,
   onClearChat,
-  onOpenPrompts,
+  onOpenHistory,
   onOpenSettings,
+  onReturnToCurrentPage,
+  onOpenHistoryUrl,
   onSwitchToPendingTab,
   onDismissPendingTab,
   onSeekVideo,
@@ -106,7 +137,12 @@ export function ContextCard({
   const { isZh, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
-  const showFavicon = Boolean(page?.favIconUrl && page.favIconUrl !== failedFaviconUrl);
+
+  useEffect(() => {
+    setExpanded(false);
+  }, [page?.url, historyBanner?.url]);
+  const faviconKey = page?.url ? `${page.url}::${page.favIconUrl || ''}` : '';
+  const showFavicon = Boolean(page?.url && faviconKey !== failedFaviconUrl);
 
   const host = page?.url ? safeHostname(page.url) : '';
   const estimatedTokens = page ? Math.round(page.charCount / 2.2) : 0;
@@ -149,12 +185,12 @@ export function ContextCard({
               className="w-6 h-6 rounded-[6px] flex items-center justify-center shrink-0 p-[2px]"
               style={{ backgroundColor: 'var(--bg-subtle)' }}
             >
-              {showFavicon && page?.favIconUrl ? (
+              {showFavicon && page?.url ? (
                 <img
-                  src={resolveFaviconSrc(page.url, page.favIconUrl)}
+                  src={resolveFaviconSrc(page.url, page.favIconUrl || '')}
                   alt=""
                   className="w-full h-full object-contain"
-                  onError={() => setFailedFaviconUrl(page.favIconUrl || null)}
+                  onError={() => setFailedFaviconUrl(faviconKey)}
                 />
               ) : (
                 <Globe
@@ -336,29 +372,41 @@ export function ContextCard({
 
           {/* Right-side utility actions */}
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={onRefresh}
-              disabled={extracting}
-              title={t('重新提取当前网页正文', 'Re-extract page content')}
-              aria-label={t('重新提取当前网页正文', 'Re-extract page content')}
-              className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-45"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <RefreshCw
-                strokeWidth={1.8}
-                className={`w-[18px] h-[18px] ${extracting ? 'animate-spin' : ''}`}
-              />
-            </button>
+            {!historyBanner && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={extracting}
+                title={t('重新提取当前网页正文', 'Re-extract page content')}
+                aria-label={t('重新提取当前网页正文', 'Re-extract page content')}
+                className={`fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] cursor-pointer disabled:opacity-65 transition-colors ${
+                  extracting
+                    ? 'text-[var(--seek-fg)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <RefreshCw
+                  strokeWidth={1.8}
+                  className={`w-[18px] h-[18px] ${extracting ? 'animate-spin' : ''}`}
+                />
+              </button>
+            )}
 
             {hasMessages && (
               <button
                 type="button"
                 onClick={onClearChat}
-                title={t('清空并开始新对话', 'Clear & start new chat')}
-                aria-label={t('清空并开始新对话', 'Clear & start new chat')}
-                className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
+                title={
+                  historyBanner
+                    ? t('删除此历史记录', 'Delete this history record')
+                    : t('清空并开始新对话', 'Clear & start new chat')
+                }
+                aria-label={
+                  historyBanner
+                    ? t('删除此历史记录', 'Delete this history record')
+                    : t('清空并开始新对话', 'Clear & start new chat')
+                }
+                className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] text-[var(--text-secondary)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer transition-colors"
               >
                 <Trash2 strokeWidth={1.8} className="w-[18px] h-[18px]" />
               </button>
@@ -366,13 +414,16 @@ export function ContextCard({
 
             <button
               type="button"
-              onClick={onOpenPrompts}
-              title={t('提示词管理', 'Manage prompts')}
-              aria-label={t('提示词管理', 'Manage prompts')}
-              className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
+              onClick={onOpenHistory}
+              title={t('历史总结与对话记录', 'History & saved chats')}
+              aria-label={t('历史记录', 'History')}
+              className={`fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] cursor-pointer transition-colors ${
+                historyBanner
+                  ? 'bg-[var(--cite-bg)] text-[var(--cite-fg)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+              }`}
             >
-              <ScrollText strokeWidth={1.8} className="w-[18px] h-[18px]" />
+              <History strokeWidth={1.8} className="w-[18px] h-[18px]" />
             </button>
 
             <button
@@ -380,8 +431,7 @@ export function ContextCard({
               onClick={onOpenSettings}
               title={t('模型与参数设置', 'Models & settings')}
               aria-label={t('模型与参数设置', 'Models & settings')}
-              className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
+              className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
             >
               <Settings strokeWidth={1.8} className="w-[18px] h-[18px]" />
             </button>
@@ -583,9 +633,108 @@ export function ContextCard({
         </div>
       )}
 
+      {/* History viewing banner: distinguishes archived records from the live active browser tab */}
+      <AnimatePresence>
+        {historyBanner && (
+          <m.div
+            key={`history-banner-${historyBanner.url}`}
+            initial={{ opacity: 0, y: -6, height: 0 }}
+            animate={{
+              opacity: 1,
+              y: 0,
+              height: 'auto',
+              transition: SPRING_SNAPPY,
+            }}
+            exit={{
+              opacity: 0,
+              y: -4,
+              height: 0,
+              transition: { duration: 0.16, ease: EASE_FUNCTIONAL },
+            }}
+            className="overflow-hidden px-3 pt-2"
+          >
+            <div
+              className="rounded-[9px] border px-2.5 py-1.5 space-y-1 text-[11.5px]"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-strong)',
+              }}
+            >
+              <div className="flex items-center gap-2">
+                <span
+                  className="inline-flex items-center gap-1.5 min-w-0 flex-1 font-medium"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <History
+                    strokeWidth={1.9}
+                    className="w-3.5 h-3.5 shrink-0"
+                    style={{ color: 'var(--text-secondary)' }}
+                  />
+                  <span className="truncate">
+                    {t('历史记录', 'History')}
+                    {historyBanner.savedAt ? (
+                      <span
+                        className="font-mono-tabular font-normal ml-1.5 text-[11px]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        · {formatSavedTime(historyBanner.savedAt, isZh)}
+                      </span>
+                    ) : null}
+                  </span>
+                </span>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {onOpenHistoryUrl && (
+                    <button
+                      type="button"
+                      onClick={onOpenHistoryUrl}
+                      className="fm-pressable inline-flex items-center gap-1 px-2 py-1 rounded-[7px] border text-[11px] font-medium cursor-pointer hover:bg-[var(--bg-surface)]"
+                      style={{
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                      title={t('在浏览器中打开原网页', 'Open original webpage')}
+                    >
+                      <ExternalLink strokeWidth={1.9} className="w-3 h-3" />
+                      <span>{t('打开原网页', 'Open page')}</span>
+                    </button>
+                  )}
+                  {onReturnToCurrentPage && (
+                    <button
+                      type="button"
+                      onClick={onReturnToCurrentPage}
+                      className="fm-pressable inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium cursor-pointer hover:opacity-90"
+                      style={{
+                        backgroundColor: 'var(--btn-primary-bg)',
+                        color: 'var(--btn-primary-fg)',
+                      }}
+                    >
+                      <CornerUpLeft strokeWidth={2} className="w-3 h-3" />
+                      <span>{t('返回当前页', 'Current tab')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {historyBanner.contextStripped && (
+                <div
+                  className="text-[11px] leading-snug"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t(
+                    '此记录已归档仅保留对话，可直接追问；打开原网页可重新载入正文。',
+                    'Archived with chat only — you can still ask follow-ups, or open the page to reload full text.',
+                  )}
+                </div>
+              )}
+            </div>
+          </m.div>
+        )}
+      </AnimatePresence>
+
       {/* Non-intrusive banner when user switches browser tabs while chatting */}
       <AnimatePresence>
-        {pendingTab && (
+        {!historyBanner && pendingTab && (
           <m.div
             key={pendingTab.url}
             initial={{ opacity: 0, y: -6, height: 0 }}
@@ -620,14 +769,16 @@ export function ContextCard({
               </span>
               <button
                 type="button"
-                onClick={() => onSwitchToPendingTab(true)}
+                onClick={() => onSwitchToPendingTab(!pendingTab.hasSavedHistory)}
                 className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] text-[11.5px] font-medium shrink-0 cursor-pointer hover:opacity-90"
                 style={{
                   backgroundColor: 'var(--btn-primary-bg)',
                   color: 'var(--btn-primary-fg)',
                 }}
               >
-                {t('切换总结', 'Switch')}
+                {pendingTab.hasSavedHistory
+                  ? t('查看历史', 'Load chat')
+                  : t('切换总结', 'Switch')}
                 <ArrowRight strokeWidth={2} className="w-3.5 h-3.5" />
               </button>
               <button

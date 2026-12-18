@@ -14,6 +14,7 @@ import type {
   ChatMessage,
   DisplayMode,
   FetchModelsResult,
+  HistorySessionItem,
   LLMImageAttachment,
   LLMProtocol,
   MagpieProbeResult,
@@ -56,13 +57,17 @@ import {
   renderPromptTemplate,
 } from '../../src/lib/prompts';
 import {
+  clearAllSessions,
   deleteSession,
+  hasPersistableMessages,
+  hasSessionForUrl,
   loadSession,
   loadSettings,
   makeSessionKey,
   normalizeComparableUrl,
   saveSession,
   saveSettings,
+  subscribeSessionIndex,
   subscribeSettings,
 } from '../../src/lib/storage';
 import { SPRING_SNAPPY } from '../../src/lib/motion';
@@ -70,8 +75,9 @@ import { formatTimestamp } from '../../src/lib/extractors/common';
 import {
   getWebSearchRouteLabel,
   resolveWebSearchRoute,
+  sanitizeHttpUrl,
 } from '../../src/lib/webSearchRouting';
-import { ContextCard } from '../../src/components/ContextCard';
+import { ContextCard, type HistoryViewBanner } from '../../src/components/ContextCard';
 import { StreamingMessage } from '../../src/components/StreamingMessage';
 import { PromptBar, type PendingProtocolSwitch } from '../../src/components/PromptBar';
 import { ToastStack } from '../../src/components/ToastStack';
@@ -81,12 +87,15 @@ import {
 } from '../../src/components/TelegraphPublishModal';
 import { useThemeAndFont } from './hooks/useThemeAndFont';
 import { useChatStream } from './hooks/useChatStream';
-import { cleanHistoryForRequest, toLLMMessages, trimHistoryToBudget } from './chatState';
+import { cleanHistoryForRequest, markStreamAborted, toLLMMessages, trimHistoryToBudget } from './chatState';
 import { useFloatingWindow } from './hooks/useFloatingWindow';
 import { useScrollNav } from './hooks/useScrollNav';
 
 const SettingsDrawer = lazy(() =>
   import('../../src/components/SettingsDrawer').then((mod) => ({ default: mod.SettingsDrawer })),
+);
+const HistoryDrawer = lazy(() =>
+  import('../../src/components/HistoryDrawer').then((mod) => ({ default: mod.HistoryDrawer })),
 );
 
 interface PendingTabNotice {
@@ -94,6 +103,11 @@ interface PendingTabNotice {
   url: string;
   title: string;
   favIconUrl?: string;
+  hasSavedHistory?: boolean;
+}
+
+interface ViewingHistoryState extends HistoryViewBanner {
+  key: string;
 }
 
 function mapSummaryLanguageToCode(lang: string): string {
@@ -111,6 +125,11 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsMounted, setSettingsMounted] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'providers' | 'prompts' | 'features' | 'general'>('providers');
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyMounted, setHistoryMounted] = useState(false);
+  const [viewingHistory, setViewingHistory] = useState<ViewingHistoryState | null>(null);
+  const viewingHistoryRef = useRef<ViewingHistoryState | null>(null);
+  viewingHistoryRef.current = viewingHistory;
   const [telegraphTargetId, setTelegraphTargetId] = useState<string | null>(null);
   const [sessionTelegraph, setSessionTelegraph] = useState<TelegraphPublishInfo | undefined>(
     undefined,
@@ -128,7 +147,7 @@ export default function App() {
     handleCloseFloating,
     handleToggleFloatingExpanded,
   } = useFloatingWindow(
-    settingsOpen || Boolean(telegraphTargetId),
+    settingsOpen || historyOpen || Boolean(telegraphTargetId),
     settingsLoaded ? settings.themeMode : undefined,
   );
 
@@ -137,6 +156,12 @@ export default function App() {
       setSettingsMounted(true);
     }
   }, [settingsOpen, settingsMounted]);
+
+  useEffect(() => {
+    if (historyOpen && !historyMounted) {
+      setHistoryMounted(true);
+    }
+  }, [historyOpen, historyMounted]);
 
   const [pageContext, setPageContext] = useState<PageContext | null>(null);
   const [extracting, setExtracting] = useState(false);
@@ -156,6 +181,11 @@ export default function App() {
   const [emptyMagpiePortInput, setEmptyMagpiePortInput] = useState('');
 
   const activeSessionKeyRef = useRef<string>('');
+  const [liveTabUrl, setLiveTabUrl] = useState<string>('');
+  const liveTabRef = useRef<{ tabId?: number; url?: string } | null>(null);
+  const pendingOpenHistoryRef = useRef<{ key: string; tabId?: number; expiresAt: number } | null>(
+    null,
+  );
   const extractSeqRef = useRef<number>(0);
   const sessionOverrideSystemRef = useRef<string | undefined>(undefined);
   const sessionEmbeddedContentRef = useRef<boolean>(false);
@@ -242,27 +272,36 @@ export default function App() {
       nextTelegraph?: TelegraphPublishInfo | null,
     ) => {
       const page = nextPage !== undefined ? nextPage : pageRef.current;
-      if (!page || !page.url) return;
-      const key = makeSessionKey(page.tabId, page.url);
+      const historyView = viewingHistoryRef.current;
+      const targetUrl = page?.url || historyView?.url || '';
+      if (!targetUrl) return;
+      const key = historyView?.key || makeSessionKey(targetUrl);
       activeSessionKeyRef.current = key;
+      if (!hasPersistableMessages(nextMessages)) return;
+
       const resolvedProtocol =
         nextProtocol !== undefined ? nextProtocol : sessionProtocolRef.current;
       const resolvedTelegraph =
         nextTelegraph !== undefined ? nextTelegraph ?? undefined : sessionTelegraphRef.current;
+      const now = Date.now();
+      if (historyView) {
+        setViewingHistory((prev) => (prev && prev.key === key ? { ...prev, savedAt: now } : prev));
+      }
       saveSession({
         key,
-        tabId: page.tabId,
-        url: page.url,
-        title: page.title,
-        favIconUrl: page.favIconUrl,
+        tabId: page?.tabId ?? -1,
+        url: targetUrl,
+        title: page?.title || targetUrl,
+        favIconUrl: page?.favIconUrl,
         pageContext: page,
         messages: nextMessages,
         paramsOverride: nextOverride ?? paramsOverrideRef.current,
         sessionProtocol: resolvedProtocol ?? undefined,
         overrideSystem: sessionOverrideSystemRef.current,
         embeddedContent: sessionEmbeddedContentRef.current || undefined,
+        contextStripped: historyView?.contextStripped || undefined,
         telegraph: resolvedTelegraph,
-        updatedAt: Date.now(),
+        updatedAt: now,
       }).catch(() => {});
     },
     [],
@@ -286,14 +325,22 @@ export default function App() {
   isZhRef.current = isZh;
 
   // Session persistence is requested from stream reducers and flushed after commit (never inside a
-  // state updater, which React may invoke twice).
-  const persistPendingRef = useRef(false);
+  // state updater, which React may invoke twice). Snapshot the target session key so switching
+  // tabs/history before commit can never write stale messages under the new session's key.
+  const persistPendingKeyRef = useRef<string | null>(null);
   const requestPersist = useCallback(() => {
-    persistPendingRef.current = true;
+    persistPendingKeyRef.current =
+      viewingHistoryRef.current?.key || activeSessionKeyRef.current || null;
+  }, []);
+  const cancelPendingPersist = useCallback(() => {
+    persistPendingKeyRef.current = null;
   }, []);
   useEffect(() => {
-    if (!persistPendingRef.current) return;
-    persistPendingRef.current = false;
+    const targetKey = persistPendingKeyRef.current;
+    if (!targetKey) return;
+    persistPendingKeyRef.current = null;
+    const currentKey = viewingHistoryRef.current?.key || activeSessionKeyRef.current;
+    if (!currentKey || targetKey !== currentKey) return;
     persistCurrentSession(messages);
   }, [messages, persistCurrentSession]);
 
@@ -304,6 +351,24 @@ export default function App() {
     hasActiveRequest,
     sendStreamRequest,
   } = useChatStream({ setMessages, requestPersist, isZhRef });
+
+  /**
+   * When switching away from an active stream (tab switch / history switch / return to live page),
+   * flush any partial streamed output into the *original* session synchronously before mutating
+   * viewingHistory/pageContext, then abort silently so the deferred effect cannot cross-write.
+   */
+  const flushAbortedSessionBeforeSwitch = useCallback(() => {
+    if (hasActiveRequest()) {
+      const abortedMessages = messagesRef.current.map((m) =>
+        m.status === 'streaming' ? markStreamAborted(m) : m,
+      );
+      if (hasPersistableMessages(abortedMessages)) {
+        persistCurrentSession(abortedMessages);
+      }
+      abortActiveStream({ skipPersist: true });
+    }
+    cancelPendingPersist();
+  }, [abortActiveStream, cancelPendingPersist, hasActiveRequest, persistCurrentSession]);
 
   const handleUpdateSettings = useCallback(
     (next: AppSettings) => {
@@ -444,11 +509,12 @@ export default function App() {
         };
       })();
 
+      const hasPageBodyText = Boolean(page && !page.restricted && page.content.trim().length > 0);
       const hasPageContext = Boolean(
-        page && !page.restricted && (page.charCount > 0 || pageImageList.length > 0),
+        page && !page.restricted && (hasPageBodyText || pageImageList.length > 0),
       );
       const contextDetailParts: string[] = [];
-      if (page && page.charCount > 0) {
+      if (page && hasPageBodyText) {
         contextDetailParts.push(
           localeRef.current === 'zh-CN'
             ? `${page.paragraphs.length} 段 · ${page.charCount} 字`
@@ -686,8 +752,11 @@ export default function App() {
   const extractAndSyncTab = useCallback(
     async (opts?: { tabId?: number; forceSummarize?: boolean; ignoreCache?: boolean }) => {
       const seq = ++extractSeqRef.current;
+      cancelPendingPersist();
       setExtracting(true);
       setPendingTab(null);
+      setViewingHistory(null);
+      viewingHistoryRef.current = null;
       try {
         const curSettings = settingsRef.current;
         const extracted = (await chrome.runtime.sendMessage({
@@ -708,16 +777,18 @@ export default function App() {
           );
         }
 
+        liveTabRef.current = { tabId: extracted.tabId, url: extracted.url };
+        setLiveTabUrl(extracted.url);
         setPageContext(extracted);
         pageRef.current = extracted;
 
-        const key = makeSessionKey(extracted.tabId, extracted.url);
+        const key = makeSessionKey(extracted.url);
         activeSessionKeyRef.current = key;
 
         if (!opts?.ignoreCache) {
           const cached = await loadSession(key).catch(() => undefined);
           if (seq !== extractSeqRef.current) return;
-          if (cached && cached.messages.length > 0 && !opts?.forceSummarize) {
+          if (cached && hasPersistableMessages(cached.messages) && !opts?.forceSummarize) {
             setMessages(cached.messages);
             setParamsOverride(cached.paramsOverride || {});
             const cachedProto = cached.sessionProtocol ?? null;
@@ -728,6 +799,38 @@ export default function App() {
             setSessionTelegraph(cached.telegraph);
             sessionTelegraphRef.current = cached.telegraph;
             setPendingProtocolSwitch(null);
+
+            const isRestoredAcrossSession =
+              (typeof cached.tabId === 'number' && cached.tabId !== extracted.tabId) ||
+              Boolean(cached.contextStripped) ||
+              Date.now() - (cached.updatedAt || 0) > 5 * 60 * 1000;
+
+            // Refresh stored record with the freshly extracted pageContext while preserving original updatedAt
+            // so simply revisiting an older page does not bump it to "Today / Just now".
+            if (cached.contextStripped || cached.tabId !== extracted.tabId) {
+              saveSession(
+                {
+                  ...cached,
+                  key,
+                  tabId: extracted.tabId,
+                  url: extracted.url,
+                  title: extracted.title || cached.title,
+                  favIconUrl: extracted.favIconUrl || cached.favIconUrl,
+                  pageContext: extracted,
+                  contextStripped: undefined,
+                  updatedAt: cached.updatedAt || Date.now(),
+                },
+                { preserveUpdatedAt: true },
+              ).catch(() => {});
+            }
+
+            if (isRestoredAcrossSession) {
+              pushToast(
+                'info',
+                t('已恢复该网页的历史对话', 'Restored previous chat for this page'),
+                t('如需重新总结，可点击右上角清空或按快捷键', 'Clear chat or press shortcut to summarize again'),
+              );
+            }
             return;
           }
         }
@@ -780,7 +883,7 @@ export default function App() {
         }
       }
     },
-    [pushToast, runPromptTemplate],
+    [cancelPendingPersist, pushToast, runPromptTemplate],
   );
 
   // Initial load: verify floating launch token (prevent third-party iframe abuse), load settings & tab context
@@ -855,6 +958,32 @@ export default function App() {
       const tab = await chrome.tabs.get(tabId).catch(() => undefined);
       if (!tab?.url) return;
       if (!isFloatingMode && !tab.active) return;
+
+      liveTabRef.current = { tabId: tab.id, url: tab.url };
+      setLiveTabUrl(tab.url);
+      const tabKey = makeSessionKey(tab.url);
+
+      // If the user explicitly clicked "Open original page" from history, bind automatically once that tab loads
+      const pendingOpen = pendingOpenHistoryRef.current;
+      if (pendingOpen) {
+        if (Date.now() > pendingOpen.expiresAt) {
+          pendingOpenHistoryRef.current = null;
+        } else if (
+          (!pendingOpen.tabId || pendingOpen.tabId === tab.id) &&
+          pendingOpen.key === tabKey
+        ) {
+          pendingOpenHistoryRef.current = null;
+          flushAbortedSessionBeforeSwitch();
+          extractAndSyncTab({ tabId: tab.id, forceSummarize: false });
+          return;
+        }
+      }
+
+      // While browsing an archived history record, do not interrupt with live tab switches
+      if (viewingHistoryRef.current) {
+        return;
+      }
+
       const curPage = pageRef.current;
       if (
         curPage &&
@@ -868,11 +997,15 @@ export default function App() {
       if (messagesRef.current.length === 0) {
         extractAndSyncTab({ tabId: tab.id });
       } else {
+        const saved = await hasSessionForUrl(tab.url).catch(() => undefined);
+        // Re-check after async lookup in case the user switched to history or cleared messages
+        if (viewingHistoryRef.current || messagesRef.current.length === 0) return;
         setPendingTab({
           tabId: tab.id!,
           url: tab.url,
           title: tab.title || tab.url,
           favIconUrl: tab.favIconUrl,
+          hasSavedHistory: Boolean(saved),
         });
       }
     };
@@ -916,12 +1049,19 @@ export default function App() {
       chrome.tabs.onActivated.removeListener(onActivated);
       chrome.tabs.onUpdated.removeListener(onUpdated);
     };
-  }, [extractAndSyncTab, isFloatingMode, pinnedTabId]);
+  }, [extractAndSyncTab, flushAbortedSessionBeforeSwitch, isFloatingMode, pinnedTabId]);
 
   const handleSeekVideo = useCallback(
     async (seconds: number) => {
       const page = pageRef.current;
-      if (!page || page.tabId < 0) return;
+      if (viewingHistoryRef.current || !page || page.tabId < 0) {
+        pushToast(
+          'info',
+          t('历史模式无法直接控制播放进度', 'Cannot seek video in history view'),
+          t('点击顶部「打开原网页」即可跳转播放', 'Click "Open page" above to seek in the video'),
+        );
+        return;
+      }
       const res = (await chrome.runtime
         .sendMessage({
           type: 'ZEPHYR_SEEK_VIDEO',
@@ -945,7 +1085,14 @@ export default function App() {
   const handleSeekVideoCapture = useCallback(
     async (seconds: number): Promise<VideoFrameCaptureResult | null> => {
       const page = pageRef.current;
-      if (!page || page.tabId < 0) return null;
+      if (viewingHistoryRef.current || !page || page.tabId < 0) {
+        pushToast(
+          'info',
+          t('历史模式无法直接控制播放进度', 'Cannot seek video in history view'),
+          t('点击顶部「打开原网页」即可跳转播放', 'Click "Open page" above to seek in the video'),
+        );
+        return null;
+      }
       const res = (await chrome.runtime
         .sendMessage({
           type: 'ZEPHYR_SEEK_VIDEO',
@@ -972,7 +1119,14 @@ export default function App() {
   const handleCiteClick = useCallback(
     async (index: number, snippet?: string) => {
       const page = pageRef.current;
-      if (!page || page.tabId < 0) return;
+      if (viewingHistoryRef.current || !page || page.tabId < 0) {
+        pushToast(
+          'info',
+          t('历史模式无法高亮原文段落', 'Cannot highlight paragraph in history view'),
+          t('点击顶部「打开原网页」可回到页面定位', 'Click "Open page" above to jump to the source'),
+        );
+        return;
+      }
       const matchedPara = page.paragraphs.find((p) => p.index === index);
       const seekTime = typeof matchedPara?.startTime === 'number' ? matchedPara.startTime : undefined;
       const res = (await chrome.runtime
@@ -1007,6 +1161,17 @@ export default function App() {
       if (idx <= 0) return;
       const prevUser = messagesRef.current[idx - 1];
       if (!prevUser || prevUser.role !== 'user') return;
+      if (viewingHistoryRef.current?.contextStripped && prevUser.hidden) {
+        pushToast(
+          'info',
+          t('此归档记录不含原网页正文', 'Archived record has no original page text'),
+          t(
+            '点击顶部「打开原网页」重新载入正文后再重新生成总结',
+            'Click "Open page" above to reload the page before regenerating',
+          ),
+        );
+        return;
+      }
       const baseHistory = messagesRef.current.slice(0, idx - 1);
       runChatTurn({
         userContent: prevUser.content,
@@ -1019,11 +1184,219 @@ export default function App() {
         baseHistory,
       });
     },
-    [runChatTurn],
+    [pushToast, runChatTurn, t],
   );
 
+  const handleReturnToCurrentPage = useCallback(() => {
+    flushAbortedSessionBeforeSwitch();
+    pendingOpenHistoryRef.current = null;
+    setViewingHistory(null);
+    viewingHistoryRef.current = null;
+    extractAndSyncTab({ tabId: pinnedTabId, forceSummarize: false });
+  }, [extractAndSyncTab, flushAbortedSessionBeforeSwitch, pinnedTabId]);
+
+  const handleOpenOriginalUrl = useCallback(
+    async (rawUrl: string) => {
+      const safeUrl = sanitizeHttpUrl(rawUrl);
+      if (!safeUrl) {
+        pushToast('error', t('无法打开此链接', 'Cannot open this URL'));
+        return;
+      }
+      const targetKey = makeSessionKey(safeUrl);
+      setHistoryOpen(false);
+
+      // Prefer switching to an existing open tab with the same normalized URL
+      try {
+        const currentWinTabs = await chrome.tabs.query({ currentWindow: true });
+        let match = currentWinTabs.find((tab) => tab.url && makeSessionKey(tab.url) === targetKey);
+        if (!match) {
+          const allTabs = await chrome.tabs.query({});
+          match = allTabs.find((tab) => tab.url && makeSessionKey(tab.url) === targetKey);
+        }
+        if (match?.id !== undefined) {
+          await chrome.tabs.update(match.id, { active: true });
+          if (match.windowId !== undefined) {
+            await chrome.windows.update(match.windowId, { focused: true }).catch(() => {});
+          }
+          if (!isFloatingMode) {
+            pendingOpenHistoryRef.current = null;
+            flushAbortedSessionBeforeSwitch();
+            extractAndSyncTab({ tabId: match.id, forceSummarize: false });
+          }
+          return;
+        }
+      } catch {
+        // Fallback to creating a new tab below
+      }
+
+      if (!isFloatingMode) {
+        pendingOpenHistoryRef.current = {
+          key: targetKey,
+          expiresAt: Date.now() + 15_000,
+        };
+      }
+      try {
+        const created = await chrome.tabs.create({ url: safeUrl, active: true });
+        if (!isFloatingMode && pendingOpenHistoryRef.current?.key === targetKey && created?.id !== undefined) {
+          pendingOpenHistoryRef.current.tabId = created.id;
+        }
+      } catch {
+        pendingOpenHistoryRef.current = null;
+        pushToast('error', t('打开原网页失败', 'Failed to open original page'));
+      }
+    },
+    [extractAndSyncTab, flushAbortedSessionBeforeSwitch, isFloatingMode, pushToast, t],
+  );
+
+  const handleSelectHistorySession = useCallback(
+    async (item: HistorySessionItem) => {
+      setHistoryOpen(false);
+      pendingOpenHistoryRef.current = null;
+      // Already displaying this exact live session
+      if (!viewingHistoryRef.current && activeSessionKeyRef.current === item.key && messagesRef.current.length > 0) {
+        return;
+      }
+      // If the selected record matches the current live browser tab, switch back to live mode seamlessly
+      if (liveTabRef.current?.url && makeSessionKey(liveTabRef.current.url) === item.key) {
+        flushAbortedSessionBeforeSwitch();
+        extractAndSyncTab({ tabId: liveTabRef.current.tabId ?? pinnedTabId, forceSummarize: false });
+        return;
+      }
+
+      const seq = ++extractSeqRef.current;
+      setExtracting(false);
+      flushAbortedSessionBeforeSwitch();
+      const session = await loadSession(item.key).catch(() => undefined);
+      if (seq !== extractSeqRef.current) return;
+      if (!session || !hasPersistableMessages(session.messages)) {
+        pushToast(
+          'info',
+          t('该历史记录已不存在或为空', 'History record is empty or no longer exists'),
+        );
+        return;
+      }
+
+      const archivedPage: PageContext = session.pageContext
+        ? { ...session.pageContext, tabId: -1 }
+        : {
+            tabId: -1,
+            url: session.url,
+            title: session.title || item.title,
+            favIconUrl: session.favIconUrl || item.favIconUrl,
+            content: '',
+            paragraphs: [],
+            charCount: 0,
+            truncated: false,
+            extractedAt: session.updatedAt,
+            contentType: item.contentType,
+          };
+
+      const nextHistoryState: ViewingHistoryState = {
+        key: session.key,
+        url: session.url || item.url,
+        savedAt: session.updatedAt || item.updatedAt,
+        contextStripped: session.contextStripped,
+      };
+      activeSessionKeyRef.current = session.key;
+      setViewingHistory(nextHistoryState);
+      viewingHistoryRef.current = nextHistoryState;
+      setPendingTab(null);
+      setPendingProtocolSwitch(null);
+      setPageContext(archivedPage);
+      pageRef.current = archivedPage;
+      setMessages(session.messages);
+      setParamsOverride(session.paramsOverride || {});
+      const cachedProto = session.sessionProtocol ?? null;
+      setSessionProtocol(cachedProto);
+      sessionProtocolRef.current = cachedProto;
+      sessionOverrideSystemRef.current = session.overrideSystem;
+      sessionEmbeddedContentRef.current = Boolean(session.embeddedContent);
+      setSessionTelegraph(session.telegraph);
+      sessionTelegraphRef.current = session.telegraph;
+    },
+    [extractAndSyncTab, flushAbortedSessionBeforeSwitch, pinnedTabId, pushToast, t],
+  );
+
+  const handleDeleteHistorySession = useCallback(
+    async (key: string) => {
+      await deleteSession(key).catch(() => {});
+      if (viewingHistoryRef.current?.key === key) {
+        abortActiveStream({ skipPersist: true });
+        cancelPendingPersist();
+        pendingOpenHistoryRef.current = null;
+        setViewingHistory(null);
+        viewingHistoryRef.current = null;
+        extractAndSyncTab({ tabId: pinnedTabId, forceSummarize: false });
+      } else if (!viewingHistoryRef.current && activeSessionKeyRef.current === key) {
+        abortActiveStream({ skipPersist: true });
+        cancelPendingPersist();
+        setMessages([]);
+        setSessionProtocol(null);
+        sessionProtocolRef.current = null;
+        sessionOverrideSystemRef.current = undefined;
+        sessionEmbeddedContentRef.current = false;
+        setSessionTelegraph(undefined);
+        sessionTelegraphRef.current = undefined;
+        setPendingProtocolSwitch(null);
+      }
+      pushToast('info', t('已删除该历史记录', 'History record deleted'));
+    },
+    [abortActiveStream, cancelPendingPersist, extractAndSyncTab, pinnedTabId, pushToast, t],
+  );
+
+  const handleClearAllHistory = useCallback(async () => {
+    await clearAllSessions().catch(() => {});
+    abortActiveStream({ skipPersist: true });
+    cancelPendingPersist();
+    setMessages([]);
+    setSessionProtocol(null);
+    sessionProtocolRef.current = null;
+    sessionOverrideSystemRef.current = undefined;
+    sessionEmbeddedContentRef.current = false;
+    setSessionTelegraph(undefined);
+    sessionTelegraphRef.current = undefined;
+    setPendingProtocolSwitch(null);
+    if (viewingHistoryRef.current) {
+      setHistoryOpen(false);
+      pendingOpenHistoryRef.current = null;
+      setViewingHistory(null);
+      viewingHistoryRef.current = null;
+      extractAndSyncTab({ tabId: pinnedTabId, forceSummarize: false });
+    }
+    pushToast('success', t('已清空全部历史记录', 'All saved history cleared'));
+  }, [abortActiveStream, cancelPendingPersist, extractAndSyncTab, pinnedTabId, pushToast, t]);
+
+  // If the currently viewed history record is removed from Settings -> Clear All or another window, exit history view cleanly
+  useEffect(() => {
+    return subscribeSessionIndex((items) => {
+      const currentHistory = viewingHistoryRef.current;
+      if (!currentHistory) return;
+      if (!items.some((it) => it.key === currentHistory.key)) {
+        abortActiveStream({ skipPersist: true });
+        cancelPendingPersist();
+        pendingOpenHistoryRef.current = null;
+        setViewingHistory(null);
+        viewingHistoryRef.current = null;
+        extractAndSyncTab({ tabId: pinnedTabId, forceSummarize: false });
+      }
+    });
+  }, [abortActiveStream, cancelPendingPersist, extractAndSyncTab, pinnedTabId]);
+
   const handleClearChat = () => {
-    abortActiveStream();
+    if (viewingHistoryRef.current) {
+      const keyToDelete = viewingHistoryRef.current.key;
+      abortActiveStream({ skipPersist: true });
+      cancelPendingPersist();
+      deleteSession(keyToDelete).catch(() => {});
+      pendingOpenHistoryRef.current = null;
+      setViewingHistory(null);
+      viewingHistoryRef.current = null;
+      extractAndSyncTab({ tabId: pinnedTabId, forceSummarize: false });
+      pushToast('info', t('已删除该历史记录', 'History record deleted'));
+      return;
+    }
+    abortActiveStream({ skipPersist: true });
+    cancelPendingPersist();
     setMessages([]);
     setSessionProtocol(null);
     sessionProtocolRef.current = null;
@@ -1121,7 +1494,8 @@ export default function App() {
       return;
     }
 
-    abortActiveStream();
+    abortActiveStream({ skipPersist: true });
+    cancelPendingPersist();
     setMessages([]);
     setSessionProtocol(null);
     sessionProtocolRef.current = null;
@@ -1153,6 +1527,7 @@ export default function App() {
     );
   }, [
     abortActiveStream,
+    cancelPendingPersist,
     handleUpdateSettings,
     pendingProtocolSwitch,
     pushToast,
@@ -1702,27 +2077,36 @@ export default function App() {
         extracting={extracting}
         hasMessages={messages.length > 0}
         pendingTab={pendingTab}
+        historyBanner={viewingHistory}
         onRefresh={() =>
           extractAndSyncTab({ tabId: pinnedTabId, ignoreCache: true, forceSummarize: false })
         }
         onClearChat={handleClearChat}
-        onOpenPrompts={() => {
-          setSettingsTab('prompts');
-          setSettingsOpen(true);
+        onOpenHistory={() => {
+          setSettingsOpen(false);
+          setHistoryOpen(true);
         }}
         onOpenSettings={() => {
+          setHistoryOpen(false);
           setSettingsTab('providers');
           setSettingsOpen(true);
         }}
-        onSwitchToPendingTab={(autoSum) =>
-          pendingTab &&
+        onReturnToCurrentPage={viewingHistory ? handleReturnToCurrentPage : undefined}
+        onOpenHistoryUrl={
+          viewingHistory && sanitizeHttpUrl(viewingHistory.url)
+            ? () => handleOpenOriginalUrl(viewingHistory.url)
+            : undefined
+        }
+        onSwitchToPendingTab={(autoSum) => {
+          if (!pendingTab) return;
+          flushAbortedSessionBeforeSwitch();
           extractAndSyncTab({
             tabId: pendingTab.tabId,
             forceSummarize: autoSum,
-          })
-        }
+          });
+        }}
         onDismissPendingTab={() => setPendingTab(null)}
-        onSeekVideo={isVideoPage ? handleSeekVideo : undefined}
+        onSeekVideo={isVideoPage && !viewingHistory ? handleSeekVideo : undefined}
         floatingExpanded={isFloatingMode ? floatingExpanded : undefined}
         onToggleFloatingExpanded={isFloatingMode ? handleToggleFloatingExpanded : undefined}
         onCloseFloating={isFloatingMode ? handleCloseFloating : undefined}
@@ -2026,7 +2410,7 @@ export default function App() {
               isFirstMessage={idx === 0}
               isVideo={isVideoPage}
               videoKeyframesEnabled={settings.videoKeyframesEnabled}
-              tabId={pageContext?.tabId}
+              tabId={viewingHistory ? undefined : pageContext?.tabId}
               videoMeta={pageContext?.video}
               paragraphs={pageParagraphs}
               showThinkingTrace={settings.showThinkingTrace}
@@ -2105,20 +2489,30 @@ export default function App() {
         disabled={extracting}
         refreshingProfileId={refreshingProfileId}
         placeholder={
-          pageContext?.restricted
-            ? t(
-                '当前为受限页面，可直接粘贴文本提问，或输入 / 选择提示词...',
-                'Restricted page — paste text to ask, or type / for prompts...',
-              )
-            : isVideoPage
+          viewingHistory
+            ? viewingHistory.contextStripped
               ? t(
-                  '针对当前视频继续提问，或输入 / 选择提示词...',
-                  'Ask about this video, or type / to choose a prompt...',
+                  '基于历史对话继续追问，或打开原网页重新载入正文...',
+                  'Ask follow-ups on this saved chat, or open the page to reload full text...',
                 )
               : t(
-                  '针对当前网页继续提问，或输入 / 选择提示词...',
-                  'Ask about this page, or type / to choose a prompt...',
+                  '针对此历史记录继续提问，或输入 / 选择提示词...',
+                  'Continue asking about this history record, or type / for prompts...',
                 )
+            : pageContext?.restricted
+              ? t(
+                  '当前为受限页面，可直接粘贴文本提问，或输入 / 选择提示词...',
+                  'Restricted page — paste text to ask, or type / for prompts...',
+                )
+              : isVideoPage
+                ? t(
+                    '针对当前视频继续提问，或输入 / 选择提示词...',
+                    'Ask about this video, or type / to choose a prompt...',
+                  )
+                : t(
+                    '针对当前网页继续提问，或输入 / 选择提示词...',
+                    'Ask about this page, or type / to choose a prompt...',
+                  )
         }
         inputRef={inputRef}
         onSelectModel={handleSelectModel}
@@ -2185,6 +2579,11 @@ export default function App() {
         onSaveOverrideToProfile={handleSaveOverrideToProfile}
         onSubmitText={(text) => runChatTurn({ userContent: text })}
         onTriggerPromptTemplate={(tpl) => runPromptTemplate(tpl)}
+        onManagePrompts={() => {
+          setHistoryOpen(false);
+          setSettingsTab('prompts');
+          setSettingsOpen(true);
+        }}
         onAbort={abortActiveStream}
       />
 
@@ -2208,6 +2607,24 @@ export default function App() {
         onPublish={handlePublishTelegraph}
         onCopyUrl={handleCopyText}
       />
+
+      {/* Layered History Drawer (lazy-loaded on first open) */}
+      {historyMounted && (
+        <Suspense fallback={null}>
+          <HistoryDrawer
+            open={historyOpen}
+            activeSessionKey={
+              viewingHistory?.key || (pageContext?.url ? makeSessionKey(pageContext.url) : '')
+            }
+            liveTabKey={liveTabUrl ? makeSessionKey(liveTabUrl) : undefined}
+            onClose={() => setHistoryOpen(false)}
+            onSelectSession={handleSelectHistorySession}
+            onOpenOriginalUrl={handleOpenOriginalUrl}
+            onDeleteSession={handleDeleteHistorySession}
+            onClearAll={handleClearAllHistory}
+          />
+        </Suspense>
+      )}
 
       {/* Layered Settings Drawer (lazy-loaded on first open) */}
       {settingsMounted && (
