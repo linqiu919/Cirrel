@@ -70,6 +70,22 @@ import {
   subscribeSessionIndex,
   subscribeSettings,
 } from '../../src/lib/storage';
+import {
+  getExtensionsManageAddress,
+  isFirefox,
+  isRestrictedUrl,
+} from '../../src/lib/browserEnv';
+import {
+  closeNativeSidePanelSync,
+  openNativeSidePanelSync,
+  syncSidePanelActionBehavior,
+  writeDisplayModeMirrorSync,
+} from '../../src/lib/sidePanel';
+import {
+  hasAllUrlsHostPermission,
+  requestAllUrlsHostPermission,
+  shouldCheckHostPermission,
+} from '../../src/lib/hostPermissions';
 import { SPRING_SNAPPY } from '../../src/lib/motion';
 import { formatTimestamp } from '../../src/lib/extractors/common';
 import {
@@ -91,11 +107,14 @@ import { cleanHistoryForRequest, markStreamAborted, toLLMMessages, trimHistoryTo
 import { useFloatingWindow } from './hooks/useFloatingWindow';
 import { useScrollNav } from './hooks/useScrollNav';
 
+const loadSettingsDrawerModule = () => import('../../src/components/SettingsDrawer');
+const loadHistoryDrawerModule = () => import('../../src/components/HistoryDrawer');
+
 const SettingsDrawer = lazy(() =>
-  import('../../src/components/SettingsDrawer').then((mod) => ({ default: mod.SettingsDrawer })),
+  loadSettingsDrawerModule().then((mod) => ({ default: mod.SettingsDrawer })),
 );
 const HistoryDrawer = lazy(() =>
-  import('../../src/components/HistoryDrawer').then((mod) => ({ default: mod.HistoryDrawer })),
+  loadHistoryDrawerModule().then((mod) => ({ default: mod.HistoryDrawer })),
 );
 
 interface PendingTabNotice {
@@ -151,6 +170,14 @@ export default function App() {
     settingsLoaded ? settings.themeMode : undefined,
   );
 
+  const warmHistoryDrawer = useCallback(() => {
+    void loadHistoryDrawerModule().then(() => setHistoryMounted(true));
+  }, []);
+
+  const warmSettingsDrawer = useCallback(() => {
+    void loadSettingsDrawerModule().then(() => setSettingsMounted(true));
+  }, []);
+
   useEffect(() => {
     if (settingsOpen && !settingsMounted) {
       setSettingsMounted(true);
@@ -162,6 +189,38 @@ export default function App() {
       setHistoryMounted(true);
     }
   }, [historyOpen, historyMounted]);
+
+  // Preload & pre-mount lazy drawers during browser idle time after initial load
+  // so the very first click never stalls the slide-in spring with JS parse / Suspense mount.
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    let cancelled = false;
+    const warm = () => {
+      if (cancelled) return;
+      void loadHistoryDrawerModule().then(() => {
+        if (!cancelled) setHistoryMounted(true);
+      });
+      void loadSettingsDrawerModule().then(() => {
+        if (!cancelled) setSettingsMounted(true);
+      });
+    };
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(warm, { timeout: 1200 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(id);
+      };
+    }
+    const timer = window.setTimeout(warm, 450);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [settingsLoaded]);
 
   const [pageContext, setPageContext] = useState<PageContext | null>(null);
   const [extracting, setExtracting] = useState(false);
@@ -228,6 +287,24 @@ export default function App() {
     () => allPrompts.find((p) => p.id === activePromptId) || defaultSummaryPrompt,
     [allPrompts, activePromptId, defaultSummaryPrompt],
   );
+
+  const [missingHostPermission, setMissingHostPermission] = useState(false);
+
+  useEffect(() => {
+    if (!shouldCheckHostPermission()) return;
+    let active = true;
+    const check = () => {
+      hasAllUrlsHostPermission().then((granted) => {
+        if (active) setMissingHostPermission(!granted);
+      });
+    };
+    check();
+    window.addEventListener('focus', check);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', check);
+    };
+  }, []);
 
   useEffect(() => {
     setActivePromptId(settings.defaultSummaryPromptId);
@@ -769,10 +846,11 @@ export default function App() {
         if (seq !== extractSeqRef.current) return;
 
         if (!extracted || typeof extracted.tabId !== 'number') {
+          const manageAddr = getExtensionsManageAddress();
           throw new Error(
             t(
-              '后台服务暂未响应，请在扩展管理页刷新 Cirrel 后重试',
-              'Background service did not respond. Reload Cirrel in chrome://extensions and retry.',
+              `后台服务暂未响应，请在扩展管理页（${manageAddr}）刷新 Cirrel 后重试`,
+              `Background service did not respond. Reload Cirrel in ${manageAddr} and retry.`,
             ),
           );
         }
@@ -904,15 +982,27 @@ export default function App() {
       let forceSummarize = false;
       let targetTabId: number | undefined = pinnedTabId;
       try {
-        const sessionData = await chrome.storage.session?.get('zephyr:pendingCommand');
-        const pending = sessionData?.['zephyr:pendingCommand'] as
-          | { type?: string; tabId?: number; timestamp?: number }
-          | undefined;
-        if (pending && pending.type === 'SUMMARIZE' && Date.now() - (pending.timestamp || 0) < 6000) {
-          if (!pinnedTabId || !pending.tabId || pending.tabId === pinnedTabId) {
+        let pending: { type?: string; tabId?: number; timestamp?: number } | undefined;
+        if (chrome.storage?.session?.get) {
+          const sessionData = await chrome.storage.session.get('zephyr:pendingCommand');
+          pending = sessionData?.['zephyr:pendingCommand'] as
+            | { type?: string; tabId?: number; timestamp?: number }
+            | undefined;
+          if (pending && pending.type === 'SUMMARIZE' && Date.now() - (pending.timestamp || 0) < 6000) {
+            if (!pinnedTabId || !pending.tabId || pending.tabId === pinnedTabId) {
+              forceSummarize = true;
+              targetTabId = pinnedTabId ?? pending.tabId;
+              await chrome.storage.session.remove('zephyr:pendingCommand');
+            }
+          }
+        } else {
+          const res = (await chrome.runtime.sendMessage({
+            type: 'ZEPHYR_CONSUME_PENDING_COMMAND',
+            tabId: pinnedTabId,
+          })) as { ok?: boolean; pending?: { type?: string; tabId?: number } | null } | undefined;
+          if (res?.pending?.type === 'SUMMARIZE') {
             forceSummarize = true;
-            targetTabId = pinnedTabId ?? pending.tabId;
-            await chrome.storage.session?.remove('zephyr:pendingCommand');
+            targetTabId = pinnedTabId ?? res.pending.tabId;
           }
         }
       } catch {
@@ -951,6 +1041,8 @@ export default function App() {
 
   // Tab switch / navigation awareness (including SPA URL changes on Bilibili & YouTube)
   useEffect(() => {
+    // Firefox web-embedded floating iframes lack chrome.tabs (Bug 1443253); they are pinned to pinnedTabId anyway.
+    if (!chrome.tabs?.onActivated || !chrome.tabs?.onUpdated) return;
     let debounceTimer: number | undefined;
 
     const handleTabChange = async (tabId: number) => {
@@ -1204,6 +1296,22 @@ export default function App() {
       }
       const targetKey = makeSessionKey(safeUrl);
       setHistoryOpen(false);
+
+      // Firefox web-embedded floating iframes lack chrome.tabs; delegate tab focus/create to background
+      if (!chrome.tabs?.query || !chrome.tabs?.create) {
+        try {
+          const res = (await chrome.runtime.sendMessage({
+            type: 'ZEPHYR_OPEN_URL_TAB',
+            url: safeUrl,
+          })) as { ok?: boolean } | undefined;
+          if (!res?.ok) {
+            pushToast('error', t('打开原网页失败', 'Failed to open original page'));
+          }
+        } catch {
+          pushToast('error', t('打开原网页失败', 'Failed to open original page'));
+        }
+        return;
+      }
 
       // Prefer switching to an existing open tab with the same normalized URL
       try {
@@ -1813,33 +1921,59 @@ export default function App() {
   const handleChangeDisplayMode = useCallback(
     (nextMode: DisplayMode) => {
       const cur = settingsRef.current;
-      const openOptions: chrome.sidePanel.OpenOptions | null =
+      const openOptions: { windowId?: number; tabId?: number } | null =
         nextMode === 'sidepanel' && isFloatingMode
           ? currentWindowIdRef.current
             ? { windowId: currentWindowIdRef.current }
             : pinnedTabId
               ? { tabId: pinnedTabId }
-              : null
+              : isFirefox()
+                ? {}
+                : null
           : null;
 
-      // IMPORTANT: Call chrome.sidePanel.open() synchronously BEFORE any await
-      // so Chrome preserves the user click gesture.
+      // IMPORTANT: Call openNativeSidePanelSync() synchronously BEFORE any await
+      // so both Chrome sidePanel.open and Firefox sidebarAction.open preserve the user click gesture.
       const sidePanelOpenPromise = openOptions
-        ? chrome.sidePanel.open(openOptions)
+        ? openNativeSidePanelSync(openOptions)
         : null;
 
       if (cur.displayMode !== nextMode) {
+        writeDisplayModeMirrorSync(nextMode);
         handleUpdateSettings({ ...cur, displayMode: nextMode });
       }
 
       if (nextMode === 'sidepanel' && isFloatingMode) {
-        chrome.sidePanel
-          .setPanelBehavior({ openPanelOnActionClick: true })
+        syncSidePanelActionBehavior('sidepanel').catch(() => {});
+        chrome.runtime
+          .sendMessage({ type: 'ZEPHYR_SET_DISPLAY_MODE', mode: 'sidepanel' })
           .catch(() => {});
         if (sidePanelOpenPromise) {
           sidePanelOpenPromise
-            .then(() => {
-              handleCloseFloating();
+            .then((opened) => {
+              if (opened) {
+                handleCloseFloating();
+              } else if (isFirefox()) {
+                // Firefox blocks opening native sidebar from web-embedded iframes (Bug 1443253 / 1392624).
+                // Notify clearly and close the floating modal so the user can open the sidebar via toolbar icon or Alt+Z.
+                pushToast(
+                  'info',
+                  t('已切换为侧边栏模式', 'Switched to Side Panel'),
+                  t(
+                    'Firefox 不支持从悬浮窗直接拉起侧边栏，正在收起浮窗，请点工具栏图标或按快捷键打开',
+                    'Firefox requires clicking the toolbar icon or shortcut to open the sidebar; closing modal...',
+                  ),
+                );
+                window.setTimeout(() => {
+                  handleCloseFloating();
+                }, 1400);
+              } else {
+                pushToast(
+                  'info',
+                  t('已切换为侧边栏模式', 'Switched to Side Panel'),
+                  t('点击扩展图标或按快捷键即可打开侧边栏', 'Click the icon or shortcut to open'),
+                );
+              }
             })
             .catch(() => {
               pushToast(
@@ -1855,6 +1989,31 @@ export default function App() {
       }
 
       if (nextMode === 'floating' && !isFloatingMode) {
+        if (isFirefox()) {
+          const curPage = pageRef.current;
+          const canFloatCurrent = Boolean(curPage && !curPage.restricted && !isRestrictedUrl(curPage.url));
+          if (!canFloatCurrent) {
+            pushToast(
+              'info',
+              t('已切换为居中悬浮模式', 'Switched to Centered Modal'),
+              t(
+                '当前为受限页面暂留侧边栏，切换到普通网页后点击图标即居中弹出',
+                'Restricted page stays in side panel; opens centered on regular pages',
+              ),
+            );
+            return;
+          }
+          chrome.runtime
+            .sendMessage({
+              type: 'ZEPHYR_OPEN_FLOATING_NOW',
+              tabId: curPage?.tabId,
+            })
+            .catch(() => {});
+          // Firefox sidebarAction.close() requires synchronous user gesture
+          void closeNativeSidePanelSync();
+          return;
+        }
+
         chrome.runtime
           .sendMessage({
             type: 'ZEPHYR_OPEN_FLOATING_NOW',
@@ -1862,7 +2021,7 @@ export default function App() {
           })
           .then((res: { ok?: boolean } | undefined) => {
             if (res?.ok) {
-              window.close();
+              void closeNativeSidePanelSync();
             } else {
               pushToast(
                 'info',
@@ -2091,6 +2250,8 @@ export default function App() {
           setSettingsTab('providers');
           setSettingsOpen(true);
         }}
+        onPreloadHistory={warmHistoryDrawer}
+        onPreloadSettings={warmSettingsDrawer}
         onReturnToCurrentPage={viewingHistory ? handleReturnToCurrentPage : undefined}
         onOpenHistoryUrl={
           viewingHistory && sanitizeHttpUrl(viewingHistory.url)
@@ -2111,6 +2272,42 @@ export default function App() {
         onToggleFloatingExpanded={isFloatingMode ? handleToggleFloatingExpanded : undefined}
         onCloseFloating={isFloatingMode ? handleCloseFloating : undefined}
       />
+
+      {missingHostPermission && (
+        <div
+          className="shrink-0 px-4 py-2 border-b flex items-center justify-between gap-2.5 text-[12px]"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <span className="leading-snug">
+            {t(
+              'Firefox 尚未授予网页访问权限，授权后才能自动提取正文与请求 AI 接口。',
+              'Firefox has not granted site access yet. Grant permission to read pages and call AI APIs.',
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              requestAllUrlsHostPermission().then((granted) => {
+                if (granted) {
+                  setMissingHostPermission(false);
+                  extractAndSyncTab({ tabId: pinnedTabId, ignoreCache: true, forceSummarize: false });
+                }
+              });
+            }}
+            className="fm-pressable shrink-0 px-2.5 py-1 rounded-[7px] text-[11.5px] font-medium cursor-pointer"
+            style={{
+              backgroundColor: 'var(--btn-primary-bg)',
+              color: 'var(--btn-primary-fg)',
+            }}
+          >
+            {t('一键授权', 'Grant access')}
+          </button>
+        </div>
+      )}
 
       {/* Main Scrollable Area + Floating Scroll Jump Button */}
       <div className="relative flex-1 min-h-0 flex flex-col">

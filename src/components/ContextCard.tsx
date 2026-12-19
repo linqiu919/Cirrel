@@ -20,6 +20,7 @@ import {
   Play,
 } from 'lucide-react';
 import type { PageContext, VideoSubtitleSource } from '../types';
+import { useResolvedFavicon } from '../lib/favicon';
 import { useI18n } from '../lib/i18n';
 import { formatTimestamp } from '../lib/extractors/common';
 import { EASE_FUNCTIONAL, SPRING_SNAPPY } from '../lib/motion';
@@ -48,6 +49,8 @@ interface ContextCardProps {
   onClearChat: () => void;
   onOpenHistory: () => void;
   onOpenSettings: () => void;
+  onPreloadHistory?: () => void;
+  onPreloadSettings?: () => void;
   onReturnToCurrentPage?: () => void;
   onOpenHistoryUrl?: () => void;
   onSwitchToPendingTab: (autoSummarize: boolean) => void;
@@ -90,15 +93,6 @@ function safeHostname(url: string): string {
   }
 }
 
-/**
- * Serve page favicons through Chrome's `_favicon` endpoint (same-origin with the extension), so the
- * extension CSP can block every remote image load (`img-src 'self' data:`).
- */
-function resolveFaviconSrc(pageUrl: string, favIconUrl: string): string {
-  if (favIconUrl.startsWith('data:')) return favIconUrl;
-  return `${chrome.runtime.getURL('/_favicon/')}?pageUrl=${encodeURIComponent(pageUrl)}&size=32`;
-}
-
 function formatSavedTime(ts: number, isZh: boolean): string {
   if (!ts) return '';
   const d = new Date(ts);
@@ -125,6 +119,8 @@ export function ContextCard({
   onClearChat,
   onOpenHistory,
   onOpenSettings,
+  onPreloadHistory,
+  onPreloadSettings,
   onReturnToCurrentPage,
   onOpenHistoryUrl,
   onSwitchToPendingTab,
@@ -141,8 +137,9 @@ export function ContextCard({
   useEffect(() => {
     setExpanded(false);
   }, [page?.url, historyBanner?.url]);
-  const faviconKey = page?.url ? `${page.url}::${page.favIconUrl || ''}` : '';
-  const showFavicon = Boolean(page?.url && faviconKey !== failedFaviconUrl);
+  const faviconSrc = useResolvedFavicon(page?.url, page?.favIconUrl);
+  const faviconKey = faviconSrc ? `${page?.url || ''}::${faviconSrc}` : '';
+  const showFavicon = Boolean(faviconSrc && faviconKey !== failedFaviconUrl);
 
   const host = page?.url ? safeHostname(page.url) : '';
   const estimatedTokens = page ? Math.round(page.charCount / 2.2) : 0;
@@ -185,9 +182,9 @@ export function ContextCard({
               className="w-6 h-6 rounded-[6px] flex items-center justify-center shrink-0 p-[2px]"
               style={{ backgroundColor: 'var(--bg-subtle)' }}
             >
-              {showFavicon && page?.url ? (
+              {showFavicon && faviconSrc ? (
                 <img
-                  src={resolveFaviconSrc(page.url, page.favIconUrl || '')}
+                  src={faviconSrc}
                   alt=""
                   className="w-full h-full object-contain"
                   onError={() => setFailedFaviconUrl(faviconKey)}
@@ -415,6 +412,8 @@ export function ContextCard({
             <button
               type="button"
               onClick={onOpenHistory}
+              onPointerEnter={onPreloadHistory}
+              onFocus={onPreloadHistory}
               title={t('历史总结与对话记录', 'History & saved chats')}
               aria-label={t('历史记录', 'History')}
               className={`fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] cursor-pointer transition-colors ${
@@ -429,6 +428,8 @@ export function ContextCard({
             <button
               type="button"
               onClick={onOpenSettings}
+              onPointerEnter={onPreloadSettings}
+              onFocus={onPreloadSettings}
               title={t('模型与参数设置', 'Models & settings')}
               aria-label={t('模型与参数设置', 'Models & settings')}
               className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"

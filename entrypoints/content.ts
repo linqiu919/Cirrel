@@ -1263,6 +1263,12 @@ export default defineContentScript({
         return false;
       }
 
+      if (message.type === 'ZEPHYR_CLOSE_FLOATING') {
+        closeFloatingModal(Boolean(message.immediate));
+        sendResponse({ ok: true });
+        return false;
+      }
+
       if (message.type === 'ZEPHYR_EXTRACT_CONTENT') {
         const maxChars = typeof message.maxChars === 'number' ? message.maxChars : 60000;
 

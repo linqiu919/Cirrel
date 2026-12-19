@@ -115,7 +115,10 @@ export function SettingsDrawer({
             variants={BACKDROP_VARIANTS}
             onClick={handleRequestClose}
             className="absolute inset-0"
-            style={{ backgroundColor: 'var(--backdrop-scrim)' }}
+            style={{
+              backgroundColor: 'var(--backdrop-scrim)',
+              willChange: 'opacity',
+            }}
           />
           <m.div
             role="dialog"
@@ -126,6 +129,8 @@ export function SettingsDrawer({
             style={{
               backgroundColor: 'var(--bg-canvas)',
               boxShadow: 'var(--shadow-drawer)',
+              willChange: 'transform',
+              contain: 'layout paint',
             }}
           >
             {/* Base Layer */}

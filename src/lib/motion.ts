@@ -65,16 +65,14 @@ export const BACKDROP_VARIANTS = {
 };
 
 export const DRAWER_VARIANTS = {
-  initial: { x: '100%', opacity: 0.92 },
+  initial: { x: '100%' },
   animate: {
     x: 0,
-    opacity: 1,
     transition: SPRING_SURFACE,
   },
   exit: {
     x: '100%',
-    opacity: 0.9,
-    transition: { duration: 0.24, ease: [0.32, 0.72, 0, 1] as [number, number, number, number] },
+    transition: { duration: 0.22, ease: [0.32, 0.72, 0, 1] as [number, number, number, number] },
   },
 };
 

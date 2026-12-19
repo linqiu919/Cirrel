@@ -3,9 +3,9 @@
     <img src="./docs/assets/banner-zh.jpg" alt="Cirrel 轻萃 — 轻萃万象网页，优雅随行对话。" width="100%" />
   </p>
   <h1>Cirrel</h1>
-  <p><strong>轻萃 · 优雅的 AI 网页精读与随行对话 Chrome 扩展</strong></p>
+  <p><strong>轻萃 · 优雅的 AI 网页精读与随行对话浏览器扩展（支持 Chrome · Edge · Firefox）</strong></p>
   <p>
-    本地 Magpie 网关 · 视频高清关键帧 · Telegra.ph 一键分享 · 联网搜索与事实核查 · 多模态图文理解 · OpenAI / Anthropic / Gemini · Intelligent UI
+    Chrome · Edge · Firefox 三端支持 · 本地历史记录 · 跨浏览器配置迁移 · 本地 Magpie 网关 · 视频高清关键帧 · Telegra.ph 一键分享 · 联网搜索 · 多模态图文理解 · Intelligent UI
   </p>
   <p>
     <a href="./README.md">English</a> | <strong>简体中文</strong>
@@ -49,10 +49,10 @@
 ## 核心特性
 
 - **轻萃精读、论坛评论风向与多模态图文理解**
-  - 通过工具栏图标或快捷键即时唤起 Chrome Side Panel，自动提取去噪文章正文（最高支持 `500k` 字，兼容滚动淡入区块、表格与现代 `div` 排版）及论坛讨论帖（支持 Discourse 免滚动 JSON 全帖拉取、V2EX、GitHub、Reddit、HN 等），单独提炼「评论区观点与风向」。
+  - 通过工具栏图标或快捷键即时唤起原生侧边栏（**Chrome / Edge Side Panel** 或 **Firefox Sidebar**）及可选的**居中悬浮窗**，自动提取去噪文章正文（最高支持 `500k` 字，兼容滚动淡入区块、表格与现代 `div` 排版）及论坛讨论帖（支持 Discourse 免滚动 JSON 全帖拉取、V2EX、GitHub、Reddit、HN 等），单独提炼「评论区观点与风向」。
   - **多模态图片理解**：自动采集正文与帖子核心截图/配图（支持 Discourse 原图与懒加载图片），在后台无 CORS 压缩转 Base64 发送给支持视觉的模型（OpenAI/DeepSeek、Anthropic、Gemini），纯图帖也可一键总结；遇纯文本模型自动降级纯文本。
   - 摘要与回答支持靛蓝色可点击 `[n]` 原文段落角标，点击后自动在原网页平滑滚动并脉冲高亮对应段落。
-  - 按标签页与 URL 缓存近期会话，切换网页时以轻量提示条告知而不打断当前阅读与对话。
+  - **历史总结与对话记录**：本地冷热分层归档（至多保存 200 条网页/视频/讨论帖历史，支持搜索、类型筛选、时间分组、SPA 哈希子页独立识别与直接续聊），切换标签页时以轻量提示条告知而不打断当前对话。
 
 - **联网搜索与真伪核查（随时一键开关）**
   - 默认开启，可在输入栏底部点击 🌐 图标或前往「设置 → 功能」自由开关与切换策略。
@@ -88,9 +88,9 @@
   - **自动跟随浏览器默认语言**：启动时自动识别 Chrome 默认语言，同步切换扩展界面语言（支持在「设置 → 通用」手动锁定 `跟随浏览器 / 简体中文 / English`）与首次默认输出语言（`简体中文` / `繁體中文` / `English` / `日本語` / `한국어`）。
   - **实时跟随浏览器/系统明暗模式**：支持浅/深色自适应与手动切换，并提供 4 档阅读字号调节、代码语法高亮（`rehype-highlight`）一键复制、中文标点紧邻粗体 Markdown 修复、多段总结居中胶囊分隔条与底部 **上下文占比圆环（含 Token 生成速度）**。
 
-- **本地优先与隐私安全**
-  - 所有 API Key、模型配置与会话历史仅保存在本机浏览器的 `chrome.storage.local`，直接由扩展请求目标接口，无第三方中转。
-  - 导出的提示词 JSON 文件不包含任何密钥信息。
+- **本地优先、隐私安全与跨浏览器一键迁移**
+  - 所有 API Key、模型配置与会话历史仅保存在本机浏览器的本地扩展存储（`storage.local`），直接由扩展请求目标接口，无第三方中转。
+  - **跨浏览器配置迁移**：可在「设置 → 通用」一键复制配置串或导出 JSON（支持显式勾选是否包含 API 密钥），在 Chrome / Edge / Firefox 之间 3 秒完成渠道、自定义提示词与偏好迁移；单独导出的提示词 JSON 不包含任何密钥。
 
 ---
 
@@ -103,19 +103,20 @@ Cirrel 会按操作系统自动适配显示键帽，默认快捷键如下：
 | 打开 / 关闭侧边栏 | `⌥ Z` | `Alt + Z` |
 | 打开侧边栏并立即总结当前页 | `⌥ ⇧ Z` | `Alt + Shift + Z` |
 
-> 如与其它扩展快捷键冲突，可在 `chrome://extensions/shortcuts` 中自由修改，设置页会实时同步最新绑定状态。
+> 如与其它扩展快捷键冲突，可在 `chrome://extensions/shortcuts`（Chrome）、`edge://extensions/shortcuts`（Edge）或 `about:addons` 右上角齿轮 →「管理扩展快捷键」（Firefox）中自由修改。
 
 ---
 
 ## 快速开始
 
-### 从 Chrome 网上应用店安装（推荐）
+### 从应用商店安装（推荐）
 
-直接前往 **[Chrome 网上应用店](https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc)** 一键安装（需要 Chrome `116+` 以支持 Side Panel API）。
+- **Chrome**：直接前往 **[Chrome 网上应用店](https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc)** 一键安装（需 Chrome `116+`）。
+- **Microsoft Edge / Firefox**：可前往 **[GitHub Releases](https://github.com/linqiu919/Cirrel/releases)** 下载对应 `cirrel-*-edge.zip` / `cirrel-*-firefox.zip`（Edge 商店与 Firefox AMO 即将上架；Firefox 需 `140+`）。
 
 ### 本地源码构建（开发者选项）
 
-需准备 Node.js `v22+` / npm `10+` 与 Chrome `116+`：
+需准备 Node.js `v22+` / npm `10+`：
 
 ```bash
 # 1. 克隆仓库
@@ -125,15 +126,17 @@ cd Cirrel
 # 2. 安装依赖
 npm install
 
-# 3. 生产构建
-npm run build
+# 3. 按目标浏览器构建（MV3）
+npm run build           # Chrome  -> .output/chrome-mv3/
+npm run build:edge      # Edge    -> .output/edge-mv3/
+npm run build:firefox   # Firefox -> .output/firefox-mv3/
+npm run build:all       # 一次性构建三端
 ```
 
-构建完成后，在 Chrome 中加载扩展：
+构建完成后在对应浏览器加载：
 
-1. 地址栏打开 `chrome://extensions`
-2. 开启右上角「**开发者模式**」
-3. 点击「**加载已解压的扩展程序**」，选择项目下的 `.output/chrome-mv3` 目录即可。
+- **Chrome / Edge**：访问 `chrome://extensions` 或 `edge://extensions` → 开启「开发者模式」→ 点击「加载已解压的扩展程序」→ 选择 `.output/chrome-mv3` 或 `.output/edge-mv3`。
+- **Firefox（`140+`）**：访问 `about:debugging#/runtime/this-firefox` → 点击「临时载入附加组件…」→ 选中 `.output/firefox-mv3/manifest.json`。
 
 ### 首次配置模型
 
@@ -147,10 +150,10 @@ npm run build
 
 | 命令 | 说明 |
 | --- | --- |
-| `npm run dev` | 启动 WXT 开发模式（热重载） |
+| `npm run dev` / `dev:edge` / `dev:firefox` | 启动 Chrome / Edge / Firefox（MV3）WXT 开发热重载模式 |
 | `npm run typecheck` | 运行 `wxt prepare && tsc --noEmit` 严格类型检查 |
-| `npm run build` | 构建 Chrome MV3 生产产物至 `.output/chrome-mv3/` |
-| `npm run zip` | 打包可分发 `.zip` 安装包 |
+| `npm run build` / `build:edge` / `build:firefox` / `build:all` | 构建三端 MV3 生产产物至 `.output/{chrome,edge,firefox}-mv3/` |
+| `npm run zip` / `zip:edge` / `zip:firefox` / `zip:all` | 打包三端 `.zip` 安装包（Firefox 同步生成 AMO 审阅用 `-sources.zip`） |
 
 ---
 

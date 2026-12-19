@@ -114,65 +114,71 @@ export function ProvidersTab({
     setDraftProfile(null);
 
     let cancelled = false;
-    const existingMagpie = settingsRef.current.profiles.find((p) => isMagpieProfile(p));
-    const probeOrigin = existingMagpie
-      ? extractMagpieOrigin(existingMagpie.baseUrl)
-      : undefined;
-    const probeKey = existingMagpie?.apiKey || '';
+    // Defer local Magpie probe until after the drawer slide-in spring settles (~260ms)
+    // so fast localhost responses do not trigger layout/settings re-renders mid-animation.
+    const probeTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      const existingMagpie = settingsRef.current.profiles.find((p) => isMagpieProfile(p));
+      const probeOrigin = existingMagpie
+        ? extractMagpieOrigin(existingMagpie.baseUrl)
+        : undefined;
+      const probeKey = existingMagpie?.apiKey || '';
 
-    callBackgroundOrLocal<MagpieProbeResult>(
-      {
-        type: 'ZEPHYR_PROBE_MAGPIE',
-        origin: probeOrigin,
-        apiKey: probeKey,
-        includeModels: true,
-        explicitOnly: Boolean(existingMagpie),
-      },
-      async () =>
-        existingMagpie && probeOrigin
-          ? probeLocalMagpie({
-              origin: probeOrigin,
-              apiKey: probeKey,
-              includeModels: true,
-            })
-          : discoverLocalMagpie({
-              preferredOrigin: probeOrigin,
-              apiKey: probeKey,
-              includeModels: true,
-            }),
-    )
-      .then((res) => {
-        if (cancelled) return;
-        setMagpieProbe(res);
-        if (res.ok && Array.isArray(res.models) && res.models.length > 0) {
-          const latest = settingsRef.current;
-          const currentMagpie = latest.profiles.find((p) => isMagpieProfile(p));
-          if (currentMagpie) {
-            const changed =
-              JSON.stringify(currentMagpie.availableModels || []) !== JSON.stringify(res.models);
-            if (changed) {
-              const nextProfiles = latest.profiles.map((p) =>
-                p.id === currentMagpie.id ? { ...p, availableModels: res.models } : p,
-              );
-              onUpdateSettings({ ...latest, profiles: nextProfiles });
-            }
-            if (expandedIdRef.current === currentMagpie.id) {
-              setFetchedModels(res.models);
-              setDraftProfile((prev) =>
-                prev && prev.id === currentMagpie.id
-                  ? { ...prev, availableModels: res.models }
-                  : prev,
-              );
+      callBackgroundOrLocal<MagpieProbeResult>(
+        {
+          type: 'ZEPHYR_PROBE_MAGPIE',
+          origin: probeOrigin,
+          apiKey: probeKey,
+          includeModels: true,
+          explicitOnly: Boolean(existingMagpie),
+        },
+        async () =>
+          existingMagpie && probeOrigin
+            ? probeLocalMagpie({
+                origin: probeOrigin,
+                apiKey: probeKey,
+                includeModels: true,
+              })
+            : discoverLocalMagpie({
+                preferredOrigin: probeOrigin,
+                apiKey: probeKey,
+                includeModels: true,
+              }),
+      )
+        .then((res) => {
+          if (cancelled) return;
+          setMagpieProbe(res);
+          if (res.ok && Array.isArray(res.models) && res.models.length > 0) {
+            const latest = settingsRef.current;
+            const currentMagpie = latest.profiles.find((p) => isMagpieProfile(p));
+            if (currentMagpie) {
+              const changed =
+                JSON.stringify(currentMagpie.availableModels || []) !== JSON.stringify(res.models);
+              if (changed) {
+                const nextProfiles = latest.profiles.map((p) =>
+                  p.id === currentMagpie.id ? { ...p, availableModels: res.models } : p,
+                );
+                onUpdateSettings({ ...latest, profiles: nextProfiles });
+              }
+              if (expandedIdRef.current === currentMagpie.id) {
+                setFetchedModels(res.models);
+                setDraftProfile((prev) =>
+                  prev && prev.id === currentMagpie.id
+                    ? { ...prev, availableModels: res.models }
+                    : prev,
+                );
+              }
             }
           }
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setMagpieProbe({ ok: false, origin: probeOrigin || MAGPIE_DEFAULT_ORIGIN });
-      });
+        })
+        .catch(() => {
+          if (!cancelled) setMagpieProbe({ ok: false, origin: probeOrigin || MAGPIE_DEFAULT_ORIGIN });
+        });
+    }, 260);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(probeTimer);
     };
   }, [open]);
 

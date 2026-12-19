@@ -1,3 +1,12 @@
+import { isFirefox, isRestrictedUrl } from '../src/lib/browserEnv';
+import { fetchFaviconAsDataUrl } from '../src/lib/favicon';
+import {
+  openNativeSidePanelSync,
+  readDisplayModeMirrorSync,
+  syncSidePanelActionBehavior,
+  toggleNativeSidePanelSync,
+  writeDisplayModeMirrorSync,
+} from '../src/lib/sidePanel';
 import { fetchProviderModels, streamLLM, testProviderConnection } from '../src/lib/llm';
 import { rt } from '../src/lib/locale';
 import { testWebSearchConnection } from '../src/lib/webSearch';
@@ -19,25 +28,45 @@ import type {
   RuntimePortServerMessage,
   VideoMeta,
 } from '../src/types';
+import { loadSettings, makeSessionKey, saveSettings } from '../src/lib/storage';
+import { sanitizeHttpUrl } from '../src/lib/webSearchRouting';
 import { SETTINGS_KEY } from '../src/lib/storageKeys';
 
 const SETTINGS_STORAGE_KEY = SETTINGS_KEY;
+let cachedDisplayMode: DisplayMode = readDisplayModeMirrorSync();
 
 async function getStoredDisplayMode(): Promise<DisplayMode> {
   try {
     const raw = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
     const stored = raw[SETTINGS_STORAGE_KEY] as Partial<AppSettings> | undefined;
-    return stored?.displayMode === 'floating' ? 'floating' : 'sidepanel';
+    const resolved: DisplayMode = stored?.displayMode === 'floating' ? 'floating' : 'sidepanel';
+    cachedDisplayMode = resolved;
+    writeDisplayModeMirrorSync(resolved);
+    return resolved;
   } catch {
-    return 'sidepanel';
+    return cachedDisplayMode;
   }
 }
 
 async function syncSidePanelBehavior(mode?: DisplayMode): Promise<void> {
   const resolved = mode ?? (await getStoredDisplayMode());
-  await chrome.sidePanel
-    .setPanelBehavior({ openPanelOnActionClick: resolved !== 'floating' })
-    .catch((err) => console.warn('[Zephyr] setPanelBehavior error:', err));
+  cachedDisplayMode = resolved;
+  await syncSidePanelActionBehavior(resolved);
+}
+
+/**
+ * Persist displayMode from the background worker so closing the Firefox sidebar synchronously
+ * (required by sidebarAction.close user gesture) never aborts the storage write mid-flight.
+ */
+async function persistDisplayModeInBackground(mode: DisplayMode): Promise<void> {
+  try {
+    const current = await loadSettings();
+    if (current.displayMode !== mode) {
+      await saveSettings({ ...current, displayMode: mode });
+    }
+  } catch {
+    // ignore storage failures
+  }
 }
 
 async function issueFloatingLaunchToken(tabId: number): Promise<string> {
@@ -91,22 +120,6 @@ async function sendFloatingMessageToTab(
     // Restricted page (e.g. chrome://, Web Store, PDF viewer)
   }
   return { ok: false };
-}
-
-const RESTRICTED_PREFIXES = [
-  'chrome://',
-  'chrome-extension://',
-  'edge://',
-  'about:',
-  'devtools://',
-  'view-source:',
-  'https://chromewebstore.google.com',
-  'https://chrome.google.com/webstore',
-];
-
-function isRestrictedUrl(url?: string): boolean {
-  if (!url) return true;
-  return RESTRICTED_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
 /**
@@ -467,75 +480,165 @@ export default defineBackground(() => {
     syncSidePanelBehavior(next.displayMode === 'floating' ? 'floating' : 'sidepanel');
   });
 
-  // Fires when openPanelOnActionClick is false (floating modal mode)
-  chrome.action.onClicked.addListener(async (tab) => {
+  // Fires in floating mode on Chromium, and in BOTH modes on Firefox (which has no setPanelBehavior)
+  chrome.action.onClicked.addListener((tab) => {
     if (!tab?.id || !tab.windowId) return;
-    if (isRestrictedUrl(tab.url)) {
-      chrome.sidePanel
-        .open({ windowId: tab.windowId })
-        .catch((err) => console.warn('[Zephyr] fallback sidePanel.open failed:', err));
+
+    if (isFirefox()) {
+      // IMPORTANT: Call sidebarAction.toggle() synchronously BEFORE any await to preserve Firefox user gesture.
+      if (cachedDisplayMode !== 'floating' || isRestrictedUrl(tab.url)) {
+        void toggleNativeSidePanelSync({ windowId: tab.windowId });
+        if (!isRestrictedUrl(tab.url)) {
+          chrome.tabs.sendMessage(tab.id, { type: 'ZEPHYR_CLOSE_FLOATING' }).catch(() => {});
+        }
+        return;
+      }
+      void sendFloatingMessageToTab(tab.id, 'ZEPHYR_TOGGLE_FLOATING', tab.windowId);
       return;
     }
 
-    const res = await sendFloatingMessageToTab(tab.id, 'ZEPHYR_TOGGLE_FLOATING', tab.windowId);
-    if (!res.ok) {
-      chrome.sidePanel
-        .open({ windowId: tab.windowId })
-        .catch((err) => console.warn('[Zephyr] fallback sidePanel.open failed:', err));
+    if (isRestrictedUrl(tab.url)) {
+      void openNativeSidePanelSync({ windowId: tab.windowId });
+      return;
     }
+
+    void (async () => {
+      const res = await sendFloatingMessageToTab(tab.id!, 'ZEPHYR_TOGGLE_FLOATING', tab.windowId);
+      if (!res.ok) {
+        void openNativeSidePanelSync({ windowId: tab.windowId });
+      }
+    })();
   });
 
   // Handle secondary command: Alt+Shift+Z -> open panel/modal & trigger immediate summarize
-  chrome.commands.onCommand.addListener(async (command, tab) => {
+  chrome.commands.onCommand.addListener((command, tab) => {
     if (command !== 'summarize-current-page') return;
-    try {
-      let targetTab = tab;
-      if (!targetTab?.windowId) {
-        const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
-        targetTab = active;
-      }
-      if (!targetTab?.windowId) return;
 
-      await chrome.storage.session?.set({
-        'zephyr:pendingCommand': {
-          type: 'SUMMARIZE',
-          tabId: targetTab.id,
-          timestamp: Date.now(),
-        },
-      });
-
-      const mode = await getStoredDisplayMode();
-      if (mode === 'floating' && targetTab.id && !isRestrictedUrl(targetTab.url)) {
-        const openRes = await sendFloatingMessageToTab(
-          targetTab.id,
-          'ZEPHYR_OPEN_FLOATING',
-          targetTab.windowId,
-        );
-        if (openRes.ok) {
-          if (openRes.alreadyOpen) {
-            chrome.runtime
-              .sendMessage({
-                type: 'ZEPHYR_COMMAND_SUMMARIZE',
-                tabId: targetTab.id,
-              })
-              .catch(() => {});
-          }
-          return;
+    if (isFirefox()) {
+      // IMPORTANT: Open Firefox sidebar synchronously BEFORE any await to preserve the keyboard shortcut user gesture.
+      const useSidebar = cachedDisplayMode !== 'floating' || isRestrictedUrl(tab?.url);
+      if (useSidebar) {
+        void openNativeSidePanelSync({ windowId: tab?.windowId });
+        if (tab?.id && !isRestrictedUrl(tab.url)) {
+          chrome.tabs.sendMessage(tab.id, { type: 'ZEPHYR_CLOSE_FLOATING' }).catch(() => {});
         }
       }
+      // Queue pendingCommand immediately when tab.id is already known to minimize race with sidebar mount
+      const earlyPendingPromise = tab?.id
+        ? chrome.storage.session?.set({
+            'zephyr:pendingCommand': {
+              type: 'SUMMARIZE',
+              tabId: tab.id,
+              timestamp: Date.now(),
+            },
+          })
+        : undefined;
 
-      await chrome.sidePanel.open({ windowId: targetTab.windowId });
-      chrome.runtime
-        .sendMessage({
-          type: 'ZEPHYR_COMMAND_SUMMARIZE',
-          tabId: targetTab.id,
-        })
-        .catch(() => {
-          // Side panel might still be mounting; it will consume zephyr:pendingCommand on mount
-        });
-    } catch (err) {
-      console.warn('[Zephyr] summarize command failed:', err);
+      void (async () => {
+        try {
+          let targetTab = tab;
+          if (!targetTab?.windowId || !targetTab?.id) {
+            const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+            targetTab = active;
+          }
+          if (!targetTab?.windowId) return;
+
+          if (earlyPendingPromise) {
+            await earlyPendingPromise.catch(() => {});
+          } else {
+            await chrome.storage.session?.set({
+              'zephyr:pendingCommand': {
+                type: 'SUMMARIZE',
+                tabId: targetTab.id,
+                timestamp: Date.now(),
+              },
+            });
+          }
+
+          if (!useSidebar && targetTab.id && !isRestrictedUrl(targetTab.url)) {
+            const openRes = await sendFloatingMessageToTab(
+              targetTab.id,
+              'ZEPHYR_OPEN_FLOATING',
+              targetTab.windowId,
+            );
+            if (openRes.ok) {
+              if (openRes.alreadyOpen) {
+                chrome.runtime
+                  .sendMessage({
+                    type: 'ZEPHYR_COMMAND_SUMMARIZE',
+                    tabId: targetTab.id,
+                  })
+                  .catch(() => {});
+              }
+              return;
+            }
+          }
+
+          chrome.runtime
+            .sendMessage({
+              type: 'ZEPHYR_COMMAND_SUMMARIZE',
+              tabId: targetTab.id,
+            })
+            .catch(() => {
+              // Sidebar might still be mounting; it will consume zephyr:pendingCommand on mount
+            });
+        } catch (err) {
+          console.warn('[Zephyr] summarize command failed:', err);
+        }
+      })();
+      return;
     }
+
+    void (async () => {
+      try {
+        let targetTab = tab;
+        if (!targetTab?.windowId) {
+          const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+          targetTab = active;
+        }
+        if (!targetTab?.windowId) return;
+
+        await chrome.storage.session?.set({
+          'zephyr:pendingCommand': {
+            type: 'SUMMARIZE',
+            tabId: targetTab.id,
+            timestamp: Date.now(),
+          },
+        });
+
+        const mode = await getStoredDisplayMode();
+        if (mode === 'floating' && targetTab.id && !isRestrictedUrl(targetTab.url)) {
+          const openRes = await sendFloatingMessageToTab(
+            targetTab.id,
+            'ZEPHYR_OPEN_FLOATING',
+            targetTab.windowId,
+          );
+          if (openRes.ok) {
+            if (openRes.alreadyOpen) {
+              chrome.runtime
+                .sendMessage({
+                  type: 'ZEPHYR_COMMAND_SUMMARIZE',
+                  tabId: targetTab.id,
+                })
+                .catch(() => {});
+            }
+            return;
+          }
+        }
+
+        await openNativeSidePanelSync({ windowId: targetTab.windowId });
+        chrome.runtime
+          .sendMessage({
+            type: 'ZEPHYR_COMMAND_SUMMARIZE',
+            tabId: targetTab.id,
+          })
+          .catch(() => {
+            // Side panel might still be mounting; it will consume zephyr:pendingCommand on mount
+          });
+      } catch (err) {
+        console.warn('[Zephyr] summarize command failed:', err);
+      }
+    })();
   });
 
   // Streaming LLM proxy via long-lived port
@@ -627,6 +730,20 @@ export default defineBackground(() => {
     if (!message || typeof message !== 'object') return false;
     if (sender.id !== chrome.runtime.id) return false;
 
+    if (message.type === 'ZEPHYR_SET_DISPLAY_MODE') {
+      const nextMode: DisplayMode = message.mode === 'floating' ? 'floating' : 'sidepanel';
+      cachedDisplayMode = nextMode;
+      writeDisplayModeMirrorSync(nextMode);
+      (async () => {
+        await persistDisplayModeInBackground(nextMode);
+        await syncSidePanelActionBehavior(nextMode);
+        return { ok: true };
+      })()
+        .then(sendResponse)
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+
     if (message.type === 'ZEPHYR_OPEN_FLOATING_NOW') {
       const targetTabId = typeof message.tabId === 'number' ? message.tabId : undefined;
       (async () => {
@@ -638,10 +755,11 @@ export default defineBackground(() => {
           const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
           tab = active;
         }
+        await persistDisplayModeInBackground('floating');
+        await syncSidePanelBehavior('floating');
         if (!tab?.id || isRestrictedUrl(tab.url)) {
           return { ok: false, restricted: true };
         }
-        await syncSidePanelBehavior('floating');
         const res = await sendFloatingMessageToTab(tab.id, 'ZEPHYR_OPEN_FLOATING', tab.windowId);
         return { ok: res.ok, restricted: !res.ok };
       })()
@@ -819,6 +937,97 @@ export default defineBackground(() => {
         video,
       })
         .then((res) => sendResponse(res ?? { ok: false }))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_VERIFY_FLOATING_TOKEN') {
+      const token = typeof message.token === 'string' ? message.token.trim() : '';
+      const tabId = typeof message.tabId === 'number' ? message.tabId : undefined;
+      if (!token) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      const tokenKey = `zephyr:ft:${token}`;
+      (async () => {
+        const res = await chrome.storage.session?.get(tokenKey);
+        const record = res?.[tokenKey] as { tabId?: number; createdAt?: number } | undefined;
+        const senderTabId = sender.tab?.id;
+        const tabMatches =
+          (!tabId || !record?.tabId || record.tabId === tabId) &&
+          (!senderTabId || !record?.tabId || record.tabId === senderTabId);
+        if (
+          record &&
+          typeof record.createdAt === 'number' &&
+          Date.now() - record.createdAt < 30000 &&
+          tabMatches
+        ) {
+          await chrome.storage.session?.remove(tokenKey).catch(() => {});
+          return { ok: true };
+        }
+        return { ok: false };
+      })()
+        .then(sendResponse)
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_CONSUME_PENDING_COMMAND') {
+      const tabId = typeof message.tabId === 'number' ? message.tabId : undefined;
+      (async () => {
+        const res = await chrome.storage.session?.get('zephyr:pendingCommand');
+        const pending = res?.['zephyr:pendingCommand'] as
+          | { type?: string; tabId?: number; timestamp?: number }
+          | undefined;
+        if (
+          pending &&
+          pending.type === 'SUMMARIZE' &&
+          Date.now() - (pending.timestamp || 0) < 6000 &&
+          (!tabId || !pending.tabId || pending.tabId === tabId)
+        ) {
+          await chrome.storage.session?.remove('zephyr:pendingCommand').catch(() => {});
+          return { ok: true, pending };
+        }
+        return { ok: true, pending: null };
+      })()
+        .then(sendResponse)
+        .catch(() => sendResponse({ ok: false, pending: null }));
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_OPEN_URL_TAB') {
+      const safeUrl = typeof message.url === 'string' ? sanitizeHttpUrl(message.url) : null;
+      if (!safeUrl) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      const targetKey = makeSessionKey(safeUrl);
+      (async () => {
+        const currentWinTabs = await chrome.tabs.query({ currentWindow: true }).catch(() => []);
+        let match = currentWinTabs.find((tab) => tab.url && makeSessionKey(tab.url) === targetKey);
+        if (!match) {
+          const allTabs = await chrome.tabs.query({}).catch(() => []);
+          match = allTabs.find((tab) => tab.url && makeSessionKey(tab.url) === targetKey);
+        }
+        if (match?.id !== undefined) {
+          await chrome.tabs.update(match.id, { active: true });
+          if (match.windowId !== undefined) {
+            await chrome.windows?.update(match.windowId, { focused: true }).catch(() => {});
+          }
+          return { ok: true, tabId: match.id };
+        }
+        const created = await chrome.tabs.create({ url: safeUrl, active: true });
+        return { ok: true, tabId: created?.id };
+      })()
+        .then(sendResponse)
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_FETCH_FAVICON') {
+      const url = typeof message.url === 'string' ? message.url : '';
+      fetchFaviconAsDataUrl(url)
+        .then((dataUrl) => sendResponse({ ok: Boolean(dataUrl), dataUrl }))
         .catch(() => sendResponse({ ok: false }));
       return true;
     }

@@ -3,9 +3,9 @@
     <img src="./docs/assets/banner-en.jpg" alt="Cirrel — Distill Any Webpage. Converse Effortlessly." width="100%" />
   </p>
   <h1>Cirrel</h1>
-  <p><strong>A gentle AI reading companion Chrome extension — distill webpages and converse effortlessly</strong></p>
+  <p><strong>A gentle AI reading companion browser extension (Chrome · Edge · Firefox) — distill webpages and converse effortlessly</strong></p>
   <p>
-    Local Magpie Gateway · Video HD Keyframes · Telegra.ph Publishing · Web Search &amp; Fact-Checking · Multimodal Image Reading · OpenAI / Anthropic / Gemini · Intelligent UI
+    Chrome · Edge · Firefox · Local History · Cross-Browser Config Sync · Local Magpie Gateway · Video HD Keyframes · Telegra.ph Publishing · Web Search · Multimodal Vision · Intelligent UI
   </p>
   <p>
     <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
@@ -49,10 +49,10 @@
 ## Highlights
 
 - **Effortless Side-by-Side Reading, Forums & Multimodal Vision**
-  - Summon the Chrome Side Panel anytime via toolbar icon or OS-aware shortcuts; extracts clean articles (up to `500k` chars, including scroll-reveal & `div`-heavy layouts) and structured forum threads (Discourse full-thread JSON without scrolling, V2EX, GitHub, Reddit, Hacker News, Stack Exchange) with dedicated community comment-direction synthesis.
+  - Summon the native browser sidebar (**Chrome / Edge Side Panel** or **Firefox Sidebar**) or **Centered Floating Modal** anytime via toolbar icon or OS-aware shortcuts; extracts clean articles (up to `500k` chars, including scroll-reveal & `div`-heavy layouts) and structured forum threads (Discourse full-thread JSON without scrolling, V2EX, GitHub, Reddit, Hacker News, Stack Exchange) with dedicated community comment-direction synthesis.
   - **Multimodal Image Understanding**: Automatically captures substantive article/post images (including Discourse lightbox & lazy-loaded images), compresses them locally in the background worker, and sends them to vision-capable models (OpenAI/DeepSeek, Anthropic, Gemini) — with automatic plain-text fallback on text-only models.
   - Inline indigo `[n]` citation badges scroll smoothly to the exact source paragraph on the page and highlight it with a subtle pulse.
-  - Per-tab/URL LRU session caching with a non-intrusive tab-switch banner so switching pages never interrupts an active conversation.
+  - **Local Summary & Chat History**: Tiered hot/cold local archive (up to 200 records across pages, videos, and threads, with search, type filters, time grouping, SPA hash-route isolation, and direct follow-up chat) plus a non-intrusive tab-switch banner so switching pages never interrupts an active conversation.
 
 - **Web Search & Fact-Checking (Toggleable Anytime)**
   - Enabled by default with a one-click 🌐 toggle in the composer bar and full controls in **Settings → Features**.
@@ -88,9 +88,9 @@
   - **Follows Browser Language**: Automatically detects Chrome's default UI language for both the extension interface (`Follow Browser / 简体中文 / English`) and initial summary output language (`简体中文`, `繁體中文`, `English`, `日本語`, `한국어`).
   - **Follows Browser Dark/Light Mode**: Syncs live with system/browser color scheme (or manual lock) with 4 reading font sizes, `rehype-highlight` syntax-highlighted code blocks with 1-click copy, CJK-friendly Markdown bold rendering, and a live **Context Usage Ring** with token speed (`tok/s`).
 
-- **Local-First & Private**
-  - All API keys, model profiles, and chat sessions stay strictly inside your browser's `chrome.storage.local`. Requests go directly from the extension to your configured endpoints with no intermediary server.
-  - Exported prompt JSON files never contain API keys.
+- **Local-First, Private & Cross-Browser Config Migration**
+  - All API keys, model profiles, and chat history stay strictly inside your browser's local extension storage (`storage.local`). Requests go directly from the extension to your configured endpoints with no intermediary server.
+  - **1-Click Cross-Browser Migration**: Copy or export your full setup (model profiles, custom prompts, preferences, with an explicit opt-in toggle for API keys) in **Settings → General**, then paste or import it in another browser (Chrome ↔ Edge ↔ Firefox) in seconds. Prompt-only JSON exports never contain API keys.
 
 ---
 
@@ -103,19 +103,20 @@ Cirrel adapts keycap labels to your OS automatically:
 | Open / Close Side Panel | `⌥ Z` | `Alt + Z` |
 | Open Side Panel & Summarize Page | `⌥ ⇧ Z` | `Alt + Shift + Z` |
 
-> If a shortcut conflicts with another extension, customize it anytime at `chrome://extensions/shortcuts` — Cirrel syncs live bindings automatically.
+> If a shortcut conflicts with another extension, customize it anytime in `chrome://extensions/shortcuts` (Chrome), `edge://extensions/shortcuts` (Edge), or `about:addons` → gear icon → **Manage Extension Shortcuts** (Firefox).
 
 ---
 
 ## Getting Started
 
-### Install from Chrome Web Store (Recommended)
+### Install from Extension Stores (Recommended)
 
-Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc)** (requires Chrome `116+` for the Side Panel API).
+- **Chrome**: Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc)** (requires Chrome `116+`).
+- **Microsoft Edge / Firefox**: Download the prebuilt `cirrel-*-edge.zip` / `cirrel-*-firefox.zip` from **[GitHub Releases](https://github.com/linqiu919/Cirrel/releases)** (Edge Add-ons & Firefox AMO store listings coming soon; Firefox requires `140+`).
 
 ### Build & Load Locally (For Developers)
 
-Requires Node.js `v22+` / npm `10+` and Chrome `116+`:
+Requires Node.js `v22+` / npm `10+`:
 
 ```bash
 # 1. Clone the repository
@@ -125,15 +126,17 @@ cd Cirrel
 # 2. Install dependencies
 npm install
 
-# 3. Build for production
-npm run build
+# 3. Build for Chrome, Edge, or Firefox (MV3)
+npm run build           # Chrome  -> .output/chrome-mv3/
+npm run build:edge      # Edge    -> .output/edge-mv3/
+npm run build:firefox   # Firefox -> .output/firefox-mv3/
+npm run build:all       # All three browsers
 ```
 
-Load the extension in Chrome:
+Load the extension locally:
 
-1. Navigate to `chrome://extensions`
-2. Enable **Developer mode** in the top-right corner
-3. Click **Load unpacked** and select `.output/chrome-mv3` inside this repository
+- **Chrome / Edge**: Open `chrome://extensions` or `edge://extensions` → enable **Developer mode** → click **Load unpacked** → select `.output/chrome-mv3` or `.output/edge-mv3`.
+- **Firefox (`140+`)**: Open `about:debugging#/runtime/this-firefox` → click **Load Temporary Add-on…** → select `.output/firefox-mv3/manifest.json`.
 
 ### First-Time Model Setup
 
@@ -147,10 +150,10 @@ Load the extension in Chrome:
 
 | Script | Description |
 | --- | --- |
-| `npm run dev` | Start WXT development mode with hot reload |
+| `npm run dev` / `dev:edge` / `dev:firefox` | Start WXT development mode with hot reload for Chrome / Edge / Firefox (MV3) |
 | `npm run typecheck` | Run strict TypeScript checking (`wxt prepare && tsc --noEmit`) |
-| `npm run build` | Build production Chrome MV3 bundle into `.output/chrome-mv3/` |
-| `npm run zip` | Package a distributable `.zip` archive for Chrome Web Store |
+| `npm run build` / `build:edge` / `build:firefox` / `build:all` | Build production MV3 bundles into `.output/{chrome,edge,firefox}-mv3/` |
+| `npm run zip` / `zip:edge` / `zip:firefox` / `zip:all` | Package distributable `.zip` archives (plus AMO `-sources.zip` for Firefox) |
 
 ---
 

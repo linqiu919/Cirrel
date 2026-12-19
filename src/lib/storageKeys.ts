@@ -19,10 +19,11 @@ export interface UIPrefsMirror {
   uiLanguage?: 'system' | 'zh-CN' | 'en';
 }
 
-/** True inside extension pages / service worker; false inside content scripts running on web pages. */
+/** True inside extension pages / background worker; false inside content scripts running on web pages. */
 export function isExtensionContext(): boolean {
   try {
-    return globalThis.location?.protocol === 'chrome-extension:';
+    const proto = globalThis.location?.protocol;
+    return proto === 'chrome-extension:' || proto === 'moz-extension:' || proto === 'extension:';
   } catch {
     return false;
   }

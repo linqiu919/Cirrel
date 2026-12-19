@@ -312,14 +312,20 @@ async function readSessionIndex(): Promise<SessionIndex> {
  */
 async function reconcileSessionIndex(index: SessionIndex): Promise<SessionIndex> {
   try {
-    const keys = await chrome.storage.local.getKeys();
+    let keys: string[];
+    if (typeof chrome.storage.local.getKeys === 'function') {
+      keys = await chrome.storage.local.getKeys();
+    } else {
+      const all = await chrome.storage.local.get(null);
+      keys = Object.keys(all);
+    }
     for (const storageKey of keys) {
       if (!storageKey.startsWith(SESSION_KEY_PREFIX)) continue;
       const key = storageKey.slice(SESSION_KEY_PREFIX.length);
       if (!index[key]) index[key] = { updatedAt: 0, bytes: 0 };
     }
   } catch {
-    // getKeys unavailable (Chrome < 130): index stays best-effort
+    // storage enumeration unavailable: index stays best-effort
   }
   return index;
 }

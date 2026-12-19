@@ -7,6 +7,11 @@ import type {
   TelegraphPublishResult,
   WebSearchSource,
 } from '../types';
+import {
+  CIRREL_CHROME_STORE_URL,
+  CIRREL_GITHUB_URL,
+  getStorePromoTarget,
+} from './browserEnv';
 import { parseTimestampToSeconds } from './extractors/common';
 import { hasIntelligentUIBlocks, parseMessageSegments, segmentsToCleanMarkdown } from './iui';
 import { rt } from './locale';
@@ -19,9 +24,8 @@ const TELEGRAPH_TIMEOUT_MS = 18_000;
 /** Official Telegraph content limit is 64 KB (UTF-8 JSON bytes); leave headroom for truncation note. */
 const TELEGRAPH_MAX_CONTENT_BYTES = 60_000;
 
-export const CIRREL_STORE_URL =
-  'https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc';
-export const CIRREL_GITHUB_URL = 'https://github.com/linqiu919/Cirrel';
+export const CIRREL_STORE_URL = CIRREL_CHROME_STORE_URL;
+export { CIRREL_GITHUB_URL };
 
 const utf8Encoder = new TextEncoder();
 
@@ -599,6 +603,14 @@ function buildWebSourcesNodes(sources: WebSearchSource[], isZh: boolean): Telegr
 }
 
 function buildCirrelPromoFooterNodes(isZh: boolean): TelegraphNode[] {
+  const promo = getStorePromoTarget(isZh);
+  const storeSegment: TelegraphNode[] =
+    promo.secondaryLabel && promo.secondaryUrl
+      ? [
+          { tag: 'a', attrs: { href: promo.secondaryUrl }, children: [promo.secondaryLabel] },
+          ' · ',
+        ]
+      : [];
   return [
     { tag: 'hr' },
     {
@@ -606,18 +618,16 @@ function buildCirrelPromoFooterNodes(isZh: boolean): TelegraphNode[] {
       children: isZh
         ? [
             '✦ 由 ',
-            { tag: 'a', attrs: { href: CIRREL_STORE_URL }, children: ['Cirrel（轻萃）'] },
+            { tag: 'a', attrs: { href: promo.primaryUrl }, children: ['Cirrel（轻萃）'] },
             ' AI 网页总结助手生成 · ',
-            { tag: 'a', attrs: { href: CIRREL_STORE_URL }, children: ['Chrome 商店'] },
-            ' · ',
+            ...storeSegment,
             { tag: 'a', attrs: { href: CIRREL_GITHUB_URL }, children: ['GitHub'] },
           ]
         : [
             '✦ Summarized with ',
-            { tag: 'a', attrs: { href: CIRREL_STORE_URL }, children: ['Cirrel'] },
+            { tag: 'a', attrs: { href: promo.primaryUrl }, children: ['Cirrel'] },
             ' AI Reading Companion · ',
-            { tag: 'a', attrs: { href: CIRREL_STORE_URL }, children: ['Chrome Web Store'] },
-            ' · ',
+            ...storeSegment,
             { tag: 'a', attrs: { href: CIRREL_GITHUB_URL }, children: ['GitHub'] },
           ],
     },
@@ -822,9 +832,11 @@ export async function publishToTelegraph(
       ),
     };
   }
-  // When using the default Cirrel signature without a custom profile URL, link the byline to the Chrome Web Store
+  // When using the default Cirrel signature without a custom profile URL, link the byline to Cirrel's store/home page
   const defaultStoreBylineUrl =
-    !safeAuthorUrl && authorName.toLowerCase() === 'cirrel' ? CIRREL_STORE_URL : '';
+    !safeAuthorUrl && authorName.toLowerCase() === 'cirrel'
+      ? getStorePromoTarget(false).primaryUrl
+      : '';
   const authorUrl = (safeAuthorUrl || defaultStoreBylineUrl).slice(0, 512);
 
   const ctrl = new AbortController();

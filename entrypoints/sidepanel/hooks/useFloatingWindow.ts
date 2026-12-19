@@ -58,8 +58,9 @@ export function useFloatingWindow(settingsOpen: boolean, themeMode: ThemeMode | 
 
   useEffect(() => {
     if (currentWindowIdRef.current) return;
+    if (!chrome.windows?.getCurrent) return;
     chrome.windows
-      ?.getCurrent()
+      .getCurrent()
       .then((win) => {
         if (typeof win?.id === 'number' && win.id > 0) {
           currentWindowIdRef.current = win.id;
@@ -76,21 +77,36 @@ export function useFloatingWindow(settingsOpen: boolean, themeMode: ThemeMode | 
     if (!isFloatingMode) return true;
     let tokenValid = false;
     if (floatingToken) {
-      const tokenKey = `zephyr:ft:${floatingToken}`;
-      try {
-        const res = await chrome.storage.session?.get(tokenKey);
-        const record = res?.[tokenKey] as { tabId?: number; createdAt?: number } | undefined;
-        if (
-          record &&
-          typeof record.createdAt === 'number' &&
-          Date.now() - record.createdAt < 30000 &&
-          (!pinnedTabId || !record.tabId || record.tabId === pinnedTabId)
-        ) {
-          tokenValid = true;
-          await chrome.storage.session?.remove(tokenKey).catch(() => {});
+      if (chrome.storage?.session?.get) {
+        const tokenKey = `zephyr:ft:${floatingToken}`;
+        try {
+          const res = await chrome.storage.session.get(tokenKey);
+          const record = res?.[tokenKey] as { tabId?: number; createdAt?: number } | undefined;
+          if (
+            record &&
+            typeof record.createdAt === 'number' &&
+            Date.now() - record.createdAt < 30000 &&
+            (!pinnedTabId || !record.tabId || record.tabId === pinnedTabId)
+          ) {
+            tokenValid = true;
+            await chrome.storage.session.remove(tokenKey).catch(() => {});
+          }
+        } catch {
+          tokenValid = false;
         }
-      } catch {
-        tokenValid = false;
+      } else {
+        // Firefox web-embedded moz-extension:// iframes run with content-script privileges (Bug 1443253),
+        // where chrome.storage.session is unavailable; verify & consume the one-time token via background.
+        try {
+          const res = (await chrome.runtime.sendMessage({
+            type: 'ZEPHYR_VERIFY_FLOATING_TOKEN',
+            token: floatingToken,
+            tabId: pinnedTabId,
+          })) as { ok?: boolean } | undefined;
+          tokenValid = Boolean(res?.ok);
+        } catch {
+          tokenValid = false;
+        }
       }
     }
     if (!tokenValid) {

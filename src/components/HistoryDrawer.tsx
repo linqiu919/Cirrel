@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { HistorySessionItem } from '../types';
+import { resolveStaticFaviconSrc } from '../lib/favicon';
 import { useI18n } from '../lib/i18n';
 import { listSessionIndex, subscribeSessionIndex } from '../lib/storage';
 import { sanitizeHttpUrl } from '../lib/webSearchRouting';
@@ -40,11 +41,6 @@ function safeHostname(url: string): string {
   } catch {
     return '';
   }
-}
-
-function resolveFaviconSrc(pageUrl: string, favIconUrl?: string): string {
-  if (favIconUrl && favIconUrl.startsWith('data:')) return favIconUrl;
-  return `${chrome.runtime.getURL('/_favicon/')}?pageUrl=${encodeURIComponent(pageUrl)}&size=32`;
 }
 
 function getTimeBucket(ts: number, startOfToday: number): TimeBucketKey {
@@ -94,6 +90,7 @@ export function HistoryDrawer({
 }: HistoryDrawerProps) {
   const { isZh, t } = useI18n();
   const [items, setItems] = useState<HistorySessionItem[]>([]);
+  const [hydrated, setHydrated] = useState(false);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
@@ -102,36 +99,62 @@ export function HistoryDrawer({
   const [clearingAll, setClearingAll] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Warm the lightweight history index once on mount & keep synced across windows,
+  // so first open renders items immediately on frame 0 with zero mid-animation reflow.
   useEffect(() => {
-    if (!open) return;
     let cancelled = false;
-    setLoading(true);
     listSessionIndex()
       .then((list) => {
-        if (!cancelled) setItems(list);
+        if (cancelled) return;
+        setItems(list);
+        setHydrated(true);
       })
       .catch(() => {
-        if (!cancelled) setItems([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setHydrated(true);
       });
 
     const unsub = subscribeSessionIndex((next) => {
-      if (!cancelled) setItems(next);
+      if (!cancelled) {
+        setItems(next);
+        setHydrated(true);
+      }
     });
-
-    // Focus search smoothly once drawer opens
-    const timer = window.setTimeout(() => {
-      searchInputRef.current?.focus();
-    }, 180);
 
     return () => {
       cancelled = true;
       unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    if (!hydrated) {
+      setLoading(true);
+      listSessionIndex()
+        .then((list) => {
+          if (cancelled) return;
+          setItems(list);
+          setHydrated(true);
+        })
+        .catch(() => {
+          if (!cancelled) setHydrated(true);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }
+
+    // Defer focus until after the slide-in spring settles to avoid mid-animation layout jank
+    const timer = window.setTimeout(() => {
+      searchInputRef.current?.focus({ preventScroll: true });
+    }, 280);
+
+    return () => {
+      cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open]);
+  }, [open, hydrated]);
 
   // Reset transient search when closed
   useEffect(() => {
@@ -274,7 +297,10 @@ export function HistoryDrawer({
             variants={BACKDROP_VARIANTS}
             onClick={onClose}
             className="absolute inset-0"
-            style={{ backgroundColor: 'var(--backdrop-scrim)' }}
+            style={{
+              backgroundColor: 'var(--backdrop-scrim)',
+              willChange: 'opacity',
+            }}
           />
           <m.div
             role="dialog"
@@ -285,6 +311,8 @@ export function HistoryDrawer({
             style={{
               backgroundColor: 'var(--bg-canvas)',
               boxShadow: 'var(--shadow-drawer)',
+              willChange: 'transform',
+              contain: 'layout paint',
             }}
           >
             {/* Header */}
@@ -492,7 +520,8 @@ export function HistoryDrawer({
                         const isActive = item.key === activeSessionKey;
                         const isLivePage = Boolean(liveTabKey && item.key === liveTabKey);
                         const host = safeHostname(item.url);
-                        const showFavicon = !failedFavicons.has(item.key);
+                        const faviconSrc = resolveStaticFaviconSrc(item.url, item.favIconUrl);
+                        const showFavicon = Boolean(faviconSrc) && !failedFavicons.has(item.key);
                         const canOpenUrl = Boolean(sanitizeHttpUrl(item.url));
                         const isVideo = item.contentType === 'video';
                         const isDiscussion = item.contentType === 'discussion';
@@ -526,7 +555,7 @@ export function HistoryDrawer({
                               >
                                 {showFavicon ? (
                                   <img
-                                    src={resolveFaviconSrc(item.url, item.favIconUrl)}
+                                    src={faviconSrc}
                                     alt=""
                                     className="w-full h-full object-contain"
                                     onError={() => handleFaviconError(item.key)}
