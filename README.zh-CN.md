@@ -8,7 +8,7 @@
     Chrome · Edge · Firefox 三端支持 · 本地历史记录 · 跨浏览器配置迁移 · 本地 Magpie 网关 · 视频高清关键帧 · Telegra.ph 一键分享 · 联网搜索 · 多模态图文理解 · Intelligent UI
   </p>
   <p>
-    <a href="./README.md">English</a> | <strong>简体中文</strong>
+    <a href="./README.md">English</a> | <strong>简体中文</strong> | <a href="./README.ja.md">日本語</a> | <a href="./README.ko.md">한국어</a>
   </p>
   <p>
     <a href="https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc">
