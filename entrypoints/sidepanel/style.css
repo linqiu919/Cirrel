@@ -342,6 +342,18 @@ a:focus-visible,
   background-color: var(--cite-bg-hover);
 }
 
+.zephyr-cite-more {
+  background-color: var(--bg-subtle);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.zephyr-cite-more:hover {
+  background-color: var(--cite-bg);
+  color: var(--cite-fg);
+  border-color: var(--cite-border);
+}
+
 .zephyr-seek-pill {
   background-color: var(--seek-bg);
   color: var(--seek-fg);

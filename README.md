@@ -1,6 +1,8 @@
 <div align="center">
   <p>
-    <img src="./docs/assets/banner-en.jpg" alt="Cirrel — Distill Any Webpage. Converse Effortlessly." width="100%" />
+    <a href="https://cirrel.app">
+      <img src="./docs/assets/banner-en.jpg" alt="Cirrel — Distill Any Webpage. Converse Effortlessly." width="100%" />
+    </a>
   </p>
   <h1>Cirrel</h1>
   <p><strong>A gentle AI reading companion browser extension (Chrome · Edge · Firefox) — distill webpages and converse effortlessly</strong></p>
@@ -11,6 +13,10 @@
     <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> | <a href="./README.ja.md">日本語</a> | <a href="./README.ko.md">한국어</a>
   </p>
   <p>
+    <a href="https://cirrel.app">
+      <img src="https://img.shields.io/badge/Website-cirrel.app-4F46E5?style=for-the-badge&amp;labelColor=0F172A" alt="Official Website — cirrel.app" />
+    </a>
+    &nbsp;
     <a href="https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc">
       <img src="https://img.shields.io/badge/Chrome_Web_Store-Install_Now-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="Install on Chrome Web Store" />
     </a>

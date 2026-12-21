@@ -97,6 +97,10 @@ export function renderPromptTemplate(
 
 const LEGACY_STRICT_PAGE_CLAUSE =
   '严格依据提供的网页正文内容回答，不编造文中未提及的事实；若原文未涵盖，请明确说明。';
+const LEGACY_MULTI_CITE_CLAUSE =
+  '正文已按段落编号为 [1]、[2]...，引用关键事实、数据或具体论断时，在句末用方括号角标如 [2] 标明出处（多个出处分开写为 [1][2]，不要写成 [1,2]）；无需每句都标注。';
+const RESTRAINED_CITE_CLAUSE =
+  '正文已按段落编号为 [1]、[2]...，仅在最关键的事实、数据或具体论断处用单个方括号角标（如 [2]）标明出处；同一处最多标 1 个最具代表性的出处，不要连续堆叠多个角标（如 [1][2][3]），也不要每句都标。';
 
 export function buildSystemPromptWithContext(
   baseSystemPrompt: string,
@@ -107,17 +111,23 @@ export function buildSystemPromptWithContext(
   webSearchEnabled = false,
   videoKeyframesEnabled = true,
 ): string {
-  // Dynamically adapt grounding rules so enabling web search never conflicts with
-  // a "strictly page-only" clause (works for both default and user-edited system prompts).
+  // Dynamically adapt grounding & citation rules so existing users with persisted default prompts
+  // automatically inherit web-search grounding and restrained single-citation guidance.
   const trimmedBase = baseSystemPrompt.trim();
   const hasLegacyStrictClause = trimmedBase.includes(LEGACY_STRICT_PAGE_CLAUSE);
-  const effectiveBasePrompt =
+  let effectiveBasePrompt =
     webSearchEnabled && hasLegacyStrictClause
       ? trimmedBase.replace(
           LEGACY_STRICT_PAGE_CLAUSE,
           '优先依据提供的网页正文内容回答，不编造事实；若用户追问的事实信息原文未涵盖且可通过联网查证，请主动调用联网搜索工具查询后再作答，不要仅回复「原文未提及」让用户自行查看。',
         )
       : trimmedBase;
+  if (effectiveBasePrompt.includes(LEGACY_MULTI_CITE_CLAUSE)) {
+    effectiveBasePrompt = effectiveBasePrompt.replace(
+      LEGACY_MULTI_CITE_CLAUSE,
+      RESTRAINED_CITE_CLAUSE,
+    );
+  }
 
   const sections: string[] = [
     effectiveBasePrompt,
@@ -163,7 +173,7 @@ export function buildSystemPromptWithContext(
         [
           '视频内容处理规则：',
           '- 以下正文来自视频字幕（可能偏口语化或含少量语音识别误差），请结合语境自动顺滑并按主题/章节逻辑提炼核心观点。',
-          '- 每段已标注段落角标 [n] 与时间戳 [mm:ss]；归纳具体片段时优先保留角标 [n] 或时间戳 [mm:ss]，用户点击后可直接跳转对应视频画面。',
+          '- 每段已标注段落角标 [n] 与时间戳 [mm:ss]；仅在关键章节或核心片段处保留单个角标 [n] 或时间戳 [mm:ss]（避免同一处连续堆叠多个），用户点击后可直接跳转对应视频画面。',
           '- 若使用 Intelligent UI 的 timeline 组件梳理视频章节，请将每个节点的 step 字段设为对应起点时间戳（如 "01:20"）。',
           '',
           '--- 当前观看视频上下文 ---',
@@ -189,7 +199,7 @@ export function buildSystemPromptWithContext(
           '- 下文已明确区分「主帖 / 楼主内容」与「用户评论 / 社区回复」，请严格区分主帖观点与评论区反馈，切勿混为一谈，并忽略无关的站务公告或水贴。',
           '- 总结时除提炼主帖核心内容外，必须单独增加「#### 评论区观点与风向」板块：',
           '  1. 先用一句话概括评论区整体风向与情绪倾向（例如：普遍认同/支持、持怀疑/观望态度、实测打脸/纠偏、担忧风险、意见明显分化等）；',
-          '  2. 按立场或高频话题归纳代表性评论内容（含实测反馈、补充方案、质疑理由或不同观点），并在句末标注对应评论的段落角标 [n] 以便点击跳转核对；',
+          '  2. 按立场或高频话题归纳代表性评论内容（含实测反馈、补充方案、质疑理由或不同观点），每条立场仅选 1 条最具代表性的评论在句末标单个角标 [n] 供跳转核对，严禁把同立场多楼层堆叠写成 [16][25][48][49]；',
           '  3. 若评论区对主帖内容存在关键补充、辟谣或反转，请重点突出标明。',
           '- 若启用了 Intelligent UI，可优先结合 `proscons`（正反观点/支持与质疑）或 `tabs`（按立场/主题切换查看评论要点）直观呈现评论风向。',
           ...(hasPageImages

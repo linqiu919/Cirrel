@@ -1,6 +1,8 @@
 <div align="center">
   <p>
-    <img src="./docs/assets/banner-ko.jpg" alt="Cirrel — 웹페이지를 가볍게 요약, 어디서나 자유로운 대화." width="100%" />
+    <a href="https://cirrel.app">
+      <img src="./docs/assets/banner-ko.jpg" alt="Cirrel — 웹페이지를 가볍게 요약, 어디서나 자유로운 대화." width="100%" />
+    </a>
   </p>
   <h1>Cirrel</h1>
   <p><strong>웹페이지를 가볍게 요약하고 자연스럽게 대화하는 AI 읽기 동반자 브라우저 확장 프로그램 (Chrome · Edge · Firefox)</strong></p>
@@ -11,6 +13,10 @@
     <a href="./README.md">English</a> | <a href="./README.zh-CN.md">简体中文</a> | <a href="./README.ja.md">日本語</a> | <strong>한국어</strong>
   </p>
   <p>
+    <a href="https://cirrel.app">
+      <img src="https://img.shields.io/badge/%EA%B3%B5%EC%8B%9D_%EC%9B%B9%EC%82%AC%EC%9D%B4%ED%8A%B8-cirrel.app-4F46E5?style=for-the-badge&amp;labelColor=0F172A" alt="공식 웹사이트 — cirrel.app" />
+    </a>
+    &nbsp;
     <a href="https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc">
       <img src="https://img.shields.io/badge/Chrome_Web_Store-%EC%A7%80%EA%B8%88_%EC%84%A4%EC%B9%98-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="Chrome 웹 스토어에서 설치" />
     </a>

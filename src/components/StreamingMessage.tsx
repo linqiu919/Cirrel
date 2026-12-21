@@ -66,6 +66,138 @@ interface StreamingMessageProps {
   onShareTelegraph?: (messageId: string) => void;
 }
 
+interface ResolvedCitationItem {
+  idx: number;
+  para: PageParagraph;
+}
+
+function CitationPillButton({
+  item,
+  onCiteClick,
+  isZh,
+}: {
+  item: ResolvedCitationItem;
+  onCiteClick: (index: number, snippet?: string) => void;
+  isZh: boolean;
+}) {
+  const { idx, para } = item;
+  const hasTimestamp = typeof para.startTime === 'number';
+  const tsLabel = hasTimestamp ? formatTimestamp(para.startTime!) : null;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onCiteClick(idx, para.text)}
+      title={
+        hasTimestamp && tsLabel
+          ? isZh
+            ? `跳转视频至 ${tsLabel}：${para.text.slice(0, 80)}`
+            : `Seek video to ${tsLabel}: ${para.text.slice(0, 80)}`
+          : isZh
+            ? `定位到原网页第 ${idx} 段：${para.text.slice(0, 80)}`
+            : `Jump to paragraph ${idx}: ${para.text.slice(0, 80)}`
+      }
+      className={
+        hasTimestamp
+          ? 'fm-pressable zephyr-seek-pill inline-flex items-center justify-center gap-[3px] align-baseline mx-[2px] px-[6px] py-[1px] rounded-[6px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer'
+          : 'fm-pressable zephyr-cite-pill inline-flex items-center justify-center align-baseline mx-[1.5px] px-[5.5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer'
+      }
+    >
+      {hasTimestamp && <Play strokeWidth={2.2} className="w-[8.5px] h-[8.5px] fill-current shrink-0" />}
+      <span>{tsLabel ?? idx}</span>
+    </button>
+  );
+}
+
+function CitationCluster({
+  items,
+  onCiteClick,
+  isZh,
+}: {
+  items: ResolvedCitationItem[];
+  onCiteClick: (index: number, snippet?: string) => void;
+  isZh: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+
+  if (items.length === 1) {
+    return <CitationPillButton item={items[0]} onCiteClick={onCiteClick} isZh={isZh} />;
+  }
+
+  const extraCount = items.length - 1;
+  const extraLabels = items
+    .slice(1)
+    .map((it) => (typeof it.para.startTime === 'number' ? formatTimestamp(it.para.startTime) : String(it.idx)))
+    .join(isZh ? '、' : ', ');
+
+  if (!expanded) {
+    return (
+      <span className="inline-flex items-baseline">
+        <CitationPillButton item={items[0]} onCiteClick={onCiteClick} isZh={isZh} />
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          title={
+            isZh
+              ? `展开其余 ${extraCount} 处引用（${extraLabels}）`
+              : `Show ${extraCount} more citation${extraCount > 1 ? 's' : ''} (${extraLabels})`
+          }
+          className="fm-pressable zephyr-cite-more inline-flex items-center justify-center align-baseline mx-[1px] px-[4.5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-medium leading-tight cursor-pointer"
+        >
+          +{extraCount}
+        </button>
+      </span>
+    );
+  }
+
+  return (
+    <span className="inline-flex flex-wrap items-baseline">
+      {items.map((item) => (
+        <CitationPillButton key={item.idx} item={item} onCiteClick={onCiteClick} isZh={isZh} />
+      ))}
+    </span>
+  );
+}
+
+const CITE_CLUSTER_PATTERN =
+  '\\[\\d{1,3}(?:\\s*[,，、]\\s*\\d{1,3})*\\](?:\\s*[,，、]?\\s*\\[\\d{1,3}(?:\\s*[,，、]\\s*\\d{1,3})*\\])*';
+const TEXT_CITE_TOKEN_RE = new RegExp(`(${CITE_CLUSTER_PATTERN})`, 'g');
+const VIDEO_CITE_TOKEN_RE = new RegExp(
+  `(${CITE_CLUSTER_PATTERN}|\\[\\d{1,2}:\\d{2}(?::\\d{2})?\\]|[（(]\\d{1,2}:\\d{2}(?::\\d{2})?[)）])`,
+  'g',
+);
+
+function parseCitationCluster(
+  token: string,
+  paragraphMap: Map<number, PageParagraph>,
+): ResolvedCitationItem[] | null {
+  const bracketMatches = token.match(/\[\d{1,3}(?:\s*[,，、]\s*\d{1,3})*\]/g);
+  if (!bracketMatches || bracketMatches.length === 0) return null;
+
+  const resolved: ResolvedCitationItem[] = [];
+  const seen = new Set<number>();
+
+  for (const bracket of bracketMatches) {
+    const nums = bracket.match(/\d{1,3}/g);
+    if (!nums || nums.length === 0) continue;
+    // For comma-joined brackets like [1, 2], require every number to be a valid paragraph index
+    // so ordinary prose arrays like [0, 1] are never mistakenly rewritten.
+    if (nums.length > 1 && nums.some((n) => !paragraphMap.has(Number(n)))) {
+      return null;
+    }
+    for (const raw of nums) {
+      const idx = Number(raw);
+      if (seen.has(idx)) continue;
+      const para = paragraphMap.get(idx);
+      if (!para) continue;
+      seen.add(idx);
+      resolved.push({ idx, para });
+    }
+  }
+
+  return resolved.length > 0 ? resolved : null;
+}
+
 function renderTextWithCitations(
   text: string,
   paragraphMap: Map<number, PageParagraph>,
@@ -74,48 +206,27 @@ function renderTextWithCitations(
   isVideo?: boolean,
   onSeekVideo?: (seconds: number) => void,
 ): React.ReactNode {
-  const tokenRegex =
-    isVideo && onSeekVideo
-      ? /(\[\d{1,3}\]|\[\d{1,2}:\d{2}(?::\d{2})?\]|[（(]\d{1,2}:\d{2}(?::\d{2})?[)）])/g
-      : /(\[\d{1,3}\])/g;
+  const tokenRegex = isVideo && onSeekVideo ? VIDEO_CITE_TOKEN_RE : TEXT_CITE_TOKEN_RE;
 
   const parts = text.split(tokenRegex);
   if (parts.length === 1) return text;
 
   return parts.map((part, i) => {
-    const idxMatch = part.match(/^\[(\d{1,3})\]$/);
-    if (idxMatch) {
-      const idx = Number(idxMatch[1]);
-      const para = paragraphMap.get(idx);
-      if (!para) return part;
+    if (!part) return null;
 
-      const hasTimestamp = typeof para.startTime === 'number';
-      const tsLabel = hasTimestamp ? formatTimestamp(para.startTime!) : null;
-
-      return (
-        <button
-          key={`${idx}-${i}`}
-          type="button"
-          onClick={() => onCiteClick(idx, para.text)}
-          title={
-            hasTimestamp && tsLabel
-              ? isZh
-                ? `跳转视频至 ${tsLabel}：${para.text.slice(0, 80)}`
-                : `Seek video to ${tsLabel}: ${para.text.slice(0, 80)}`
-              : isZh
-                ? `定位到原网页第 ${idx} 段：${para.text.slice(0, 80)}`
-                : `Jump to paragraph ${idx}: ${para.text.slice(0, 80)}`
-          }
-          className={
-            hasTimestamp
-              ? 'fm-pressable zephyr-seek-pill inline-flex items-center justify-center gap-[3px] align-baseline mx-[2px] px-[6px] py-[1px] rounded-[6px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer'
-              : 'fm-pressable zephyr-cite-pill inline-flex items-center justify-center align-baseline mx-[1.5px] px-[5.5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer'
-          }
-        >
-          {hasTimestamp && <Play strokeWidth={2.2} className="w-[8.5px] h-[8.5px] fill-current shrink-0" />}
-          <span>{tsLabel ?? idx}</span>
-        </button>
-      );
+    if (part.startsWith('[') && !part.includes(':')) {
+      const cluster = parseCitationCluster(part, paragraphMap);
+      if (cluster) {
+        return (
+          <CitationCluster
+            key={`cite-${cluster[0].idx}-${i}`}
+            items={cluster}
+            onCiteClick={onCiteClick}
+            isZh={isZh}
+          />
+        );
+      }
+      return part;
     }
 
     if (isVideo && onSeekVideo) {

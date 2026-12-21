@@ -1,6 +1,8 @@
 <div align="center">
   <p>
-    <img src="./docs/assets/banner-zh.jpg" alt="Cirrel 轻萃 — 轻萃万象网页，优雅随行对话。" width="100%" />
+    <a href="https://cirrel.app">
+      <img src="./docs/assets/banner-zh.jpg" alt="Cirrel 轻萃 — 轻萃万象网页，优雅随行对话。" width="100%" />
+    </a>
   </p>
   <h1>Cirrel</h1>
   <p><strong>轻萃 · 优雅的 AI 网页精读与随行对话浏览器扩展（支持 Chrome · Edge · Firefox）</strong></p>
@@ -11,6 +13,10 @@
     <a href="./README.md">English</a> | <strong>简体中文</strong> | <a href="./README.ja.md">日本語</a> | <a href="./README.ko.md">한국어</a>
   </p>
   <p>
+    <a href="https://cirrel.app">
+      <img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E7%BD%91%E7%AB%99-cirrel.app-4F46E5?style=for-the-badge&amp;labelColor=0F172A" alt="官方网站 — cirrel.app" />
+    </a>
+    &nbsp;
     <a href="https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc">
       <img src="https://img.shields.io/badge/Chrome_Web_Store-%E7%AB%8B%E5%8D%B3%E5%AE%89%E8%A3%85-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="从 Chrome 网上应用店安装" />
     </a>

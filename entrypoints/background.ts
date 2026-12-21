@@ -123,6 +123,120 @@ async function sendFloatingMessageToTab(
 }
 
 /**
+ * Runs inside a Discourse tab's MAIN world to jump to a virtualized/unmounted post
+ * via Discourse's native SPA router without reloading the page.
+ * Must remain strictly self-contained (no module-scope closures).
+ */
+function jumpToDiscoursePostInMainWorld(
+  postNumber: number,
+  expectedTopicId?: string,
+): { ok: boolean; method?: string } {
+  try {
+    if (!Number.isSafeInteger(postNumber) || postNumber <= 0) {
+      return { ok: false };
+    }
+
+    const pathname = window.location.pathname;
+    const match = pathname.match(/^(.*\/t\/(?:[^/]+\/)?(\d+))(?:\/\d+)?\/?$/);
+    if (!match) {
+      return { ok: false };
+    }
+    if (expectedTopicId && match[2] !== expectedTopicId) {
+      return { ok: false };
+    }
+    const targetPath = `${match[1]}/${postNumber}`;
+
+    // 1. Official Discourse SPA router (`discourse/lib/url` -> `DiscourseURL.routeTo`)
+    const req = (window as unknown as { require?: (id: string) => unknown }).require;
+    if (typeof req === 'function') {
+      try {
+        const mod = req('discourse/lib/url') as
+          | {
+              default?: { routeTo?: (path: string) => void };
+              routeTo?: (path: string) => void;
+            }
+          | null
+          | undefined;
+        const urlLib = mod?.default ?? mod;
+        if (urlLib && typeof urlLib.routeTo === 'function') {
+          urlLib.routeTo(targetPath);
+          return { ok: true, method: 'routeTo' };
+        }
+      } catch {
+        // Fall through to Ember container / delegated link
+      }
+    }
+
+    // 2. Fallback: Discourse Ember container topic controller `jumpToPost` action
+    try {
+      const discourseGlobal = (
+        window as unknown as {
+          Discourse?: {
+            __container__?: {
+              lookup?: (name: string) => unknown;
+            };
+          };
+        }
+      ).Discourse;
+      const container = discourseGlobal?.__container__;
+      if (container && typeof container.lookup === 'function') {
+        const topicCtrl = container.lookup('controller:topic') as {
+          send?: (action: string, ...args: unknown[]) => void;
+        } | null;
+        if (topicCtrl && typeof topicCtrl.send === 'function') {
+          topicCtrl.send('jumpToPost', postNumber);
+          return { ok: true, method: 'controller:topic' };
+        }
+      }
+    } catch {
+      // Fall through to guarded delegated internal link click
+    }
+
+    // 3. Fallback: synthetic internal link click inside #main-outlet (intercepted by Discourse SPA click handler)
+    const outlet = document.querySelector('#main-outlet');
+    if (outlet) {
+      const link = document.createElement('a');
+      link.href = targetPath;
+      link.style.display = 'none';
+      let prevented = false;
+      const guard = (e: MouseEvent) => {
+        prevented = e.defaultPrevented;
+        // Never allow an unhandled synthetic click to trigger a full page reload
+        if (!e.defaultPrevented) {
+          e.preventDefault();
+        }
+      };
+      window.addEventListener('click', guard, false);
+      outlet.appendChild(link);
+      try {
+        link.click();
+      } finally {
+        window.removeEventListener('click', guard, false);
+        link.remove();
+      }
+      if (prevented) {
+        return { ok: true, method: 'delegated-link' };
+      }
+    }
+
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function extractDiscourseTopicIdFromUrl(rawUrl?: string): string | undefined {
+  if (!rawUrl) return undefined;
+  try {
+    const pathname = new URL(rawUrl).pathname;
+    const match = pathname.match(/\/t\/(?:[^/]+\/)?(\d+)(?:\/\d+)?\/?$/);
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Runs inside the YouTube tab's MAIN world to read SPA-fresh player metadata
  * and fetch non-WEB InnerTube caption tracks same-origin (so `Origin` is
  * `https://www.youtube.com` instead of `chrome-extension://...`, avoiding 403).
@@ -872,15 +986,71 @@ export default defineBackground(() => {
     if (message.type === 'ZEPHYR_HIGHLIGHT_PARAGRAPH') {
       const tabId = message.tabId as number;
       const index = message.index as number;
-      const snippet = message.snippet as string | undefined;
+      const snippet = typeof message.snippet === 'string' ? message.snippet : undefined;
       const seekTime = typeof message.seekTime === 'number' ? message.seekTime : undefined;
-      sendToTabWithInject(tabId, {
-        type: 'ZEPHYR_SCROLL_HIGHLIGHT',
-        index,
-        snippet,
-        seekTime,
-      })
-        .then((res) => sendResponse(res ?? { ok: true }))
+      const postNumber =
+        typeof message.postNumber === 'number' &&
+        Number.isSafeInteger(message.postNumber) &&
+        message.postNumber > 0
+          ? message.postNumber
+          : undefined;
+      const postId =
+        typeof message.postId === 'number' &&
+        Number.isSafeInteger(message.postId) &&
+        message.postId > 0
+          ? message.postId
+          : undefined;
+      const expectedTopicId = extractDiscourseTopicIdFromUrl(
+        typeof message.pageUrl === 'string' ? message.pageUrl : undefined,
+      );
+
+      (async () => {
+        // 1. Fast path: locate directly in currently mounted DOM
+        const firstRes = await sendToTabWithInject<{ ok?: boolean }>(tabId, {
+          type: 'ZEPHYR_SCROLL_HIGHLIGHT',
+          index,
+          snippet,
+          seekTime,
+          postNumber,
+          postId,
+          expectedTopicId,
+        });
+        if (firstRes?.ok) {
+          return { ok: true };
+        }
+
+        // 2. Discourse virtualized post stream: trigger SPA jump to target postNumber in MAIN world,
+        //    then wait for the post DOM to mount and flash-highlight it (works across Chrome/Edge/Firefox).
+        if (postNumber !== undefined && seekTime === undefined) {
+          let jumped = false;
+          try {
+            const results = await chrome.scripting.executeScript({
+              target: { tabId },
+              world: 'MAIN',
+              func: jumpToDiscoursePostInMainWorld,
+              args: [postNumber, expectedTopicId],
+            });
+            jumped = Boolean((results?.[0]?.result as { ok?: boolean } | undefined)?.ok);
+          } catch {
+            jumped = false;
+          }
+
+          const retryRes = await sendToTabWithInject<{ ok?: boolean; superseded?: boolean }>(tabId, {
+            type: 'ZEPHYR_SCROLL_HIGHLIGHT',
+            index,
+            snippet,
+            postNumber,
+            postId,
+            expectedTopicId,
+            waitForDomMs: 4500,
+            discourseFallbackJump: !jumped,
+          });
+          return { ok: Boolean(retryRes?.ok), superseded: Boolean(retryRes?.superseded) };
+        }
+
+        return { ok: false };
+      })()
+        .then((res) => sendResponse(res))
         .catch(() => sendResponse({ ok: false }));
       return true;
     }

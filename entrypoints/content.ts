@@ -427,34 +427,252 @@ async function extractPageContent(maxChars: number) {
   };
 }
 
-function scrollAndHighlightParagraph(index: number, snippet?: string) {
-  ensureHighlightStyle();
-  let target = document.querySelector(`[data-zephyr-idx="${index}"]`) as HTMLElement | null;
+interface HighlightTargetOptions {
+  index: number;
+  snippet?: string;
+  postNumber?: number;
+  postId?: number;
+  expectedTopicId?: string;
+}
 
-  if (!target && snippet) {
-    const key = snippet.slice(0, 32).trim();
-    if (key.length >= 8) {
-      const candidates = document.querySelectorAll('p, li, h1, h2, h3, h4, blockquote, div');
-      for (const el of candidates) {
-        if ((el.textContent || '').includes(key) && isVisibleElement(el)) {
-          target = el as HTMLElement;
-          break;
-        }
+let activeHighlightWaitSeq = 0;
+
+function matchesExpectedDiscourseTopic(expectedTopicId?: string): boolean {
+  if (!expectedTopicId) return true;
+  const match = window.location.pathname.match(/\/t\/(?:[^/]+\/)?(\d+)(?:\/\d+)?\/?$/);
+  return Boolean(match && match[1] === expectedTopicId);
+}
+
+function findDiscoursePostCooked(postNumber?: number, postId?: number): HTMLElement | null {
+  const selectors: string[] = [];
+  if (typeof postId === 'number' && Number.isSafeInteger(postId) && postId > 0) {
+    selectors.push(`article[data-post-id="${postId}"] .cooked`);
+  }
+  if (typeof postNumber === 'number' && Number.isSafeInteger(postNumber) && postNumber > 0) {
+    selectors.push(`#post_${postNumber} .cooked`);
+    selectors.push(`[data-post-number="${postNumber}"] .cooked`);
+  }
+  for (const sel of selectors) {
+    const el = document.querySelector(sel) as HTMLElement | null;
+    if (el && el.isConnected && isVisibleElement(el)) {
+      return el;
+    }
+  }
+  return null;
+}
+
+function findBestSnippetMatch(root: ParentNode, snippet: string, allowDivFallback: boolean): HTMLElement | null {
+  const normalized = normalizeWhitespace(snippet).replace(/…+$/, '').trim();
+  const key = normalized.slice(0, 36).trim();
+  if (key.length < 6) return null;
+
+  const semanticSelectors = 'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, dd, figcaption, .cooked';
+  let best: HTMLElement | null = null;
+  let bestLen = Infinity;
+
+  const scan = (selector: string) => {
+    const nodes = root.querySelectorAll(selector);
+    for (const el of nodes) {
+      if (!isVisibleElement(el)) continue;
+      if (el.closest('aside.quote, .quote')) continue;
+      const text = normalizeWhitespace(el.textContent || '');
+      if (text.length < key.length || text.length >= bestLen) continue;
+      if (text.includes(key)) {
+        best = el as HTMLElement;
+        bestLen = text.length;
       }
+    }
+  };
+
+  scan(semanticSelectors);
+  if (best) return best;
+
+  if (allowDivFallback) {
+    scan('div');
+  }
+  return best;
+}
+
+function findHighlightTarget(opts: HighlightTargetOptions): HTMLElement | null {
+  const hasDiscourseAnchor =
+    (typeof opts.postNumber === 'number' && opts.postNumber > 0) ||
+    (typeof opts.postId === 'number' && opts.postId > 0);
+
+  if (hasDiscourseAnchor && !matchesExpectedDiscourseTopic(opts.expectedTopicId)) {
+    return null;
+  }
+
+  // 1. Direct tagged DOM node (O(1) fast path)
+  if (Number.isSafeInteger(opts.index) && opts.index > 0) {
+    const tagged = document.querySelector(`[data-zephyr-idx="${opts.index}"]`) as HTMLElement | null;
+    if (tagged && tagged.isConnected && isVisibleElement(tagged)) {
+      return tagged;
     }
   }
 
-  if (!target) return false;
+  // 2. Discourse post anchor (survives Ember virtual scrolling / cloaking / session restore)
+  if (hasDiscourseAnchor) {
+    const cooked = findDiscoursePostCooked(opts.postNumber, opts.postId);
+    if (!cooked) {
+      // Do NOT fall back to page-wide snippet search while the target post is unmounted,
+      // otherwise we could falsely match a quote inside another post.
+      return null;
+    }
+    if (opts.postNumber === 1 && opts.snippet) {
+      const innerBlock = findBestSnippetMatch(cooked, opts.snippet, false);
+      if (innerBlock) return innerBlock;
+    }
+    return cooked;
+  }
 
-  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  // 3. Normalized snippet fallback for non-Discourse pages or legacy sessions
+  if (opts.snippet) {
+    return findBestSnippetMatch(document, opts.snippet, true);
+  }
+
+  return null;
+}
+
+function scrollAndFlashTarget(target: HTMLElement) {
+  ensureHighlightStyle();
+
+  const rect = target.getBoundingClientRect();
+  if (rect.height > window.innerHeight * 0.72) {
+    // Tall post/block: align top neatly below sticky site headers (e.g. Discourse .d-header)
+    const top = Math.max(0, window.scrollY + rect.top - 96);
+    window.scrollTo({ top, behavior: 'smooth' });
+  } else {
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
   target.classList.remove('zephyr-citation-flash');
   // Force reflow to restart animation on repeated click
   void target.offsetWidth;
   target.classList.add('zephyr-citation-flash');
   window.setTimeout(() => {
-    target?.classList.remove('zephyr-citation-flash');
+    target.classList.remove('zephyr-citation-flash');
   }, 2300);
+}
+
+function scrollAndHighlightParagraph(opts: HighlightTargetOptions): boolean {
+  activeHighlightWaitSeq++;
+  const target = findHighlightTarget(opts);
+  if (!target) return false;
+  scrollAndFlashTarget(target);
   return true;
+}
+
+function tryDiscourseContentFallbackJump(postNumber: number, expectedTopicId?: string): boolean {
+  if (!matchesExpectedDiscourseTopic(expectedTopicId)) return false;
+
+  // 1. If Discourse already rendered a cloaked placeholder for this post, scrolling it into view triggers uncloaking
+  const placeholder = document.querySelector(`[data-post-number="${postNumber}"]`) as HTMLElement | null;
+  if (placeholder) {
+    placeholder.scrollIntoView({ behavior: 'auto', block: 'center' });
+    return true;
+  }
+
+  // 2. Dispatch a guarded internal link click inside #main-outlet so Discourse's delegated SPA handler routes to it
+  const match = window.location.pathname.match(/^(.*\/t\/(?:[^/]+\/)?(\d+))(?:\/\d+)?\/?$/);
+  if (!match) return false;
+  if (expectedTopicId && match[2] !== expectedTopicId) return false;
+  const outlet = document.querySelector('#main-outlet');
+  if (!outlet) return false;
+
+  const link = document.createElement('a');
+  link.href = `${match[1]}/${postNumber}`;
+  link.style.display = 'none';
+  let prevented = false;
+  const guard = (e: MouseEvent) => {
+    prevented = e.defaultPrevented;
+    if (!e.defaultPrevented) {
+      e.preventDefault();
+    }
+  };
+  window.addEventListener('click', guard, false);
+  outlet.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    window.removeEventListener('click', guard, false);
+    link.remove();
+  }
+  return prevented;
+}
+
+async function waitAndScrollAndHighlightParagraph(
+  opts: HighlightTargetOptions & { waitForDomMs: number; discourseFallbackJump?: boolean },
+): Promise<{ ok: boolean; superseded?: boolean }> {
+  const seq = ++activeHighlightWaitSeq;
+  if (
+    (opts.postNumber || opts.postId) &&
+    !matchesExpectedDiscourseTopic(opts.expectedTopicId)
+  ) {
+    return { ok: false };
+  }
+
+  if (opts.discourseFallbackJump && typeof opts.postNumber === 'number' && opts.postNumber > 0) {
+    tryDiscourseContentFallbackJump(opts.postNumber, opts.expectedTopicId);
+  } else if (typeof opts.postNumber === 'number' && opts.postNumber > 0 && !findHighlightTarget(opts)) {
+    // If a cloaked placeholder is already present, nudge it into view to speed up uncloaking
+    const placeholder = document.querySelector(`[data-post-number="${opts.postNumber}"]`) as HTMLElement | null;
+    if (placeholder && !placeholder.querySelector('.cooked')) {
+      placeholder.scrollIntoView({ behavior: 'auto', block: 'center' });
+    }
+  }
+
+  const finishWithTarget = async (
+    initialTarget: HTMLElement,
+  ): Promise<{ ok: boolean; superseded?: boolean }> => {
+    // Allow Discourse's post-route positioning & Glimmer microtask render to settle before final scroll/flash
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 140));
+    if (seq !== activeHighlightWaitSeq) return { ok: false, superseded: true };
+    const freshTarget = findHighlightTarget(opts) || (initialTarget.isConnected ? initialTarget : null);
+    if (!freshTarget) return { ok: false };
+    scrollAndFlashTarget(freshTarget);
+    return { ok: true };
+  };
+
+  const immediate = findHighlightTarget(opts);
+  if (immediate) {
+    return finishWithTarget(immediate);
+  }
+
+  const matched = await new Promise<HTMLElement | null>((resolve) => {
+    let settled = false;
+    const cleanup = (el: HTMLElement | null) => {
+      if (settled) return;
+      settled = true;
+      observer.disconnect();
+      window.clearInterval(pollTimer);
+      window.clearTimeout(timeoutTimer);
+      resolve(el);
+    };
+
+    const check = () => {
+      if (seq !== activeHighlightWaitSeq) {
+        cleanup(null);
+        return;
+      }
+      const el = findHighlightTarget(opts);
+      if (el) {
+        cleanup(el);
+      }
+    };
+
+    const observeRoot =
+      document.querySelector('.post-stream') || document.body || document.documentElement;
+    const observer = new MutationObserver(check);
+    if (observeRoot) {
+      observer.observe(observeRoot, { childList: true, subtree: true });
+    }
+    const pollTimer = window.setInterval(check, 180);
+    const timeoutTimer = window.setTimeout(() => cleanup(findHighlightTarget(opts)), Math.max(400, opts.waitForDomMs));
+  });
+
+  if (seq !== activeHighlightWaitSeq) return { ok: false, superseded: true };
+  if (!matched) return { ok: false };
+  return finishWithTarget(matched);
 }
 
 function findPrimaryVideoElement(): HTMLVideoElement | null {
@@ -1337,7 +1555,26 @@ export default defineContentScript({
           sendResponse({ ok });
           return false;
         }
-        const ok = scrollAndHighlightParagraph(message.index, message.snippet);
+        const opts: HighlightTargetOptions = {
+          index: typeof message.index === 'number' ? message.index : 0,
+          snippet: typeof message.snippet === 'string' ? message.snippet : undefined,
+          postNumber: typeof message.postNumber === 'number' ? message.postNumber : undefined,
+          postId: typeof message.postId === 'number' ? message.postId : undefined,
+          expectedTopicId:
+            typeof message.expectedTopicId === 'string' ? message.expectedTopicId : undefined,
+        };
+        const waitForDomMs = typeof message.waitForDomMs === 'number' ? message.waitForDomMs : 0;
+        if (waitForDomMs > 0) {
+          waitAndScrollAndHighlightParagraph({
+            ...opts,
+            waitForDomMs,
+            discourseFallbackJump: Boolean(message.discourseFallbackJump),
+          })
+            .then((result) => sendResponse(result))
+            .catch(() => sendResponse({ ok: false }));
+          return true;
+        }
+        const ok = scrollAndHighlightParagraph(opts);
         sendResponse({ ok });
         return false;
       }

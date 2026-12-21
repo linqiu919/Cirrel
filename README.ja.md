@@ -1,6 +1,8 @@
 <div align="center">
   <p>
-    <img src="./docs/assets/banner-ja.jpg" alt="Cirrel — ウェブを軽やかに要約、いつでも自在に対話。" width="100%" />
+    <a href="https://cirrel.app">
+      <img src="./docs/assets/banner-ja.jpg" alt="Cirrel — ウェブを軽やかに要約、いつでも自在に対話。" width="100%" />
+    </a>
   </p>
   <h1>Cirrel</h1>
   <p><strong>ウェブページを軽やかに精読し、自在に対話できる AI ブラウザ拡張機能（Chrome · Edge · Firefox 対応）</strong></p>
@@ -11,6 +13,10 @@
     <a href="./README.md">English</a> | <a href="./README.zh-CN.md">简体中文</a> | <strong>日本語</strong> | <a href="./README.ko.md">한국어</a>
   </p>
   <p>
+    <a href="https://cirrel.app">
+      <img src="https://img.shields.io/badge/%E5%85%AC%E5%BC%8F%E3%82%B5%E3%82%A4%E3%83%88-cirrel.app-4F46E5?style=for-the-badge&amp;labelColor=0F172A" alt="公式サイト — cirrel.app" />
+    </a>
+    &nbsp;
     <a href="https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc">
       <img src="https://img.shields.io/badge/Chrome_Web_Store-%E4%BB%8A%E3%81%99%E3%81%90%E3%82%A4%E3%83%B3%E3%82%B9%E3%83%88%E3%83%BC%E3%83%AB-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="Chrome ウェブストアからインストール" />
     </a>

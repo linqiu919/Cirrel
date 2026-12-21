@@ -142,8 +142,8 @@ export function normalizeComparableUrl(rawUrl: string): string {
     u.hash = '';
 
     let pathname = u.pathname.replace(/\/+$/, '') || '/';
-    pathname = pathname.replace(/^(\/t\/[^/]+\/\d+)\/\d+$/, '$1');
-    pathname = pathname.replace(/^(\/t\/\d+)\/\d+$/, '$1');
+    pathname = pathname.replace(/^(.*\/t\/[^/]+\/\d+)\/\d+$/, '$1');
+    pathname = pathname.replace(/^(.*\/t\/\d+)\/\d+$/, '$1');
     u.pathname = pathname;
 
     const isVideoHost = VIDEO_HOST_RE.test(u.hostname);

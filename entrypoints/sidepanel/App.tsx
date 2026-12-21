@@ -1228,9 +1228,12 @@ export default function App() {
           index,
           snippet,
           seekTime,
+          postNumber: matchedPara?.postNumber,
+          postId: matchedPara?.postId,
+          pageUrl: page.url,
         })
-        .catch(() => ({ ok: false }))) as { ok?: boolean };
-      if (!res?.ok) {
+        .catch(() => ({ ok: false }))) as { ok?: boolean; superseded?: boolean };
+      if (!res?.ok && !res?.superseded) {
         pushToast(
           'info',
           seekTime !== undefined

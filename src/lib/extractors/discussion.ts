@@ -19,6 +19,8 @@ interface RawDiscussionItem {
   element?: Element | null;
   text: string;
   tag: string;
+  postNumber?: number;
+  postId?: number;
 }
 
 const NOISE_COMMENT_PATTERN =
@@ -284,15 +286,16 @@ async function tryExtractDiscourseViaApi(maxChars: number): Promise<{
     Boolean(document.querySelector('meta[name="generator"][content*="Discourse" i]'));
   if (!isDiscoursePage) return null;
 
-  const topicMatch = window.location.pathname.match(/\/t\/(?:[^/]+\/)?(\d+)(?:\/\d+)?\/?$/);
+  const topicMatch = window.location.pathname.match(/^(.*)\/t\/(?:[^/]+\/)?(\d+)(?:\/\d+)?\/?$/);
   if (!topicMatch) return null;
-  const topicId = topicMatch[1];
+  const basePrefix = topicMatch[1] || '';
+  const topicId = topicMatch[2];
 
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 5000);
 
   try {
-    const res = await fetch(`${window.location.origin}/t/${topicId}.json`, {
+    const res = await fetch(`${window.location.origin}${basePrefix}/t/${topicId}.json`, {
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
       signal: controller.signal,
@@ -317,7 +320,7 @@ async function tryExtractDiscourseViaApi(maxChars: number): Promise<{
     for (let i = 0; i < missingIds.length && roughChars < maxChars * 1.4; i += batchSize) {
       const batch = missingIds.slice(i, i + batchSize);
       const qs = batch.map((id) => `post_ids[]=${encodeURIComponent(String(id))}`).join('&');
-      const batchRes = await fetch(`${window.location.origin}/t/${topicId}/posts.json?${qs}`, {
+      const batchRes = await fetch(`${window.location.origin}${basePrefix}/t/${topicId}/posts.json?${qs}`, {
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
         signal: controller.signal,
@@ -358,6 +361,7 @@ async function tryExtractDiscourseViaApi(maxChars: number): Promise<{
       const domSelector = [
         safePostId !== null ? `article[data-post-id="${safePostId}"] .cooked` : '',
         safePostNum !== null ? `#post_${safePostNum} .cooked` : '',
+        safePostNum !== null ? `[data-post-number="${safePostNum}"] .cooked` : '',
       ]
         .filter(Boolean)
         .join(', ');
@@ -378,12 +382,28 @@ async function tryExtractDiscourseViaApi(maxChars: number): Promise<{
 
       if (isOp) {
         if (!opAuthor && author) opAuthor = author;
+        const postNumber = safePostNum ?? 1;
+        const postId = safePostId ?? undefined;
         if (domCooked && isVisible(domCooked)) {
-          items.push(...collectOpBlocks(domCooked, author));
+          items.push(
+            ...collectOpBlocks(domCooked, author).map((b) => ({
+              ...b,
+              postNumber,
+              postId,
+            })),
+          );
         } else {
           const blocks = htmlToCleanBlocks(post.cooked, false);
           for (const b of blocks) {
-            items.push({ role: 'op', author, element: null, text: b.text, tag: b.tag });
+            items.push({
+              role: 'op',
+              author,
+              element: null,
+              text: b.text,
+              tag: b.tag,
+              postNumber,
+              postId,
+            });
           }
         }
       } else {
@@ -400,6 +420,8 @@ async function tryExtractDiscourseViaApi(maxChars: number): Promise<{
           element: domCooked && isVisible(domCooked) ? domCooked : null,
           text: combined,
           tag: 'div',
+          postNumber: safePostNum ?? undefined,
+          postId: safePostId ?? undefined,
         });
       }
     }
@@ -438,7 +460,18 @@ function tryExtractDiscourse(): {
 
     const articleEl = postEl.querySelector('article[data-post-id], article[id^="post_"]');
     const postIdMatch = articleEl?.id?.match(/^post_(\d+)$/);
-    const postNumber = postIdMatch ? Number(postIdMatch[1]) : null;
+    const dataPostNumRaw =
+      postEl.getAttribute('data-post-number') ||
+      articleEl?.getAttribute('data-post-number') ||
+      postEl.closest('[data-post-number]')?.getAttribute('data-post-number');
+    const parsedDataPostNum = dataPostNumRaw ? Number(dataPostNumRaw) : NaN;
+    const postNumber = postIdMatch
+      ? Number(postIdMatch[1])
+      : Number.isSafeInteger(parsedDataPostNum) && parsedDataPostNum > 0
+        ? parsedDataPostNum
+        : null;
+    const rawPostId = Number(articleEl?.getAttribute('data-post-id'));
+    const postId = Number.isSafeInteger(rawPostId) && rawPostId > 0 ? rawPostId : undefined;
     const isOp = postNumber !== null ? postNumber === 1 : idx === 0;
     const isTopicOwner = postEl.classList.contains('topic-owner');
 
@@ -462,12 +495,24 @@ function tryExtractDiscourse(): {
 
     if (isOp) {
       if (!opAuthor && author) opAuthor = author;
-      items.push(...collectOpBlocks(cooked, author));
+      items.push(
+        ...collectOpBlocks(cooked, author).map((b) => ({
+          ...b,
+          postNumber: postNumber ?? 1,
+          postId,
+        })),
+      );
     } else {
       const labelAuthor =
         author && isTopicOwner ? `${author} (楼主)` : author;
       const item = extractCommentItem(cooked, labelAuthor, true);
-      if (item) items.push(item);
+      if (item) {
+        items.push({
+          ...item,
+          postNumber: postNumber ?? undefined,
+          postId,
+        });
+      }
     }
   });
 
@@ -837,6 +882,8 @@ export async function extractDiscussionPage(
       tag: item.tag,
       role: 'op',
       author: item.author,
+      ...(item.postNumber !== undefined ? { postNumber: item.postNumber } : {}),
+      ...(item.postId !== undefined ? { postId: item.postId } : {}),
     });
     accChars += item.text.length;
     opCount++;
@@ -858,6 +905,8 @@ export async function extractDiscussionPage(
       tag: item.tag,
       role: 'comment',
       author: item.author,
+      ...(item.postNumber !== undefined ? { postNumber: item.postNumber } : {}),
+      ...(item.postId !== undefined ? { postId: item.postId } : {}),
     });
     accChars += item.text.length;
     commentCount++;

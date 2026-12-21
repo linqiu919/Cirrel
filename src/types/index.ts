@@ -163,6 +163,10 @@ export interface PageParagraph {
   role?: 'op' | 'comment';
   /** Author handle when available (e.g. forum OP / commenter) */
   author?: string;
+  /** Forum post floor number (e.g. Discourse 1-based post_number for virtual-scroll jumping) */
+  postNumber?: number;
+  /** Forum post unique ID (e.g. Discourse article[data-post-id]) */
+  postId?: number;
   /** Video cue start time in seconds (present for video transcripts) */
   startTime?: number;
   /** Video cue end time in seconds */
