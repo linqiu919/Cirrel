@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type {
   ChatMessage,
+  IUIViewStateEntry,
   PageParagraph,
   VideoFrameCaptureResult,
   VideoMeta,
@@ -64,6 +65,7 @@ interface StreamingMessageProps {
   onRegenerate: (messageId: string) => void;
   onCopy: (text: string) => void;
   onShareTelegraph?: (messageId: string) => void;
+  onViewStateChange?: (entry: IUIViewStateEntry) => void;
 }
 
 interface ResolvedCitationItem {
@@ -509,6 +511,7 @@ export const StreamingMessage = memo(function StreamingMessage({
   onRegenerate,
   onCopy,
   onShareTelegraph,
+  onViewStateChange,
 }: StreamingMessageProps) {
   const { locale, isZh, t } = useI18n();
   const [copied, setCopied] = useState(false);
@@ -770,7 +773,7 @@ export const StreamingMessage = memo(function StreamingMessage({
       animate="animate"
       className="group"
     >
-      {showThinkingTrace ? (
+      {showThinkingTrace || Boolean(message.thinking?.trim()) ? (
         <ThinkingTrace
           steps={message.steps}
           thinking={message.thinking}
@@ -811,12 +814,16 @@ export const StreamingMessage = memo(function StreamingMessage({
               ) : (
                 <IntelligentUIBlock
                   key={`iui-${idx}`}
+                  messageId={message.id}
+                  segmentIndex={idx}
                   widgets={seg.widgets}
                   isClosed={seg.isClosed || !isStreaming}
+                  hasPartialTail={seg.hasPartialTail}
                   paragraphMap={paragraphMap}
                   onCiteClick={onCiteClick}
                   onSeekVideo={isVideo ? onSeekVideo : undefined}
                   onAsk={onFollowUpClick}
+                  onViewStateChange={onViewStateChange}
                 />
               ),
             )}

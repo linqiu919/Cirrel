@@ -20,6 +20,10 @@
     <a href="https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc">
       <img src="https://img.shields.io/badge/Chrome_Web_Store-%E7%AB%8B%E5%8D%B3%E5%AE%89%E8%A3%85-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="从 Chrome 网上应用店安装" />
     </a>
+    &nbsp;
+    <a href="https://addons.mozilla.org/firefox/addon/cirrel/">
+      <img src="https://img.shields.io/badge/Firefox_Add--ons-%E7%AB%8B%E5%8D%B3%E5%AE%89%E8%A3%85-FF7139?style=for-the-badge&amp;logo=firefox&amp;logoColor=white" alt="从 Firefox 附加组件商店安装" />
+    </a>
   </p>
 </div>
 
@@ -118,7 +122,8 @@ Cirrel 会按操作系统自动适配显示键帽，默认快捷键如下：
 ### 从应用商店安装（推荐）
 
 - **Chrome**：直接前往 **[Chrome 网上应用店](https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc)** 一键安装（需 Chrome `116+`）。
-- **Microsoft Edge / Firefox**：可前往 **[GitHub Releases](https://github.com/linqiu919/Cirrel/releases)** 下载对应 `cirrel-*-edge.zip` / `cirrel-*-firefox.zip`（Edge 商店与 Firefox AMO 即将上架；Firefox 需 `140+`）。
+- **Firefox**：直接前往 **[Firefox 附加组件商店](https://addons.mozilla.org/firefox/addon/cirrel/)** 一键安装（需 Firefox `140+`）。
+- **Microsoft Edge**：可前往 **[GitHub Releases](https://github.com/linqiu919/Cirrel/releases)** 下载对应 `cirrel-*-edge.zip`（Edge 商店即将上架）。
 
 ### 本地源码构建（开发者选项）
 

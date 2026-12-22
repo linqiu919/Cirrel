@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AppWindow,
   Check,
+  ChevronDown,
   ClipboardPaste,
   Copy,
   Download,
@@ -31,7 +32,7 @@ import {
   parseSettingsBackupJson,
   serializeSettingsBackup,
 } from '../../lib/settingsTransfer';
-import { getBrowserLanguageBadge, useI18n } from '../../lib/i18n';
+import { useI18n } from '../../lib/i18n';
 import {
   getBrowserDisplayName,
   getShortcutsManageUrl,
@@ -64,6 +65,7 @@ export function GeneralTab({
   const [shortcuts, setShortcuts] = useState<ResolvedShortcuts>(() =>
     getDefaultShortcuts(detectPlatformOS()),
   );
+  const [expandMigration, setExpandMigration] = useState(false);
   const [includeSecrets, setIncludeSecrets] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState(false);
   const [showPasteBox, setShowPasteBox] = useState(false);
@@ -73,6 +75,7 @@ export function GeneralTab({
 
   useEffect(() => {
     if (!open) {
+      setExpandMigration(false);
       setIncludeSecrets(false);
       setShowPasteBox(false);
       setPasteValue('');
@@ -270,13 +273,8 @@ export function GeneralTab({
       >
         {/* Display Mode */}
         <div className="px-3 py-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-              {t('显示方式', 'Display Mode')}
-            </span>
-            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {t('切换后立即生效', 'Switches immediately')}
-            </span>
+          <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+            {t('显示方式', 'Display Mode')}
           </div>
           <Segmented
             className="grid grid-cols-2 gap-1.5"
@@ -297,23 +295,12 @@ export function GeneralTab({
               ),
             }))}
           />
-          <div className="text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
-            {t(
-              '「居中悬浮」在网页中央弹出浮层（Esc 或点空白处关闭，受限页面自动回退侧边栏）。',
-              'Centered modal floats over pages (Esc or click backdrop to close; falls back on restricted pages).',
-            )}
-          </div>
         </div>
 
         {/* Theme Mode */}
         <div className="px-3 py-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-              {t('外观主题', 'Theme')}
-            </span>
-            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {t('默认跟随浏览器', 'Follows browser')}
-            </span>
+          <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+            {t('外观主题', 'Theme')}
           </div>
           <Segmented
             className="grid grid-cols-3 gap-1.5"
@@ -365,20 +352,6 @@ export function GeneralTab({
               label: isZh ? opt.label : opt.labelEn,
             }))}
           />
-          <div
-            className="rounded-[7px] px-2.5 py-1.5 border leading-relaxed truncate"
-            style={{
-              fontSize: 'var(--zephyr-content-font-size, 13.5px)',
-              backgroundColor: 'var(--bg-canvas)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            {t(
-              '预览：这是一段网页总结正文效果，选择档位实时调整字号。',
-              'Preview: Sample summary body text resized live.',
-            )}
-          </div>
         </div>
       </SettingsGroup>
 
@@ -389,15 +362,8 @@ export function GeneralTab({
       >
         {/* Interface Language */}
         <div className="px-3 py-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-              {t('界面语言', 'Interface Language')}
-            </span>
-            <span className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-              {isZh
-                ? `浏览器：${getBrowserLanguageBadge()}`
-                : `Browser: ${getBrowserLanguageBadge()}`}
-            </span>
+          <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+            {t('界面语言', 'Interface Language')}
           </div>
           <Segmented
             className="grid grid-cols-3 gap-1.5"
@@ -535,175 +501,192 @@ export function GeneralTab({
           </div>
         </div>
 
-        {/* Cross-browser full configuration migration */}
+        {/* Cross-browser full configuration migration (collapsible) */}
         <div className="px-3 py-2.5 space-y-2.5">
-          <div className="min-w-0">
-            <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-              {t('跨浏览器配置迁移', 'Cross-Browser Config Migration')}
-            </div>
-            <div className="text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--text-muted)' }}>
-              {t(
-                '一键同步全部模型渠道、自定义提示词与偏好设置，在一端复制，切到另一浏览器粘贴导入即可。',
-                'Copy all model profiles, custom prompts & preferences in one browser and paste to import in another.',
-              )}
-            </div>
-          </div>
-
-          {/* Explicit opt-in for API keys */}
-          <label className="flex items-start gap-2 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={includeSecrets}
-              onChange={(e) => setIncludeSecrets(e.target.checked)}
-              className="mt-0.5 rounded cursor-pointer accent-[var(--btn-primary-bg)]"
-            />
-            <span className="text-[11.5px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-              {t(
-                '包含 API 密钥与 Token（仅用于本机跨浏览器迁移）',
-                'Include API keys & tokens (for local cross-browser migration only)',
-              )}
-            </span>
-          </label>
-
-          {includeSecrets && (
-            <div
-              className="flex items-start gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[11px] leading-snug"
-              style={{
-                backgroundColor: 'var(--warning-soft)',
-                color: 'var(--warning)',
-              }}
-            >
-              <ShieldAlert strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <span>
+          <button
+            type="button"
+            onClick={() => setExpandMigration((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+          >
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                {t('跨浏览器配置迁移', 'Cross-Browser Config Migration')}
+              </div>
+              <div className="text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--text-muted)' }}>
                 {t(
-                  '导出内容含明文 API 密钥，切勿发给他人或上传公开仓库，迁移后建议清空剪贴板并删除临时文件。',
-                  'Exported data contains plaintext API keys. Do not share publicly; clear clipboard or delete file after migrating.',
+                  '复制或导出全部模型渠道、提示词与偏好设置',
+                  'Copy or export all profiles, prompts & preferences',
                 )}
-              </span>
+              </div>
             </div>
-          )}
+            <ChevronDown
+              strokeWidth={1.85}
+              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                expandMigration ? 'rotate-180' : ''
+              }`}
+              style={{ color: 'var(--text-muted)' }}
+            />
+          </button>
 
-          {/* Primary 1-click clipboard migration buttons */}
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={handleCopyConfig}
-              className="fm-pressable inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[8px] text-[12px] font-medium cursor-pointer"
-              style={{
-                backgroundColor: 'var(--btn-primary-bg)',
-                color: 'var(--btn-primary-fg)',
-              }}
-            >
-              {copiedConfig ? (
-                <Check strokeWidth={2} className="w-3.5 h-3.5 shrink-0" />
-              ) : (
-                <Copy strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span>{copiedConfig ? t('已复制', 'Copied') : t('复制配置', 'Copy Config')}</span>
-            </button>
+          {expandMigration && (
+            <div className="space-y-2.5 pt-1">
+              {/* Explicit opt-in for API keys */}
+              <label className="flex items-start gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeSecrets}
+                  onChange={(e) => setIncludeSecrets(e.target.checked)}
+                  className="mt-0.5 rounded cursor-pointer accent-[var(--btn-primary-bg)]"
+                />
+                <span className="text-[11.5px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                  {t(
+                    '包含 API 密钥与 Token（仅用于本机跨浏览器迁移）',
+                    'Include API keys & tokens (for local cross-browser migration only)',
+                  )}
+                </span>
+              </label>
 
-            <button
-              type="button"
-              onClick={handlePasteImportClick}
-              className="fm-pressable inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[8px] border text-[12px] font-medium hover:bg-[var(--bg-subtle)] cursor-pointer"
-              style={{
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <ClipboardPaste strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('粘贴导入', 'Paste Import')}</span>
-            </button>
-          </div>
-
-          {/* Inline paste box (auto-opens on Firefox or when clipboard read is blocked) */}
-          {showPasteBox && (
-            <div className="space-y-1.5 pt-0.5">
-              <textarea
-                ref={pasteAreaRef}
-                value={pasteValue}
-                onChange={(e) => setPasteValue(e.target.value)}
-                onPaste={(e) => {
-                  const pasted = e.clipboardData?.getData('text');
-                  if (pasted && parseSettingsBackupJson(pasted, settings).ok) {
-                    e.preventDefault();
-                    setPasteValue(pasted);
-                    window.setTimeout(() => applyImportedConfig(pasted), 0);
-                  }
-                }}
-                rows={3}
-                placeholder={t(
-                  '在此按 ⌘V / Ctrl+V 粘贴从另一浏览器复制的配置 JSON，粘贴后将自动识别导入...',
-                  'Press ⌘V / Ctrl+V here to paste the copied config JSON...',
-                )}
-                className="w-full rounded-[8px] border px-2.5 py-1.5 text-[11.5px] font-mono leading-relaxed resize-none focus:outline-none"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-strong)',
-                  color: 'var(--text-primary)',
-                }}
-              />
-              <div className="flex items-center justify-end gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowPasteBox(false);
-                    setPasteValue('');
+              {includeSecrets && (
+                <div
+                  className="flex items-start gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[11px] leading-snug"
+                  style={{
+                    backgroundColor: 'var(--warning-soft)',
+                    color: 'var(--warning)',
                   }}
-                  className="fm-pressable px-2.5 py-1 rounded-[7px] text-[11.5px] hover:bg-[var(--bg-subtle)] cursor-pointer"
-                  style={{ color: 'var(--text-secondary)' }}
                 >
-                  {t('取消', 'Cancel')}
-                </button>
+                  <ShieldAlert strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    {t(
+                      '导出内容含明文 API 密钥，切勿发给他人或上传公开仓库，迁移后建议清空剪贴板并删除临时文件。',
+                      'Exported data contains plaintext API keys. Do not share publicly; clear clipboard or delete file after migrating.',
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {/* Primary 1-click clipboard migration buttons */}
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  disabled={!pasteValue.trim()}
-                  onClick={() => applyImportedConfig(pasteValue)}
-                  className="fm-pressable px-2.5 py-1 rounded-[7px] text-[11.5px] font-medium cursor-pointer disabled:opacity-45"
+                  onClick={handleCopyConfig}
+                  className="fm-pressable inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[8px] text-[12px] font-medium cursor-pointer"
                   style={{
                     backgroundColor: 'var(--btn-primary-bg)',
                     color: 'var(--btn-primary-fg)',
                   }}
                 >
-                  {t('确认导入', 'Import')}
+                  {copiedConfig ? (
+                    <Check strokeWidth={2} className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Copy strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{copiedConfig ? t('已复制', 'Copied') : t('复制配置', 'Copy Config')}</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={handlePasteImportClick}
+                  className="fm-pressable inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[8px] border text-[12px] font-medium hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  style={{
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <ClipboardPaste strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('粘贴导入', 'Paste Import')}</span>
+                </button>
+              </div>
+
+              {/* Inline paste box (auto-opens on Firefox or when clipboard read is blocked) */}
+              {showPasteBox && (
+                <div className="space-y-1.5 pt-0.5">
+                  <textarea
+                    ref={pasteAreaRef}
+                    value={pasteValue}
+                    onChange={(e) => setPasteValue(e.target.value)}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData?.getData('text');
+                      if (pasted && parseSettingsBackupJson(pasted, settings).ok) {
+                        e.preventDefault();
+                        setPasteValue(pasted);
+                        window.setTimeout(() => applyImportedConfig(pasted), 0);
+                      }
+                    }}
+                    rows={3}
+                    placeholder={t(
+                      '在此按 ⌘V / Ctrl+V 粘贴从另一浏览器复制的配置 JSON，粘贴后将自动识别导入...',
+                      'Press ⌘V / Ctrl+V here to paste the copied config JSON...',
+                    )}
+                    className="w-full rounded-[8px] border px-2.5 py-1.5 text-[11.5px] font-mono leading-relaxed resize-none focus:outline-none"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPasteBox(false);
+                        setPasteValue('');
+                      }}
+                      className="fm-pressable px-2.5 py-1 rounded-[7px] text-[11.5px] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {t('取消', 'Cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!pasteValue.trim()}
+                      onClick={() => applyImportedConfig(pasteValue)}
+                      className="fm-pressable px-2.5 py-1 rounded-[7px] text-[11.5px] font-medium cursor-pointer disabled:opacity-45"
+                      style={{
+                        backgroundColor: 'var(--btn-primary-bg)',
+                        color: 'var(--btn-primary-fg)',
+                      }}
+                    >
+                      {t('确认导入', 'Import')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Secondary JSON file export / import */}
+              <div className="flex items-center justify-between gap-2 pt-0.5 text-[11.5px]">
+                <span style={{ color: 'var(--text-muted)' }}>
+                  {t('或使用文件备份：', 'Or use a file:')}
+                </span>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleExportConfigFile}
+                    className="fm-pressable inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    <Download strokeWidth={1.85} className="w-3 h-3" />
+                    <span>{t('导出 JSON', 'Export JSON')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => importFileRef.current?.click()}
+                    className="fm-pressable inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    <Upload strokeWidth={1.85} className="w-3 h-3" />
+                    <span>{t('导入文件', 'Import File')}</span>
+                  </button>
+                  <input
+                    ref={importFileRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={handleImportConfigFile}
+                  />
+                </div>
               </div>
             </div>
           )}
-
-          {/* Secondary JSON file export / import */}
-          <div className="flex items-center justify-between gap-2 pt-0.5 text-[11.5px]">
-            <span style={{ color: 'var(--text-muted)' }}>
-              {t('或使用文件备份：', 'Or use a file:')}
-            </span>
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleExportConfigFile}
-                className="fm-pressable inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <Download strokeWidth={1.85} className="w-3 h-3" />
-                <span>{t('导出 JSON', 'Export JSON')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => importFileRef.current?.click()}
-                className="fm-pressable inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <Upload strokeWidth={1.85} className="w-3 h-3" />
-                <span>{t('导入文件', 'Import File')}</span>
-              </button>
-              <input
-                ref={importFileRef}
-                type="file"
-                accept="application/json,.json"
-                className="hidden"
-                onChange={handleImportConfigFile}
-              />
-            </div>
-          </div>
         </div>
 
         {/* Clear cached sessions & history */}

@@ -8,7 +8,6 @@ import type {
   WebSearchSource,
 } from '../types';
 import {
-  CIRREL_CHROME_STORE_URL,
   CIRREL_GITHUB_URL,
   getStorePromoTarget,
 } from './browserEnv';
@@ -24,7 +23,6 @@ const TELEGRAPH_TIMEOUT_MS = 18_000;
 /** Official Telegraph content limit is 64 KB (UTF-8 JSON bytes); leave headroom for truncation note. */
 const TELEGRAPH_MAX_CONTENT_BYTES = 60_000;
 
-export const CIRREL_STORE_URL = CIRREL_CHROME_STORE_URL;
 export { CIRREL_GITHUB_URL };
 
 const utf8Encoder = new TextEncoder();

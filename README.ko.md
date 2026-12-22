@@ -20,6 +20,10 @@
     <a href="https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc">
       <img src="https://img.shields.io/badge/Chrome_Web_Store-%EC%A7%80%EA%B8%88_%EC%84%A4%EC%B9%98-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="Chrome 웹 스토어에서 설치" />
     </a>
+    &nbsp;
+    <a href="https://addons.mozilla.org/firefox/addon/cirrel/">
+      <img src="https://img.shields.io/badge/Firefox_Add--ons-%EC%A7%80%EA%B8%88_%EC%84%A4%EC%B9%98-FF7139?style=for-the-badge&amp;logo=firefox&amp;logoColor=white" alt="Firefox 부가 기능 스토어에서 설치" />
+    </a>
   </p>
 </div>
 
@@ -118,7 +122,8 @@ Cirrel은 사용 중인 운영체제에 맞춰 키캡 표기를 자동으로 조
 ### 확장 프로그램 스토어에서 설치 (권장)
 
 - **Chrome**: **[Chrome 웹 스토어](https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc)**에서 바로 설치하세요 (Chrome `116+` 필요).
-- **Microsoft Edge / Firefox**: **[GitHub Releases](https://github.com/linqiu919/Cirrel/releases)**에서 사전 빌드된 `cirrel-*-edge.zip` / `cirrel-*-firefox.zip`을 다운로드할 수 있습니다 (Edge 추가 기능 스토어 및 Firefox AMO 정식 등록 심사 중, Firefox `140+` 필요).
+- **Firefox**: **[Firefox Add-ons](https://addons.mozilla.org/firefox/addon/cirrel/)**에서 바로 설치하세요 (Firefox `140+` 필요).
+- **Microsoft Edge**: **[GitHub Releases](https://github.com/linqiu919/Cirrel/releases)**에서 사전 빌드된 `cirrel-*-edge.zip`을 다운로드할 수 있습니다 (Edge 추가 기능 스토어 정식 등록 심사 중).
 
 ### 로컬 빌드 및 불러오기 (개발자용)
 

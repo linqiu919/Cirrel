@@ -15,6 +15,7 @@ import type {
   DisplayMode,
   FetchModelsResult,
   HistorySessionItem,
+  IUIViewStateEntry,
   LLMImageAttachment,
   LLMProtocol,
   MagpieProbeResult,
@@ -263,6 +264,22 @@ export default function App() {
   paramsOverrideRef.current = paramsOverride;
   const sessionProtocolRef = useRef(sessionProtocol);
   sessionProtocolRef.current = sessionProtocol;
+  // Tracks user-modified interactive view state (e.g. selected compare option / tab / checklist items)
+  // and feeds only changed state into the next follow-up turn without polluting system prompt caching.
+  const iuiViewStateRef = useRef<Map<string, IUIViewStateEntry>>(new Map());
+  const handleViewStateChange = useCallback((entry: IUIViewStateEntry) => {
+    iuiViewStateRef.current.set(entry.widgetKey, entry);
+  }, []);
+
+  useEffect(() => {
+    iuiViewStateRef.current.clear();
+  }, [pageContext?.url]);
+
+  useEffect(() => {
+    if (messages.length === 0) {
+      iuiViewStateRef.current.clear();
+    }
+  }, [messages.length]);
 
   const activeProfile = useMemo(
     () =>
@@ -449,6 +466,7 @@ export default function App() {
 
   const handleUpdateSettings = useCallback(
     (next: AppSettings) => {
+      settingsRef.current = next;
       setSettings(next);
       saveSettings(next).catch((err) => {
         // In-memory state is ahead of storage now; tell the user instead of silently losing config on reopen
@@ -787,12 +805,34 @@ export default function App() {
         );
       }
 
+      // Attach only user-modified interactive view state belonging to active history messages
+      // (ignores regenerated/replaced turns, keeps user bubble clean & preserves prompt prefix caching).
+      let requestUserMsg = userMsg;
+      if (!opts.hiddenUser && iuiViewStateRef.current.size > 0) {
+        const activeMessageIds = new Set(cleanHistory.map((m) => m.id));
+        const recentEntries = Array.from(iuiViewStateRef.current.values())
+          .filter((e) => activeMessageIds.has(e.messageId))
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, 5);
+        if (recentEntries.length > 0) {
+          const stateHeader =
+            localeRef.current === 'zh-CN'
+              ? '[用户当前在交互视图中的选择状态]'
+              : '[User current interactive view state]';
+          const stateLines = recentEntries.map((e) => `- ${e.widgetTitle}：${e.summary}`);
+          requestUserMsg = {
+            ...userMsg,
+            content: `${stateHeader}\n${stateLines.join('\n')}\n\n${userMsg.content}`,
+          };
+        }
+      }
+
       sendStreamRequest(
         {
           requestId,
           profile: effectiveProfile,
           systemPrompt,
-          messages: toLLMMessages([...cleanHistory, userMsg], imageAnchorId, attachedImages),
+          messages: toLLMMessages([...cleanHistory, requestUserMsg], imageAnchorId, attachedImages),
           webSearch: llmWebSearchConfig,
         },
         assistantId,
@@ -2621,6 +2661,7 @@ export default function App() {
               onRegenerate={handleRegenerate}
               onCopy={handleCopyText}
               onShareTelegraph={(messageId) => setTelegraphTargetId(messageId)}
+              onViewStateChange={handleViewStateChange}
             />
           ))
         )}
@@ -2720,11 +2761,15 @@ export default function App() {
         onCancelProtocolSwitch={() => setPendingProtocolSwitch(null)}
         onRefreshModels={handleRefreshProfileModels}
         onToggleIntelligentUI={() => {
-          const cur = paramsOverride.intelligentUIEnabled ?? settings.intelligentUIEnabled;
+          const curSettings = settingsRef.current;
+          const cur = paramsOverride.intelligentUIEnabled ?? curSettings.intelligentUIEnabled;
           const nextVal = !cur;
-          const nextOverride = { ...paramsOverride, intelligentUIEnabled: nextVal };
-          setParamsOverride(nextOverride);
-          persistCurrentSession(messagesRef.current, undefined, nextOverride);
+          handleUpdateSettings({ ...curSettings, intelligentUIEnabled: nextVal });
+          if (paramsOverride.intelligentUIEnabled !== undefined) {
+            const { intelligentUIEnabled: _drop, ...restOverride } = paramsOverride;
+            setParamsOverride(restOverride);
+            persistCurrentSession(messagesRef.current, undefined, restOverride);
+          }
           pushToast(
             'info',
             nextVal
@@ -2746,11 +2791,18 @@ export default function App() {
           );
         }}
         onToggleWebSearch={() => {
-          const cur = paramsOverride.webSearchEnabled ?? settings.webSearch.enabled;
+          const curSettings = settingsRef.current;
+          const cur = paramsOverride.webSearchEnabled ?? curSettings.webSearch.enabled;
           const nextVal = !cur;
-          const nextOverride = { ...paramsOverride, webSearchEnabled: nextVal };
-          setParamsOverride(nextOverride);
-          persistCurrentSession(messagesRef.current, undefined, nextOverride);
+          handleUpdateSettings({
+            ...curSettings,
+            webSearch: { ...curSettings.webSearch, enabled: nextVal },
+          });
+          if (paramsOverride.webSearchEnabled !== undefined) {
+            const { webSearchEnabled: _drop, ...restOverride } = paramsOverride;
+            setParamsOverride(restOverride);
+            persistCurrentSession(messagesRef.current, undefined, restOverride);
+          }
           if (nextVal) {
             if (activeWebSearchRoute.mode === 'unconfigured') {
               pushToast(

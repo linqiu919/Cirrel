@@ -174,12 +174,21 @@ export interface PageParagraph {
 }
 
 export type VideoPlatform = 'bilibili' | 'youtube';
+export type DiscussionCoverageMode = 'full' | 'sampled' | 'partial';
 
 export interface DiscussionMeta {
   platform?: string;
   opAuthor?: string;
   opParagraphCount: number;
   commentCount: number;
+  /** Total replies in the thread when known from forum API/metadata (excludes OP) */
+  totalCommentCount?: number;
+  /**
+   * full: all posts in the thread stream were scanned & included within budget;
+   * sampled: large thread smartly sampled (OP + head + Discourse top replies + current anchor + tail);
+   * partial: stopped early due to character budget, rate limit, timeout, or DOM-only fallback.
+   */
+  coverageMode?: DiscussionCoverageMode;
 }
 export type VideoSubtitleSource = 'manual' | 'ai' | 'auto' | 'description' | 'none';
 export type VideoSubtitleIssue = 'login_required' | 'no_subtitles' | 'fetch_failed';
@@ -429,7 +438,17 @@ export interface ToastItem {
   createdAt: number;
 }
 
-/* ---------- Intelligent UI (Declarative Component Catalog) ---------- */
+/* ---------- Intelligent UI (Declarative Component Catalog 2.0) ---------- */
+
+export type IUISemanticTone = 'accent' | 'success' | 'warning' | 'danger' | 'neutral';
+
+export interface IUIViewStateEntry {
+  messageId: string;
+  widgetKey: string;
+  widgetTitle: string;
+  summary: string;
+  updatedAt: number;
+}
 
 export interface IUIMetricsItem {
   label: string;
@@ -448,6 +467,7 @@ export interface IUIMetricsWidget {
 
 export interface IUITabsItem {
   label: string;
+  badge?: string;
   content: string;
   cite?: number;
 }
@@ -492,14 +512,23 @@ export interface IUIChartItem {
   label: string;
   value: number;
   note?: string;
+  tone?: IUISemanticTone;
+}
+
+export interface IUIChartSeries {
+  name: string;
+  values: number[];
+  tone?: IUISemanticTone;
 }
 
 export interface IUIChartWidget {
   type: 'chart';
   title?: string;
-  kind: 'bar' | 'line';
+  kind: 'bar' | 'line' | 'donut';
   unit?: string;
   items: IUIChartItem[];
+  /** Optional multi-series comparison aligned to items[].label */
+  series?: IUIChartSeries[];
 }
 
 export interface IUIChecklistItem {
@@ -515,6 +544,40 @@ export interface IUIChecklistWidget {
   items: IUIChecklistItem[];
 }
 
+export interface IUICompareOption {
+  name: string;
+  badge?: string;
+  badgeTone?: IUISemanticTone;
+  summary?: string;
+  specs: Array<{ label: string; value: string }>;
+  highlights?: string[];
+  caveat?: string;
+  cite?: number;
+}
+
+export interface IUICompareWidget {
+  type: 'compare';
+  title?: string;
+  subtitle?: string;
+  options: IUICompareOption[];
+}
+
+export interface IUIBreakdownSegment {
+  label: string;
+  value: number;
+  tone?: IUISemanticTone;
+  detail?: string;
+  cite?: number;
+}
+
+export interface IUIBreakdownWidget {
+  type: 'breakdown';
+  title?: string;
+  subtitle?: string;
+  unit?: string;
+  segments: IUIBreakdownSegment[];
+}
+
 export type IUIWidget =
   | IUIMetricsWidget
   | IUITabsWidget
@@ -522,4 +585,6 @@ export type IUIWidget =
   | IUITimelineWidget
   | IUIProsConsWidget
   | IUIChartWidget
-  | IUIChecklistWidget;
+  | IUIChecklistWidget
+  | IUICompareWidget
+  | IUIBreakdownWidget;

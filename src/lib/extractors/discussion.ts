@@ -1,4 +1,4 @@
-import type { DiscussionMeta, PageImage, PageParagraph } from '../../types';
+import type { DiscussionCoverageMode, DiscussionMeta, PageImage, PageParagraph } from '../../types';
 
 export interface DiscussionExtractResult {
   title: string;
@@ -263,15 +263,103 @@ interface DiscourseTopicJson {
   title?: string;
   fancy_title?: string;
   posts_count?: number;
+  has_summary?: boolean;
   post_stream?: {
     posts?: DiscoursePostJson[];
     stream?: number[];
   };
 }
 
+const DISCOURSE_FULL_FETCH_LIMIT = 200;
+const DISCOURSE_SAMPLE_HEAD = 40;
+const DISCOURSE_SAMPLE_TAIL = 40;
+const DISCOURSE_SAMPLE_SUMMARY_MAX = 60;
+const DISCOURSE_SAMPLE_ANCHOR_RADIUS = 8;
+const DISCOURSE_SAMPLE_FETCH_CAP = 120;
+const DISCOURSE_BATCH_SIZE = 20;
+const DISCOURSE_BATCH_CONCURRENCY = 2;
+
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number): Promise<{
+  ok: boolean;
+  status: number;
+  data: T | null;
+}> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, data: null };
+    }
+    const data = (await res.json().catch(() => null)) as T | null;
+    return { ok: data !== null, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 /**
- * Fetch full Discourse topic via same-origin JSON API so virtual-scrolled
- * posts above/below the current viewport are all captured without scrolling.
+ * Locate the user's current reading anchor in a Discourse topic (from viewport DOM or URL)
+ * so large-thread sampling always includes replies around where the user is currently reading.
+ */
+function findDiscourseCurrentAnchorIndex(
+  streamIds: number[],
+  urlPostNumber: number | null,
+): number | null {
+  // 1. Prefer an actually mounted & visible post near the top of the viewport for exact stream index
+  const viewportMid = window.innerHeight * 0.35;
+  const visiblePosts = Array.from(
+    document.querySelectorAll('article[data-post-id], [data-post-number]'),
+  );
+  let bestId: number | null = null;
+  let bestPostNum: number | null = null;
+  let bestDist = Infinity;
+  for (const el of visiblePosts) {
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0 || rect.bottom < 0 || rect.top > window.innerHeight) continue;
+    const dist = Math.abs(rect.top - viewportMid);
+    if (dist >= bestDist) continue;
+    const rawId = Number(el.getAttribute('data-post-id'));
+    if (Number.isSafeInteger(rawId) && rawId > 0) {
+      bestDist = dist;
+      bestId = rawId;
+      bestPostNum = null;
+      continue;
+    }
+    const rawNum = Number(el.getAttribute('data-post-number'));
+    if (Number.isSafeInteger(rawNum) && rawNum > 0) {
+      bestDist = dist;
+      bestId = null;
+      bestPostNum = rawNum;
+    }
+  }
+  if (bestId !== null) {
+    const idx = streamIds.indexOf(bestId);
+    if (idx >= DISCOURSE_SAMPLE_HEAD) return idx;
+  }
+  if (bestPostNum !== null && bestPostNum > DISCOURSE_SAMPLE_HEAD) {
+    return Math.min(streamIds.length - 1, Math.max(0, bestPostNum - 1));
+  }
+
+  // 2. Fallback to post number from URL (e.g. /t/slug/12345/350)
+  if (urlPostNumber !== null && urlPostNumber > DISCOURSE_SAMPLE_HEAD) {
+    return Math.min(streamIds.length - 1, Math.max(0, urlPostNumber - 1));
+  }
+  return null;
+}
+
+/**
+ * Fetch Discourse topic via same-origin JSON API:
+ * - Small/medium threads (<= 200 posts): fetch all posts in controlled 2-way batches up to budget.
+ * - Large threads (> 200 posts): smartly sample OP + head + official top replies (?filter=summary)
+ *   + current reading anchor window + tail to stay fast, high-signal, and rate-limit safe.
+ * - Per-batch timeouts and 429 early-stop preserve already fetched posts instead of dropping everything.
  */
 async function tryExtractDiscourseViaApi(maxChars: number): Promise<{
   platform: string;
@@ -280,159 +368,257 @@ async function tryExtractDiscourseViaApi(maxChars: number): Promise<{
   items: RawDiscussionItem[];
   images: PageImage[];
   allowSinglePost?: boolean;
+  totalCommentCount?: number;
+  fetchedAllStream?: boolean;
+  sampled?: boolean;
 } | null> {
   const isDiscoursePage =
     Boolean(document.querySelector('.topic-post, #topic-title')) ||
     Boolean(document.querySelector('meta[name="generator"][content*="Discourse" i]'));
   if (!isDiscoursePage) return null;
 
-  const topicMatch = window.location.pathname.match(/^(.*)\/t\/(?:[^/]+\/)?(\d+)(?:\/\d+)?\/?$/);
+  const topicMatch = window.location.pathname.match(/^(.*)\/t\/(?:[^/]+\/)?(\d+)(?:\/(\d+))?\/?$/);
   if (!topicMatch) return null;
   const basePrefix = topicMatch[1] || '';
   const topicId = topicMatch[2];
+  const urlPostNum = topicMatch[3] ? Number(topicMatch[3]) : null;
 
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 5000);
+  const topicUrl = `${window.location.origin}${basePrefix}/t/${topicId}.json`;
+  const topicResp = await fetchJsonWithTimeout<DiscourseTopicJson>(topicUrl, 5500);
+  if (!topicResp.ok || !topicResp.data) return null;
 
-  try {
-    const res = await fetch(`${window.location.origin}${basePrefix}/t/${topicId}.json`, {
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
+  const data = topicResp.data;
+  const initialPosts = Array.isArray(data.post_stream?.posts) ? data.post_stream!.posts! : [];
+  if (initialPosts.length === 0) return null;
 
-    const data = (await res.json()) as DiscourseTopicJson;
-    const initialPosts = Array.isArray(data.post_stream?.posts) ? data.post_stream!.posts! : [];
-    if (initialPosts.length === 0) return null;
+  const postMap = new Map<number, DiscoursePostJson>();
+  for (const p of initialPosts) {
+    if (p && typeof p.id === 'number') postMap.set(p.id, p);
+  }
 
-    const postMap = new Map<number, DiscoursePostJson>();
-    for (const p of initialPosts) {
-      if (p && typeof p.id === 'number') postMap.set(p.id, p);
-    }
+  const streamIds = Array.isArray(data.post_stream?.stream) ? data.post_stream!.stream! : [];
+  const totalPosts = streamIds.length > 0 ? streamIds.length : Math.max(data.posts_count || 0, initialPosts.length);
+  const totalCommentCount = Math.max(0, totalPosts - 1);
+  const isLargeThread = streamIds.length > DISCOURSE_FULL_FETCH_LIMIT;
 
-    // Fetch additional virtualized posts beyond the initial 20 (up to 80 total posts or budget)
-    const streamIds = Array.isArray(data.post_stream?.stream) ? data.post_stream!.stream! : [];
-    const missingIds = streamIds.filter((id) => !postMap.has(id)).slice(0, 60);
-    const batchSize = 20;
-    let roughChars = initialPosts.reduce((sum, p) => sum + (p.cooked?.length || 0), 0);
+  let targetIds: number[] = [];
+  let sampled = false;
 
-    for (let i = 0; i < missingIds.length && roughChars < maxChars * 1.4; i += batchSize) {
-      const batch = missingIds.slice(i, i + batchSize);
-      const qs = batch.map((id) => `post_ids[]=${encodeURIComponent(String(id))}`).join('&');
-      const batchRes = await fetch(`${window.location.origin}${basePrefix}/t/${topicId}/posts.json?${qs}`, {
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      }).catch(() => null);
-      if (!batchRes || !batchRes.ok) break;
-      const batchJson = (await batchRes.json().catch(() => null)) as
-        | { post_stream?: { posts?: DiscoursePostJson[] } }
-        | null;
-      const batchPosts = batchJson?.post_stream?.posts || [];
-      for (const p of batchPosts) {
-        if (p && typeof p.id === 'number') {
-          postMap.set(p.id, p);
-          roughChars += p.cooked?.length || 0;
+  if (!isLargeThread) {
+    // Small/medium thread: fetch every post missing from the initial payload
+    targetIds = streamIds.filter((id) => !postMap.has(id));
+  } else {
+    // Large thread (> 200 posts): smartly combine head + tail + current anchor + official top replies
+    // Lock head, tail, and anchor quotas first so top-reply IDs never evict tail/anchor posts.
+    sampled = true;
+    const selectedSet = new Set<number>();
+    const addMissing = (ids: number[], cap: number) => {
+      let added = 0;
+      for (const id of ids) {
+        if (added >= cap || selectedSet.size >= DISCOURSE_SAMPLE_FETCH_CAP) break;
+        if (postMap.has(id) || selectedSet.has(id)) continue;
+        selectedSet.add(id);
+        added++;
+      }
+    };
+
+    // 1. Official top replies (?filter=summary) — 1 single request for high-signal posts
+    let summaryMissingIds: number[] = [];
+    if (data.has_summary !== false) {
+      const summaryResp = await fetchJsonWithTimeout<DiscourseTopicJson>(
+        `${topicUrl}?filter=summary`,
+        4000,
+      );
+      if (summaryResp.ok && summaryResp.data?.post_stream) {
+        const sumPosts = Array.isArray(summaryResp.data.post_stream.posts)
+          ? summaryResp.data.post_stream.posts
+          : [];
+        for (const p of sumPosts) {
+          if (p && typeof p.id === 'number') postMap.set(p.id, p);
         }
+        const sumStream = Array.isArray(summaryResp.data.post_stream.stream)
+          ? summaryResp.data.post_stream.stream
+          : [];
+        summaryMissingIds = sumStream.slice(0, DISCOURSE_SAMPLE_SUMMARY_MAX);
       }
     }
 
-    const orderedPosts = Array.from(postMap.values()).sort(
-      (a, b) => (a.post_number || 0) - (b.post_number || 0),
+    // 2. Lock guaranteed quotas for head, tail latest, and current reading anchor
+    addMissing(streamIds.slice(0, DISCOURSE_SAMPLE_HEAD), DISCOURSE_SAMPLE_HEAD);
+    addMissing(streamIds.slice(-DISCOURSE_SAMPLE_TAIL), DISCOURSE_SAMPLE_TAIL);
+
+    const anchorIdx = findDiscourseCurrentAnchorIndex(
+      streamIds,
+      urlPostNum && Number.isSafeInteger(urlPostNum) ? urlPostNum : null,
     );
-    if (orderedPosts.length === 0) return null;
+    if (anchorIdx !== null) {
+      const start = Math.max(0, anchorIdx - DISCOURSE_SAMPLE_ANCHOR_RADIUS);
+      const end = Math.min(streamIds.length, anchorIdx + DISCOURSE_SAMPLE_ANCHOR_RADIUS + 1);
+      addMissing(streamIds.slice(start, end), DISCOURSE_SAMPLE_ANCHOR_RADIUS * 2 + 1);
+    }
 
-    const title = cleanTitle(data.title || document.title);
-    const items: RawDiscussionItem[] = [];
-    const images: PageImage[] = [];
-    const seenImageUrls = new Set<string>();
-    let opAuthor: string | undefined;
+    // 3. Fill remaining fetch budget with additional official top-reply IDs
+    addMissing(summaryMissingIds, DISCOURSE_SAMPLE_SUMMARY_MAX);
 
-    for (const post of orderedPosts) {
-      if (post.deleted_at || post.hidden || !post.cooked) continue;
-      const isOp = post.post_number === 1;
-      const author = post.username || post.name || undefined;
+    // Preserve natural chronological stream order
+    targetIds = streamIds.filter((id) => selectedSet.has(id));
+  }
 
-      // Bind live DOM element when this post is currently mounted in the viewport
-      const safePostId = Number.isSafeInteger(post.id) && post.id > 0 ? post.id : null;
-      const safePostNum =
-        Number.isSafeInteger(post.post_number) && post.post_number > 0 ? post.post_number : null;
-      const domSelector = [
-        safePostId !== null ? `article[data-post-id="${safePostId}"] .cooked` : '',
-        safePostNum !== null ? `#post_${safePostNum} .cooked` : '',
-        safePostNum !== null ? `[data-post-number="${safePostNum}"] .cooked` : '',
-      ]
-        .filter(Boolean)
-        .join(', ');
-      const domCooked = domSelector ? document.querySelector(domSelector) : null;
+  let roughChars = Array.from(postMap.values()).reduce((sum, p) => sum + (p.cooked?.length || 0), 0);
+  const roughCharBudget = Math.max(maxChars * 1.6, 60000);
+  let hitLimit = false;
+  let hitCharBudget = false;
 
-      // Extract substantive images from OP (up to 6) and comments (up to 8 total)
-      if (images.length < 8) {
-        const doc = new DOMParser().parseFromString(post.cooked, 'text/html');
-        const extractedImgs = extractImagesFromRoot(
-          doc.body,
-          window.location.href,
-          isOp ? 'op' : 'comment',
-          seenImageUrls,
-          isOp ? 6 : 8 - images.length,
+  const batches: number[][] = [];
+  for (let i = 0; i < targetIds.length; i += DISCOURSE_BATCH_SIZE) {
+    batches.push(targetIds.slice(i, i + DISCOURSE_BATCH_SIZE));
+  }
+
+  for (let i = 0; i < batches.length; i += DISCOURSE_BATCH_CONCURRENCY) {
+    if (roughChars >= roughCharBudget) {
+      hitCharBudget = true;
+      break;
+    }
+    const windowBatches = batches.slice(i, i + DISCOURSE_BATCH_CONCURRENCY);
+    const results = await Promise.all(
+      windowBatches.map((batch) => {
+        const qs = batch.map((id) => `post_ids[]=${encodeURIComponent(String(id))}`).join('&');
+        return fetchJsonWithTimeout<{ post_stream?: { posts?: DiscoursePostJson[] } }>(
+          `${window.location.origin}${basePrefix}/t/${topicId}/posts.json?${qs}`,
+          4500,
         );
-        images.push(...extractedImgs);
-      }
+      }),
+    );
 
-      if (isOp) {
-        if (!opAuthor && author) opAuthor = author;
-        const postNumber = safePostNum ?? 1;
-        const postId = safePostId ?? undefined;
-        if (domCooked && isVisible(domCooked)) {
-          items.push(
-            ...collectOpBlocks(domCooked, author).map((b) => ({
-              ...b,
-              postNumber,
-              postId,
-            })),
-          );
-        } else {
-          const blocks = htmlToCleanBlocks(post.cooked, false);
-          for (const b of blocks) {
-            items.push({
-              role: 'op',
-              author,
-              element: null,
-              text: b.text,
-              tag: b.tag,
-              postNumber,
-              postId,
-            });
+    let batchFailed = false;
+    for (const res of results) {
+      if (res.ok && res.data?.post_stream?.posts) {
+        for (const p of res.data.post_stream.posts) {
+          if (p && typeof p.id === 'number') {
+            if (!postMap.has(p.id)) {
+              roughChars += p.cooked?.length || 0;
+            }
+            postMap.set(p.id, p);
           }
         }
       } else {
-        const labelAuthor = author && opAuthor && author === opAuthor ? `${author} (楼主)` : author;
-        const blocks = htmlToCleanBlocks(post.cooked, true);
-        let combined = normalizeText(blocks.map((b) => b.text).join(' '));
-        if (!combined || combined.length < 4 || NOISE_COMMENT_PATTERN.test(combined)) continue;
-        if (combined.length > 1400) {
-          combined = `${combined.slice(0, 1400).trimEnd()}…`;
+        batchFailed = true;
+        if (res.status === 429 || res.status === 403) {
+          hitLimit = true;
         }
-        items.push({
-          role: 'comment',
-          author: labelAuthor ? normalizeText(labelAuthor).slice(0, 40) : undefined,
-          element: domCooked && isVisible(domCooked) ? domCooked : null,
-          text: combined,
-          tag: 'div',
-          postNumber: safePostNum ?? undefined,
-          postId: safePostId ?? undefined,
-        });
       }
     }
 
-    if (items.length === 0 && images.length === 0) return null;
-    return { platform: 'Discourse', title, opAuthor, items, images, allowSinglePost: true };
-  } catch {
-    return null;
-  } finally {
-    window.clearTimeout(timer);
+    if (hitLimit || batchFailed) {
+      hitLimit = true;
+      break;
+    }
   }
+
+  const orderedPosts = Array.from(postMap.values()).sort(
+    (a, b) => (a.post_number || 0) - (b.post_number || 0),
+  );
+  if (orderedPosts.length === 0) return null;
+
+  // When every batch of a non-sampled thread succeeded within budget, all visible stream posts were scanned
+  // (soft-deleted/hidden IDs omitted by Discourse's /posts.json endpoint must not misclassify as partial).
+  const fetchedAllStream = !sampled && !hitLimit && !hitCharBudget;
+
+  const title = cleanTitle(data.title || document.title);
+  const items: RawDiscussionItem[] = [];
+  const images: PageImage[] = [];
+  const seenImageUrls = new Set<string>();
+  let opAuthor: string | undefined;
+
+  for (const post of orderedPosts) {
+    if (post.deleted_at || post.hidden || !post.cooked) continue;
+    const isOp = post.post_number === 1;
+    const author = post.username || post.name || undefined;
+
+    // Bind live DOM element when this post is currently mounted in the viewport
+    const safePostId = Number.isSafeInteger(post.id) && post.id > 0 ? post.id : null;
+    const safePostNum =
+      Number.isSafeInteger(post.post_number) && post.post_number > 0 ? post.post_number : null;
+    const domSelector = [
+      safePostId !== null ? `article[data-post-id="${safePostId}"] .cooked` : '',
+      safePostNum !== null ? `#post_${safePostNum} .cooked` : '',
+      safePostNum !== null ? `[data-post-number="${safePostNum}"] .cooked` : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const domCooked = domSelector ? document.querySelector(domSelector) : null;
+
+    // Extract substantive images from OP (up to 6) and comments (up to 8 total)
+    if (images.length < 8) {
+      const doc = new DOMParser().parseFromString(post.cooked, 'text/html');
+      const extractedImgs = extractImagesFromRoot(
+        doc.body,
+        window.location.href,
+        isOp ? 'op' : 'comment',
+        seenImageUrls,
+        isOp ? 6 : 8 - images.length,
+      );
+      images.push(...extractedImgs);
+    }
+
+    if (isOp) {
+      if (!opAuthor && author) opAuthor = author;
+      const postNumber = safePostNum ?? 1;
+      const postId = safePostId ?? undefined;
+      if (domCooked && isVisible(domCooked)) {
+        items.push(
+          ...collectOpBlocks(domCooked, author).map((b) => ({
+            ...b,
+            postNumber,
+            postId,
+          })),
+        );
+      } else {
+        const blocks = htmlToCleanBlocks(post.cooked, false);
+        for (const b of blocks) {
+          items.push({
+            role: 'op',
+            author,
+            element: null,
+            text: b.text,
+            tag: b.tag,
+            postNumber,
+            postId,
+          });
+        }
+      }
+    } else {
+      const labelAuthor = author && opAuthor && author === opAuthor ? `${author} (楼主)` : author;
+      const blocks = htmlToCleanBlocks(post.cooked, true);
+      let combined = normalizeText(blocks.map((b) => b.text).join(' '));
+      if (!combined || combined.length < 4 || NOISE_COMMENT_PATTERN.test(combined)) continue;
+      if (combined.length > 1400) {
+        combined = `${combined.slice(0, 1400).trimEnd()}…`;
+      }
+      items.push({
+        role: 'comment',
+        author: labelAuthor ? normalizeText(labelAuthor).slice(0, 40) : undefined,
+        element: domCooked && isVisible(domCooked) ? domCooked : null,
+        text: combined,
+        tag: 'div',
+        postNumber: safePostNum ?? undefined,
+        postId: safePostId ?? undefined,
+      });
+    }
+  }
+
+  if (items.length === 0 && images.length === 0) return null;
+  return {
+    platform: 'Discourse',
+    title,
+    opAuthor,
+    items,
+    images,
+    allowSinglePost: true,
+    totalCommentCount,
+    fetchedAllStream,
+    sampled,
+  };
 }
 
 // 1. Discourse DOM fallback (linux.do, meta.discourse.org, community.openai.com, etc.)
@@ -443,6 +629,8 @@ function tryExtractDiscourse(): {
   items: RawDiscussionItem[];
   images: PageImage[];
   allowSinglePost?: boolean;
+  totalCommentCount?: number;
+  fetchedAllStream?: boolean;
 } | null {
   const postNodes = Array.from(document.querySelectorAll('.topic-post'));
   if (postNodes.length === 0) return null;
@@ -518,7 +706,29 @@ function tryExtractDiscourse(): {
 
   if (items.length === 0 && images.length === 0) return null;
 
-  return { platform: 'Discourse', title, opAuthor, items, images, allowSinglePost: true };
+  // Estimate total replies from Discourse timeline indicator (e.g. "1 / 66") when API fell back to DOM
+  const timelineText = normalizeText(
+    document.querySelector('.timeline-replies')?.textContent || '',
+  );
+  const timelineMatch = timelineText.match(/\/\s*(\d+)/);
+  const totalPostsFromDom = timelineMatch ? Number(timelineMatch[1]) : null;
+  const totalCommentCount =
+    totalPostsFromDom && Number.isSafeInteger(totalPostsFromDom) && totalPostsFromDom > 0
+      ? Math.max(0, totalPostsFromDom - 1)
+      : undefined;
+  const fetchedAllStream =
+    totalPostsFromDom !== null ? postNodes.length >= totalPostsFromDom : undefined;
+
+  return {
+    platform: 'Discourse',
+    title,
+    opAuthor,
+    items,
+    images,
+    allowSinglePost: true,
+    totalCommentCount,
+    fetchedAllStream,
+  };
 }
 
 // 2. V2EX
@@ -926,7 +1136,33 @@ export async function extractDiscussionPage(
     })
     .join('\n\n');
 
+  const extractedTotalComments =
+    'totalCommentCount' in extracted && typeof extracted.totalCommentCount === 'number'
+      ? extracted.totalCommentCount
+      : undefined;
+  const extractedFetchedAll =
+    'fetchedAllStream' in extracted && typeof extracted.fetchedAllStream === 'boolean'
+      ? extracted.fetchedAllStream
+      : undefined;
+  const extractedSampled =
+    'sampled' in extracted && typeof extracted.sampled === 'boolean' ? extracted.sampled : false;
+
   const isThreadWithComments = commentCount > 0;
+  let coverageMode: DiscussionCoverageMode | undefined;
+  if (isThreadWithComments) {
+    if (extractedSampled) {
+      coverageMode = 'sampled';
+      truncated = true;
+    } else if (truncated) {
+      coverageMode = 'partial';
+    } else if (extractedFetchedAll === true) {
+      coverageMode = 'full';
+    } else if (extractedFetchedAll === false) {
+      coverageMode = 'partial';
+      truncated = true;
+    }
+  }
+
   return {
     title: extracted.title,
     siteName: window.location.hostname,
@@ -943,6 +1179,8 @@ export async function extractDiscussionPage(
           opAuthor: extracted.opAuthor,
           opParagraphCount: opCount,
           commentCount,
+          ...(extractedTotalComments !== undefined ? { totalCommentCount: extractedTotalComments } : {}),
+          ...(coverageMode ? { coverageMode } : {}),
         }
       : undefined,
   };

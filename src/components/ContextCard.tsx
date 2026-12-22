@@ -274,17 +274,48 @@ export function ContextCard({
                 ) : isDiscussion && page?.discussion ? (
                   <>
                     <span>·</span>
-                    <span
-                      className="inline-flex items-center px-1.5 py-[0.5px] rounded text-[10px] font-medium shrink-0"
-                      style={{
-                        backgroundColor: 'var(--cite-bg)',
-                        color: 'var(--cite-fg)',
-                      }}
-                    >
-                      {isZh
-                        ? `讨论帖 · ${page.discussion.commentCount} 评`
-                        : `Thread · ${page.discussion.commentCount} replies`}
-                    </span>
+                    {(() => {
+                      const { commentCount, totalCommentCount, coverageMode } = page.discussion;
+                      const showRatio =
+                        coverageMode !== 'full' &&
+                        typeof totalCommentCount === 'number' &&
+                        totalCommentCount > commentCount;
+                      const badgeTitle =
+                        coverageMode === 'full'
+                          ? t(
+                              `已完整读取全帖所有楼层（有效评论 ${commentCount} 条）`,
+                              `All thread posts scanned (${commentCount} replies)`,
+                            )
+                          : coverageMode === 'sampled' && showRatio
+                            ? t(
+                                `原帖约 ${totalCommentCount} 条回复，已智能采样 ${commentCount} 条（含前排、热门高赞、当前位置与最新回复）`,
+                                `Smartly sampled ${commentCount} of ~${totalCommentCount} replies (head, top replies, current spot & latest)`,
+                              )
+                            : showRatio
+                              ? t(
+                                  `原帖约 ${totalCommentCount} 条回复，当前已提取 ${commentCount} 条`,
+                                  `Extracted ${commentCount} of ~${totalCommentCount} replies`,
+                                )
+                              : undefined;
+                      return (
+                        <span
+                          title={badgeTitle}
+                          className="inline-flex items-center px-1.5 py-[0.5px] rounded text-[10px] font-medium shrink-0"
+                          style={{
+                            backgroundColor: 'var(--cite-bg)',
+                            color: 'var(--cite-fg)',
+                          }}
+                        >
+                          {showRatio
+                            ? isZh
+                              ? `讨论帖 · ${commentCount}/${totalCommentCount} 评`
+                              : `Thread · ${commentCount}/${totalCommentCount}`
+                            : isZh
+                              ? `讨论帖 · ${commentCount} 评`
+                              : `Thread · ${commentCount} replies`}
+                        </span>
+                      );
+                    })()}
                     {page.charCount > 0 && (
                       <>
                         <span>·</span>
@@ -299,17 +330,22 @@ export function ContextCard({
                         </span>
                       </>
                     )}
-                    {page.truncated && (
-                      <span
-                        className="px-1 py-[0.5px] rounded text-[10px]"
-                        style={{
-                          backgroundColor: 'var(--bg-subtle)',
-                          color: 'var(--text-secondary)',
-                        }}
-                      >
-                        {t('已截断', 'Trimmed')}
-                      </span>
-                    )}
+                    {page.truncated &&
+                      !(
+                        page.discussion.coverageMode !== 'full' &&
+                        typeof page.discussion.totalCommentCount === 'number' &&
+                        page.discussion.totalCommentCount > page.discussion.commentCount
+                      ) && (
+                        <span
+                          className="px-1 py-[0.5px] rounded text-[10px]"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          {t('已截断', 'Trimmed')}
+                        </span>
+                      )}
                   </>
                 ) : (
                   page &&
@@ -524,9 +560,35 @@ export function ContextCard({
                           ? `视频简介与元信息 (${page.paragraphs.length})`
                           : `Video description & metadata (${page.paragraphs.length})`
                       : isDiscussion && page?.discussion
-                        ? isZh
-                          ? `主帖 ${page.discussion.opParagraphCount} 段 · 评论 ${page.discussion.commentCount} 条`
-                          : `Post (${page.discussion.opParagraphCount}) · Replies (${page.discussion.commentCount})`
+                        ? (() => {
+                            const { opParagraphCount, commentCount, totalCommentCount, coverageMode } =
+                              page.discussion;
+                            const hasRatio =
+                              coverageMode !== 'full' &&
+                              typeof totalCommentCount === 'number' &&
+                              totalCommentCount > commentCount;
+                            if (isZh) {
+                              if (coverageMode === 'full') {
+                                return `主帖 ${opParagraphCount} 段 · 评论 ${commentCount} 条（全帖已覆盖）`;
+                              }
+                              if (coverageMode === 'sampled' && hasRatio) {
+                                return `主帖 ${opParagraphCount} 段 · 评论 ${commentCount}/${totalCommentCount} 条（智能采样）`;
+                              }
+                              if (hasRatio) {
+                                return `主帖 ${opParagraphCount} 段 · 评论 ${commentCount}/${totalCommentCount} 条`;
+                              }
+                              return `主帖 ${opParagraphCount} 段 · 评论 ${commentCount} 条`;
+                            }
+                            const suffix =
+                              coverageMode === 'full'
+                                ? ' · full'
+                                : coverageMode === 'sampled' && hasRatio
+                                  ? `/${totalCommentCount} · sampled`
+                                  : hasRatio
+                                    ? `/${totalCommentCount}`
+                                    : '';
+                            return `Post (${opParagraphCount}) · Replies (${commentCount}${suffix})`;
+                          })()
                         : isZh
                           ? `已提取正文切片 (${page.paragraphs.length})`
                           : `Extracted paragraphs (${page.paragraphs.length})`}

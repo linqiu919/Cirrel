@@ -11,8 +11,6 @@ import {
 } from 'lucide-react';
 import type { AppSettings, WebSearchProvider } from '../../types';
 import {
-  CONTEXT_CHAR_MAX,
-  CONTEXT_CHAR_MIN,
   CONTEXT_CHAR_PRESETS,
   formatCharPreset,
 } from '../../lib/defaults';
@@ -22,7 +20,6 @@ import {
   Segmented,
   SettingsGroup,
   SettingsToggleRow,
-  Switch,
 } from './primitives';
 import { callBackgroundOrLocal, type NotifyFn } from './shared';
 
@@ -101,42 +98,9 @@ export function FeaturesTab({
     <div className="space-y-4">
       {/* Group 1: Reading & Summarization */}
       <SettingsGroup
-        title={t('总结与阅读增强', 'Reading & Summarization')}
+        title={t('总结与阅读', 'Reading & Summarization')}
         icon={<Sparkles strokeWidth={1.85} className="w-3.5 h-3.5" />}
       >
-        <SettingsToggleRow
-          title={t('智能视图（Intelligent UI）', 'Intelligent UI')}
-          description={t(
-            '按内容自动穿插指标卡、对比表、时间线、图表与行动清单',
-            'Mixes metric cards, tables, timelines, charts & checklists into summaries',
-          )}
-          checked={settings.intelligentUIEnabled}
-          onChange={(intelligentUIEnabled) =>
-            onUpdateSettings({ ...settings, intelligentUIEnabled })
-          }
-        />
-        <SettingsToggleRow
-          title={t('视频总结关键帧', 'Video Summary Keyframes')}
-          description={t(
-            '在对应要点下方穿插视频画面，默认静默加载高清帧并支持点击跳播',
-            'Interleaves HD video frames under matching points; click to seek',
-          )}
-          checked={settings.videoKeyframesEnabled}
-          onChange={(videoKeyframesEnabled) =>
-            onUpdateSettings({ ...settings, videoKeyframesEnabled })
-          }
-        />
-        <SettingsToggleRow
-          title={t('展示思考轨迹', 'Show Thought Process')}
-          description={t(
-            '默认隐藏，开启后在回复上方显示可折叠的推理步骤',
-            'Hidden by default; shows collapsible reasoning steps above replies',
-          )}
-          checked={settings.showThinkingTrace}
-          onChange={(showThinkingTrace) =>
-            onUpdateSettings({ ...settings, showThinkingTrace })
-          }
-        />
         <SettingsToggleRow
           title={t('打开面板自动总结', 'Auto-Summarize on Open')}
           description={t(
@@ -148,249 +112,239 @@ export function FeaturesTab({
             onUpdateSettings({ ...settings, autoSummarizeOnOpen })
           }
         />
+        <SettingsToggleRow
+          title={t('视频总结关键帧', 'Video Summary Keyframes')}
+          description={t(
+            '在对应要点下方穿插视频画面，支持点击跳播',
+            'Interleaves video frames under matching points; click to seek',
+          )}
+          checked={settings.videoKeyframesEnabled}
+          onChange={(videoKeyframesEnabled) =>
+            onUpdateSettings({ ...settings, videoKeyframesEnabled })
+          }
+        />
       </SettingsGroup>
 
-      {/* Group 2: Web Search */}
+      {/* Group 2: Web Search (on/off lives in composer 🌐 icon) */}
       <SettingsGroup
         title={t('联网搜索', 'Web Search')}
         icon={<Globe strokeWidth={1.85} className="w-3.5 h-3.5" />}
       >
-        <div className="px-3 py-2.5 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-              {t('开启事实核查与联网追问', 'Enable Fact-Checking Search')}
-            </div>
-            <div className="text-[11px] leading-snug mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              {t(
-                '模型按需自主触发，可随时在底部输入栏 🌐 按钮开关',
-                'Invoked on demand by the model; toggle anytime via 🌐 in composer',
-              )}
-            </div>
+        <div className="px-3 py-2.5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+              {t('搜索引擎策略', 'Search Engine')}
+            </span>
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {settings.webSearch.provider === 'auto'
+                ? t('密钥优先 · 免 Key 兜底', 'Keys first · keyless fallback')
+                : settings.webSearch.provider === 'exa'
+                  ? settings.webSearch.exaApiKey.trim()
+                    ? t('使用 Exa Key', 'Using Exa key')
+                    : t('免 Key 托管', 'Keyless hosted')
+                  : settings.webSearch.provider === 'tavily'
+                    ? t('需填写 Tavily Key', 'Requires Tavily key')
+                    : t('厂商原生联网', 'Native model search')}
+            </span>
           </div>
-          <Switch
-            checked={settings.webSearch.enabled}
-            onChange={(enabled) =>
+          <Segmented
+            className="grid grid-cols-4 gap-1.5"
+            buttonClassName="fm-pressable py-1.5 rounded-[7px] text-[12px] border cursor-pointer"
+            value={settings.webSearch.provider}
+            onChange={(provider) => {
               onUpdateSettings({
                 ...settings,
-                webSearch: { ...settings.webSearch, enabled },
-              })
-            }
+                webSearch: { ...settings.webSearch, provider },
+              });
+              if (provider === 'tavily') setExpandSearchKeys(true);
+            }}
+            options={(
+              [
+                { id: 'auto', zh: '自动', en: 'Auto' },
+                { id: 'exa', zh: 'Exa', en: 'Exa' },
+                { id: 'tavily', zh: 'Tavily', en: 'Tavily' },
+                { id: 'native', zh: '原生', en: 'Native' },
+              ] as ReadonlyArray<{ id: WebSearchProvider; zh: string; en: string }>
+            ).map((opt) => ({ value: opt.id, label: isZh ? opt.zh : opt.en }))}
           />
+          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            {t(
+              '可通过底部输入栏 🌐 图标随时一键开关联网搜索。',
+              'Toggle web search anytime via the 🌐 icon in the composer.',
+            )}
+          </div>
         </div>
 
-        {settings.webSearch.enabled && (
-          <>
-            <div className="px-3 py-2.5 space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                  {t('搜索引擎策略', 'Search Engine')}
-                </span>
-                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {settings.webSearch.provider === 'auto'
-                    ? t('密钥优先 · 兜底免 Key Exa', 'Keys first · keyless Exa fallback')
-                    : settings.webSearch.provider === 'exa'
-                      ? settings.webSearch.exaApiKey.trim()
-                        ? t('使用 Exa Key', 'Using Exa key')
-                        : t('免 Key 托管模式', 'Keyless hosted mode')
-                      : settings.webSearch.provider === 'tavily'
-                        ? t('需填写 Tavily Key', 'Requires Tavily key')
-                        : t('优先厂商原生联网', 'Native model search')}
-                </span>
-              </div>
-              <Segmented
-                className="grid grid-cols-4 gap-1.5"
-                buttonClassName="fm-pressable py-1.5 rounded-[7px] text-[12px] border cursor-pointer"
-                value={settings.webSearch.provider}
-                onChange={(provider) => {
-                  onUpdateSettings({
-                    ...settings,
-                    webSearch: { ...settings.webSearch, provider },
-                  });
-                  if (provider === 'tavily') setExpandSearchKeys(true);
-                }}
-                options={(
-                  [
-                    { id: 'auto', zh: '自动', en: 'Auto' },
-                    { id: 'exa', zh: 'Exa', en: 'Exa' },
-                    { id: 'tavily', zh: 'Tavily', en: 'Tavily' },
-                    { id: 'native', zh: '原生', en: 'Native' },
-                  ] as ReadonlyArray<{ id: WebSearchProvider; zh: string; en: string }>
-                ).map((opt) => ({ value: opt.id, label: isZh ? opt.zh : opt.en }))}
+        <div className="px-3 py-2.5 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setExpandSearchKeys((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+          >
+            <div className="inline-flex items-center gap-1.5 text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
+              <KeyRound strokeWidth={1.85} className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+              <span>{t('自定义搜索 API Key（可选）', 'Custom Search API Keys (Optional)')}</span>
+            </div>
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {hasAnySearchKey
+                  ? t('已配置', 'Configured')
+                  : t('免 Key 运行中', 'Keyless active')}
+              </span>
+              <ChevronDown
+                strokeWidth={1.85}
+                className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                  expandSearchKeys ? 'rotate-180' : ''
+                }`}
+                style={{ color: 'var(--text-muted)' }}
               />
             </div>
+          </button>
 
-            <div className="px-3 py-2.5 space-y-2.5">
-              <button
-                type="button"
-                onClick={() => setExpandSearchKeys((v) => !v)}
-                className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
-              >
-                <div className="inline-flex items-center gap-1.5 text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                  <KeyRound strokeWidth={1.85} className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-                  <span>{t('自定义搜索 API Key（可选）', 'Custom Search API Keys (Optional)')}</span>
-                </div>
-                <div className="inline-flex items-center gap-1.5 shrink-0">
-                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    {hasAnySearchKey
-                      ? t('已配置', 'Configured')
-                      : t('免 Key 运行中', 'Keyless active')}
+          {expandSearchKeys && (
+            <div className="space-y-3 pt-1">
+              {/* Exa API Key */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span style={{ color: 'var(--text-secondary)' }} className="font-medium">
+                    Exa API Key{' '}
+                    <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
+                      ({t('留空走免 Key', 'empty = keyless')})
+                    </span>
                   </span>
-                  <ChevronDown
-                    strokeWidth={1.85}
-                    className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                      expandSearchKeys ? 'rotate-180' : ''
-                    }`}
-                    style={{ color: 'var(--text-muted)' }}
+                  <a
+                    href="https://dashboard.exa.ai/api-keys"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-0.5 text-[11px] hover:underline shrink-0"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <span>{t('获取 Key', 'Get key')}</span>
+                    <ExternalLink strokeWidth={1.85} className="w-3 h-3" />
+                  </a>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <SecretInput
+                    variant="compact"
+                    value={settings.webSearch.exaApiKey}
+                    onChange={(exaApiKey) =>
+                      onUpdateSettings({
+                        ...settings,
+                        webSearch: { ...settings.webSearch, exaApiKey },
+                      })
+                    }
+                    placeholder={t('exa-...（留空免 Key）', 'exa-... (empty = keyless)')}
+                    revealed={showExaKey}
+                    onToggleReveal={() => setShowExaKey((v) => !v)}
                   />
+                  <button
+                    type="button"
+                    disabled={testingSearchEngine !== null}
+                    onClick={() => handleTestWebSearch('exa')}
+                    className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium hover:bg-[var(--bg-subtle)] shrink-0 cursor-pointer disabled:opacity-45"
+                    style={{
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Wifi strokeWidth={1.85} className="w-3.5 h-3.5" />
+                    <span>
+                      {testingSearchEngine === 'exa'
+                        ? t('测试中', 'Testing')
+                        : t('测试', 'Test')}
+                    </span>
+                  </button>
                 </div>
-              </button>
-
-              {expandSearchKeys && (
-                <div className="space-y-3 pt-1">
-                  {/* Exa API Key */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                      <span style={{ color: 'var(--text-secondary)' }} className="font-medium">
-                        Exa API Key{' '}
-                        <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
-                          ({t('留空走免 Key', 'empty = keyless')})
-                        </span>
-                      </span>
-                      <a
-                        href="https://dashboard.exa.ai/api-keys"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-0.5 text-[11px] hover:underline shrink-0"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        <span>{t('获取 Key', 'Get key')}</span>
-                        <ExternalLink strokeWidth={1.85} className="w-3 h-3" />
-                      </a>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <SecretInput
-                        variant="compact"
-                        value={settings.webSearch.exaApiKey}
-                        onChange={(exaApiKey) =>
-                          onUpdateSettings({
-                            ...settings,
-                            webSearch: { ...settings.webSearch, exaApiKey },
-                          })
-                        }
-                        placeholder={t('exa-...（留空免 Key）', 'exa-... (empty = keyless)')}
-                        revealed={showExaKey}
-                        onToggleReveal={() => setShowExaKey((v) => !v)}
-                      />
-                      <button
-                        type="button"
-                        disabled={testingSearchEngine !== null}
-                        onClick={() => handleTestWebSearch('exa')}
-                        className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium hover:bg-[var(--bg-subtle)] shrink-0 cursor-pointer disabled:opacity-45"
-                        style={{
-                          borderColor: 'var(--border-strong)',
-                          color: 'var(--text-primary)',
-                        }}
-                      >
-                        <Wifi strokeWidth={1.85} className="w-3.5 h-3.5" />
-                        <span>
-                          {testingSearchEngine === 'exa'
-                            ? t('测试中', 'Testing')
-                            : t('测试', 'Test')}
-                        </span>
-                      </button>
-                    </div>
-                    {searchTestResult.exa && (
-                      <div
-                        className="text-[11px]"
-                        style={{
-                          color: searchTestResult.exa.ok ? 'var(--success)' : 'var(--danger)',
-                        }}
-                      >
-                        {searchTestResult.exa.message}
-                      </div>
-                    )}
+                {searchTestResult.exa && (
+                  <div
+                    className="text-[11px]"
+                    style={{
+                      color: searchTestResult.exa.ok ? 'var(--success)' : 'var(--danger)',
+                    }}
+                  >
+                    {searchTestResult.exa.message}
                   </div>
+                )}
+              </div>
 
-                  {/* Tavily API Key */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                      <span style={{ color: 'var(--text-secondary)' }} className="font-medium">
-                        Tavily API Key{' '}
-                        <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
-                          ({t('每月 1,000 次免费', '1,000/mo free')})
-                        </span>
-                      </span>
-                      <a
-                        href="https://app.tavily.com/home"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-0.5 text-[11px] hover:underline shrink-0"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        <span>{t('免费获取', 'Get key')}</span>
-                        <ExternalLink strokeWidth={1.85} className="w-3 h-3" />
-                      </a>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <SecretInput
-                        variant="compact"
-                        value={settings.webSearch.tavilyApiKey}
-                        onChange={(tavilyApiKey) =>
-                          onUpdateSettings({
-                            ...settings,
-                            webSearch: { ...settings.webSearch, tavilyApiKey },
-                          })
-                        }
-                        placeholder="tvly-..."
-                        revealed={showTavilyKey}
-                        onToggleReveal={() => setShowTavilyKey((v) => !v)}
-                      />
-                      <button
-                        type="button"
-                        disabled={
-                          testingSearchEngine !== null ||
-                          !settings.webSearch.tavilyApiKey.trim()
-                        }
-                        onClick={() => handleTestWebSearch('tavily')}
-                        className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium hover:bg-[var(--bg-subtle)] shrink-0 cursor-pointer disabled:opacity-45"
-                        style={{
-                          borderColor: 'var(--border-strong)',
-                          color: 'var(--text-primary)',
-                        }}
-                      >
-                        <Wifi strokeWidth={1.85} className="w-3.5 h-3.5" />
-                        <span>
-                          {testingSearchEngine === 'tavily'
-                            ? t('测试中', 'Testing')
-                            : t('测试', 'Test')}
-                        </span>
-                      </button>
-                    </div>
-                    {searchTestResult.tavily && (
-                      <div
-                        className="text-[11px]"
-                        style={{
-                          color: searchTestResult.tavily.ok
-                            ? 'var(--success)'
-                            : 'var(--danger)',
-                        }}
-                      >
-                        {searchTestResult.tavily.message}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    {t(
-                      '所有搜索密钥仅存于本机浏览器；未填 Key 时自动回退原生联网或 Exa 免 Key 托管检索。',
-                      'Keys stay strictly in your browser; falls back to native search or keyless Exa when blank.',
-                    )}
-                  </div>
+              {/* Tavily API Key */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span style={{ color: 'var(--text-secondary)' }} className="font-medium">
+                    Tavily API Key{' '}
+                    <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
+                      ({t('每月 1,000 次免费', '1,000/mo free')})
+                    </span>
+                  </span>
+                  <a
+                    href="https://app.tavily.com/home"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-0.5 text-[11px] hover:underline shrink-0"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <span>{t('免费获取', 'Get key')}</span>
+                    <ExternalLink strokeWidth={1.85} className="w-3 h-3" />
+                  </a>
                 </div>
-              )}
+                <div className="flex items-center gap-1.5">
+                  <SecretInput
+                    variant="compact"
+                    value={settings.webSearch.tavilyApiKey}
+                    onChange={(tavilyApiKey) =>
+                      onUpdateSettings({
+                        ...settings,
+                        webSearch: { ...settings.webSearch, tavilyApiKey },
+                      })
+                    }
+                    placeholder="tvly-..."
+                    revealed={showTavilyKey}
+                    onToggleReveal={() => setShowTavilyKey((v) => !v)}
+                  />
+                  <button
+                    type="button"
+                    disabled={
+                      testingSearchEngine !== null ||
+                      !settings.webSearch.tavilyApiKey.trim()
+                    }
+                    onClick={() => handleTestWebSearch('tavily')}
+                    className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium hover:bg-[var(--bg-subtle)] shrink-0 cursor-pointer disabled:opacity-45"
+                    style={{
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Wifi strokeWidth={1.85} className="w-3.5 h-3.5" />
+                    <span>
+                      {testingSearchEngine === 'tavily'
+                        ? t('测试中', 'Testing')
+                        : t('测试', 'Test')}
+                    </span>
+                  </button>
+                </div>
+                {searchTestResult.tavily && (
+                  <div
+                    className="text-[11px]"
+                    style={{
+                      color: searchTestResult.tavily.ok
+                        ? 'var(--success)'
+                        : 'var(--danger)',
+                    }}
+                  >
+                    {searchTestResult.tavily.message}
+                  </div>
+                )}
+              </div>
+
+              <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                {t(
+                  '搜索密钥仅存于本机浏览器；留空时自动回退原生联网或 Exa 免 Key 检索。',
+                  'Keys stay strictly in your browser; falls back to native search or keyless Exa when blank.',
+                )}
+              </div>
             </div>
-          </>
-        )}
+          )}
+        </div>
       </SettingsGroup>
 
       {/* Group 3: Telegra.ph Sharing (optional collapsible advanced config) */}
@@ -566,29 +520,15 @@ export function FeaturesTab({
               {t('网页正文提取上限', 'Page Extraction Limit')}
             </span>
             <span
-              className="font-mono-tabular text-[12px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
+              className="font-mono-tabular text-[11.5px]"
+              style={{ color: 'var(--text-muted)' }}
             >
               {formatCharPreset(settings.contextMaxChars)} {t('字', 'chars')}
             </span>
           </div>
-          <input
-            type="range"
-            min={CONTEXT_CHAR_MIN}
-            max={CONTEXT_CHAR_MAX}
-            step={10000}
-            value={Math.min(CONTEXT_CHAR_MAX, Math.max(CONTEXT_CHAR_MIN, settings.contextMaxChars))}
-            onChange={(e) =>
-              onUpdateSettings({
-                ...settings,
-                contextMaxChars: Number(e.target.value),
-              })
-            }
-            className="zephyr-slider"
-          />
           <Segmented
             className="grid grid-cols-4 gap-1.5"
-            buttonClassName="fm-pressable py-1 rounded-[7px] font-mono-tabular text-[11.5px] border cursor-pointer"
+            buttonClassName="fm-pressable py-1.5 rounded-[7px] font-mono-tabular text-[12px] border cursor-pointer"
             inactiveWeight={400}
             value={settings.contextMaxChars}
             onChange={(contextMaxChars) =>
@@ -601,8 +541,8 @@ export function FeaturesTab({
           />
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
             {t(
-              '最高支持 500k 字符，超长页面按首 70% / 尾 30% 平滑截取并标注省略位置。',
-              'Up to 500k chars; long pages keep the first 70% and last 30% with omission markers.',
+              '超长页面按首尾平滑截取并标注省略位置。',
+              'Long pages keep head & tail excerpts with omission markers.',
             )}
           </div>
         </div>

@@ -20,6 +20,10 @@
     <a href="https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc">
       <img src="https://img.shields.io/badge/Chrome_Web_Store-%E4%BB%8A%E3%81%99%E3%81%90%E3%82%A4%E3%83%B3%E3%82%B9%E3%83%88%E3%83%BC%E3%83%AB-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="Chrome ウェブストアからインストール" />
     </a>
+    &nbsp;
+    <a href="https://addons.mozilla.org/firefox/addon/cirrel/">
+      <img src="https://img.shields.io/badge/Firefox_Add--ons-%E4%BB%8A%E3%81%99%E3%81%90%E3%82%A4%E3%83%B3%E3%82%B9%E3%83%88%E3%83%BC%E3%83%AB-FF7139?style=for-the-badge&amp;logo=firefox&amp;logoColor=white" alt="Firefox Add-ons からインストール" />
+    </a>
   </p>
 </div>
 
@@ -118,7 +122,8 @@ Cirrel はご利用の OS に合わせてキー表記を自動調整します：
 ### 拡張機能ストアからインストール（推奨）
 
 - **Chrome**：**[Chrome ウェブストア](https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc)** からワンクリックでインストール（Chrome `116+` が必要）。
-- **Microsoft Edge / Firefox**：**[GitHub Releases](https://github.com/linqiu919/Cirrel/releases)** からビルド済みの `cirrel-*-edge.zip` / `cirrel-*-firefox.zip` をダウンロードできます（Edge アドオンストア・Firefox AMO 公開準備中。Firefox は `140+` が必要）。
+- **Firefox**：**[Firefox Add-ons](https://addons.mozilla.org/firefox/addon/cirrel/)** からワンクリックでインストール（Firefox `140+` が必要）。
+- **Microsoft Edge**：**[GitHub Releases](https://github.com/linqiu919/Cirrel/releases)** からビルド済みの `cirrel-*-edge.zip` をダウンロードできます（Edge アドオンストア公開準備中）。
 
 ### ローカルでビルドして読み込む（開発者向け）
 

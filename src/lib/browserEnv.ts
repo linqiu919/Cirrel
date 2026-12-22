@@ -68,29 +68,37 @@ export function isRestrictedUrl(url?: string): boolean {
   return RESTRICTED_URL_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
-export const CIRREL_CHROME_STORE_URL =
-  'https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc';
 export const CIRREL_GITHUB_URL = 'https://github.com/linqiu919/Cirrel';
 
 /**
  * Store attribution link for Telegra.ph shared pages.
- * Keeps Chrome Store attribution in Chrome builds, and avoids cross-browser store references in Edge/Firefox builds.
+ * Uses literal `import.meta.env.BROWSER` checks so each browser build only embeds its own store URL.
  */
 export function getStorePromoTarget(isZh: boolean): {
   primaryUrl: string;
   secondaryLabel: string | null;
   secondaryUrl: string | null;
 } {
-  if (import.meta.env.BROWSER !== 'edge' && import.meta.env.BROWSER !== 'firefox') {
+  if (import.meta.env.BROWSER === 'firefox') {
+    const firefoxStoreUrl = 'https://addons.mozilla.org/firefox/addon/cirrel/';
     return {
-      primaryUrl: CIRREL_CHROME_STORE_URL,
-      secondaryLabel: isZh ? 'Chrome 商店' : 'Chrome Web Store',
-      secondaryUrl: CIRREL_CHROME_STORE_URL,
+      primaryUrl: firefoxStoreUrl,
+      secondaryLabel: isZh ? 'Firefox 附加组件' : 'Firefox Add-ons',
+      secondaryUrl: firefoxStoreUrl,
     };
   }
+  if (import.meta.env.BROWSER === 'edge') {
+    return {
+      primaryUrl: CIRREL_GITHUB_URL,
+      secondaryLabel: null,
+      secondaryUrl: null,
+    };
+  }
+  const chromeStoreUrl =
+    'https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc';
   return {
-    primaryUrl: CIRREL_GITHUB_URL,
-    secondaryLabel: null,
-    secondaryUrl: null,
+    primaryUrl: chromeStoreUrl,
+    secondaryLabel: isZh ? 'Chrome 商店' : 'Chrome Web Store',
+    secondaryUrl: chromeStoreUrl,
   };
 }

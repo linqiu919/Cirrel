@@ -184,13 +184,27 @@ export function buildSystemPromptWithContext(
         ].join('\n'),
       );
     } else if (page.contentType === 'discussion' && page.discussion) {
+      const { commentCount, totalCommentCount, coverageMode } = page.discussion;
+      const totalLabel =
+        totalCommentCount && totalCommentCount > commentCount ? totalCommentCount : commentCount;
+      const coverageLine =
+        coverageMode === 'full'
+          ? `覆盖范围：已完整扫描全帖所有楼层（提取有效评论 ${commentCount} 条，无遗漏楼层；极短水贴/系统提示/已删帖已自动过滤）。`
+          : coverageMode === 'sampled'
+            ? `覆盖范围：原帖约 ${totalLabel} 条回复，已智能采样最具代表性的 ${commentCount} 条（含前排讨论、官方热门高赞回复、当前浏览位置附近与尾部最新回复；中间部分普通回复未包含）。`
+            : coverageMode === 'partial' || page.truncated
+              ? totalCommentCount && totalCommentCount > commentCount
+                ? `覆盖范围：原帖约 ${totalCommentCount} 条回复，当前已提取 ${commentCount} 条（受上下文长度或站点速率限制截断）。`
+                : '说明：讨论较长，部分靠后评论已按上限截断。'
+              : '';
+
       const metaLines = [
         `页面类型：论坛 / 社区讨论帖${page.discussion.platform ? `（${page.discussion.platform}）` : ''}`,
         `讨论标题：${page.title}`,
         `页面链接：${page.url}`,
         page.discussion.opAuthor ? `发帖人 / 楼主：@${page.discussion.opAuthor}` : '',
-        `内容构成：主帖 ${page.discussion.opParagraphCount} 段 + 用户评论 ${page.discussion.commentCount} 条`,
-        page.truncated ? '说明：讨论较长，部分靠后评论已按上限截断。' : '',
+        `内容构成：主帖 ${page.discussion.opParagraphCount} 段 + 用户评论 ${commentCount} 条`,
+        coverageLine,
       ].filter(Boolean);
 
       sections.push(
@@ -201,7 +215,7 @@ export function buildSystemPromptWithContext(
           '  1. 先用一句话概括评论区整体风向与情绪倾向（例如：普遍认同/支持、持怀疑/观望态度、实测打脸/纠偏、担忧风险、意见明显分化等）；',
           '  2. 按立场或高频话题归纳代表性评论内容（含实测反馈、补充方案、质疑理由或不同观点），每条立场仅选 1 条最具代表性的评论在句末标单个角标 [n] 供跳转核对，严禁把同立场多楼层堆叠写成 [16][25][48][49]；',
           '  3. 若评论区对主帖内容存在关键补充、辟谣或反转，请重点突出标明。',
-          '- 若启用了 Intelligent UI，可优先结合 `proscons`（正反观点/支持与质疑）或 `tabs`（按立场/主题切换查看评论要点）直观呈现评论风向。',
+          '- 若启用了 Intelligent UI，可优先结合 `breakdown`（评论区立场与情绪占比条）、`proscons`（正反观点对比）或 `tabs`（按立场/主题切换查看评论要点）直观呈现评论风向。',
           ...(hasPageImages
             ? [
                 '- 若用户消息中随附了帖子核心图片/截图，请务必结合图片中的文字、数据与界面细节一并分析。',
