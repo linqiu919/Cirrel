@@ -20,6 +20,7 @@ import {
 } from '../src/lib/extractors/youtube';
 import type {
   AppSettings,
+  BrowserTabSummary,
   DisplayMode,
   PageContext,
   PageImage,
@@ -470,6 +471,129 @@ async function readYouTubeMainWorldSnapshot(
     // Ignore isolated read errors; InnerTube fallback will still run in background
   }
   return out;
+}
+
+function waitForTabComplete(tabId: number, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      resolve(ok);
+    };
+
+    const onUpdated = (updatedId: number, changeInfo: chrome.tabs.OnUpdatedInfo) => {
+      if (updatedId === tabId && changeInfo.status === 'complete') {
+        finish(true);
+      }
+    };
+    const onRemoved = (removedId: number) => {
+      if (removedId === tabId) finish(false);
+    };
+
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+
+    // Guard against the tab finishing right before listener registration
+    chrome.tabs
+      .get(tabId)
+      .then((t) => {
+        if (!t.discarded && t.status === 'complete') finish(true);
+      })
+      .catch(() => finish(false));
+  });
+}
+
+/**
+ * Wake a memory-saver discarded tab in the background (works across Chrome, Edge & Firefox
+ * without stealing active focus) and wait until its DOM settles enough for extraction.
+ */
+async function ensureTabAwakeForExtraction(
+  tab: chrome.tabs.Tab,
+  wakeIfDiscarded: boolean,
+): Promise<{ tab: chrome.tabs.Tab; wokeDiscarded: boolean }> {
+  if (tab.id === undefined) return { tab, wokeDiscarded: false };
+  const tabId = tab.id;
+  let wokeDiscarded = false;
+
+  if (tab.discarded && wakeIfDiscarded) {
+    wokeDiscarded = true;
+    const waitPromise = waitForTabComplete(tabId, 12_000);
+    try {
+      await chrome.tabs.reload(tabId);
+    } catch {
+      // Ignore reload failure; waitPromise / subsequent get will reflect current state
+    }
+    await waitPromise;
+    await new Promise((r) => setTimeout(r, 280));
+  } else if (!tab.discarded && tab.status === 'loading') {
+    await waitForTabComplete(tabId, 6_000);
+  }
+
+  const latest = await chrome.tabs.get(tabId).catch(() => tab);
+  return { tab: latest, wokeDiscarded };
+}
+
+async function highlightParagraphInTab(params: {
+  tabId: number;
+  index: number;
+  snippet?: string;
+  seekTime?: number;
+  postNumber?: number;
+  postId?: number;
+  pageUrl?: string;
+}): Promise<{ ok: boolean; superseded?: boolean }> {
+  const { tabId, index, snippet, seekTime, postNumber, postId, pageUrl } = params;
+  const expectedTopicId = extractDiscourseTopicIdFromUrl(pageUrl);
+
+  // 1. Fast path: locate directly in currently mounted DOM
+  const firstRes = await sendToTabWithInject<{ ok?: boolean }>(tabId, {
+    type: 'ZEPHYR_SCROLL_HIGHLIGHT',
+    index,
+    snippet,
+    seekTime,
+    postNumber,
+    postId,
+    expectedTopicId,
+  });
+  if (firstRes?.ok) {
+    return { ok: true };
+  }
+
+  // 2. Discourse virtualized post stream: trigger SPA jump to target postNumber in MAIN world,
+  //    then wait for the post DOM to mount and flash-highlight it (works across Chrome/Edge/Firefox).
+  if (postNumber !== undefined && seekTime === undefined) {
+    let jumped = false;
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: jumpToDiscoursePostInMainWorld,
+        args: [postNumber, expectedTopicId],
+      });
+      jumped = Boolean((results?.[0]?.result as { ok?: boolean } | undefined)?.ok);
+    } catch {
+      jumped = false;
+    }
+
+    const retryRes = await sendToTabWithInject<{ ok?: boolean; superseded?: boolean }>(tabId, {
+      type: 'ZEPHYR_SCROLL_HIGHLIGHT',
+      index,
+      snippet,
+      postNumber,
+      postId,
+      expectedTopicId,
+      waitForDomMs: 4500,
+      discourseFallbackJump: !jumped,
+    });
+    return { ok: Boolean(retryRes?.ok), superseded: Boolean(retryRes?.superseded) };
+  }
+
+  return { ok: false };
 }
 
 async function extractFromTab(
@@ -983,6 +1107,96 @@ export default defineBackground(() => {
       return true;
     }
 
+    if (message.type === 'ZEPHYR_LIST_WINDOW_TABS') {
+      const requestedWindowId =
+        typeof message.windowId === 'number' && message.windowId > 0
+          ? message.windowId
+          : sender.tab?.windowId;
+
+      (async () => {
+        let tabs: chrome.tabs.Tab[] = [];
+        if (requestedWindowId !== undefined) {
+          tabs = await chrome.tabs.query({ windowId: requestedWindowId }).catch(() => []);
+        }
+        if (tabs.length === 0) {
+          tabs = await chrome.tabs.query({ currentWindow: true }).catch(() => []);
+        }
+        if (tabs.length === 0) {
+          tabs = await chrome.tabs.query({}).catch(() => []);
+        }
+
+        const summaries: BrowserTabSummary[] = [];
+        for (const t of tabs) {
+          if (t.id === undefined || !t.url || isRestrictedUrl(t.url)) continue;
+          summaries.push({
+            tabId: t.id,
+            windowId: t.windowId,
+            url: t.url,
+            title: (t.title || t.url).trim(),
+            favIconUrl: t.favIconUrl,
+            active: Boolean(t.active),
+            discarded: Boolean(t.discarded),
+            pinned: Boolean(t.pinned),
+          });
+        }
+        return { ok: true, tabs: summaries };
+      })()
+        .then(sendResponse)
+        .catch(() => sendResponse({ ok: false, tabs: [] }));
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_EXTRACT_TAB') {
+      const targetTabId = typeof message.tabId === 'number' ? message.tabId : -1;
+      const maxChars = typeof message.maxChars === 'number' ? message.maxChars : 30000;
+      const preferredLang =
+        typeof message.preferredLang === 'string' ? message.preferredLang : undefined;
+      const wakeIfDiscarded = message.wakeIfDiscarded !== false;
+
+      if (targetTabId < 0) {
+        sendResponse({ ok: false, error: rt('无效标签页', 'Invalid tab') });
+        return false;
+      }
+
+      (async () => {
+        const rawTab = await chrome.tabs.get(targetTabId).catch(() => undefined);
+        if (!rawTab) {
+          return {
+            ok: false,
+            error: rt('目标标签页已关闭', 'Target tab is no longer open'),
+          };
+        }
+        if (rawTab.discarded && !wakeIfDiscarded) {
+          return {
+            ok: false,
+            discarded: true,
+            error: rt('该标签页处于休眠状态', 'Tab is discarded'),
+          };
+        }
+        const { tab: awakeTab, wokeDiscarded } = await ensureTabAwakeForExtraction(
+          rawTab,
+          wakeIfDiscarded,
+        );
+        if (awakeTab.discarded) {
+          return {
+            ok: false,
+            discarded: true,
+            error: rt('未能唤醒休眠标签页，请点击切换至该标签后重试', 'Could not wake discarded tab'),
+          };
+        }
+        const page = await extractFromTab(awakeTab, maxChars, preferredLang);
+        return { ok: !page.restricted, page, wokeDiscarded };
+      })()
+        .then(sendResponse)
+        .catch((err) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      return true;
+    }
+
     if (message.type === 'ZEPHYR_HIGHLIGHT_PARAGRAPH') {
       const tabId = message.tabId as number;
       const index = message.index as number;
@@ -1000,57 +1214,87 @@ export default defineBackground(() => {
         message.postId > 0
           ? message.postId
           : undefined;
-      const expectedTopicId = extractDiscourseTopicIdFromUrl(
-        typeof message.pageUrl === 'string' ? message.pageUrl : undefined,
-      );
+      const pageUrl = typeof message.pageUrl === 'string' ? message.pageUrl : undefined;
+
+      highlightParagraphInTab({
+        tabId,
+        index,
+        snippet,
+        seekTime,
+        postNumber,
+        postId,
+        pageUrl,
+      })
+        .then((res) => sendResponse(res))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_SWITCH_AND_HIGHLIGHT') {
+      const rawTabId = typeof message.tabId === 'number' ? message.tabId : -1;
+      const pageUrl = typeof message.pageUrl === 'string' ? message.pageUrl : undefined;
+      const index = message.index as number;
+      const snippet = typeof message.snippet === 'string' ? message.snippet : undefined;
+      const seekTime = typeof message.seekTime === 'number' ? message.seekTime : undefined;
+      const postNumber =
+        typeof message.postNumber === 'number' &&
+        Number.isSafeInteger(message.postNumber) &&
+        message.postNumber > 0
+          ? message.postNumber
+          : undefined;
+      const postId =
+        typeof message.postId === 'number' &&
+        Number.isSafeInteger(message.postId) &&
+        message.postId > 0
+          ? message.postId
+          : undefined;
 
       (async () => {
-        // 1. Fast path: locate directly in currently mounted DOM
-        const firstRes = await sendToTabWithInject<{ ok?: boolean }>(tabId, {
-          type: 'ZEPHYR_SCROLL_HIGHLIGHT',
+        const expectedKey = pageUrl ? makeSessionKey(pageUrl) : '';
+        let targetTab: chrome.tabs.Tab | undefined;
+
+        if (rawTabId >= 0) {
+          const direct = await chrome.tabs.get(rawTabId).catch(() => undefined);
+          if (direct && (!expectedKey || (direct.url && makeSessionKey(direct.url) === expectedKey))) {
+            targetTab = direct;
+          }
+        }
+
+        if (!targetTab && expectedKey) {
+          const curWinTabs = await chrome.tabs.query({ currentWindow: true }).catch(() => []);
+          targetTab = curWinTabs.find((t) => t.url && makeSessionKey(t.url) === expectedKey);
+          if (!targetTab) {
+            const allTabs = await chrome.tabs.query({}).catch(() => []);
+            targetTab = allTabs.find((t) => t.url && makeSessionKey(t.url) === expectedKey);
+          }
+        }
+
+        if (!targetTab || targetTab.id === undefined) {
+          return { ok: false, tabClosed: true };
+        }
+
+        const wasDiscarded = Boolean(targetTab.discarded);
+        await chrome.tabs.update(targetTab.id, { active: true });
+        if (targetTab.windowId !== undefined) {
+          await chrome.windows?.update(targetTab.windowId, { focused: true }).catch(() => {});
+        }
+        if (wasDiscarded || targetTab.status === 'loading') {
+          await waitForTabComplete(targetTab.id, 8_000);
+          await new Promise((r) => setTimeout(r, 250));
+        }
+
+        const res = await highlightParagraphInTab({
+          tabId: targetTab.id,
           index,
           snippet,
           seekTime,
           postNumber,
           postId,
-          expectedTopicId,
+          pageUrl: pageUrl || targetTab.url,
         });
-        if (firstRes?.ok) {
-          return { ok: true };
-        }
-
-        // 2. Discourse virtualized post stream: trigger SPA jump to target postNumber in MAIN world,
-        //    then wait for the post DOM to mount and flash-highlight it (works across Chrome/Edge/Firefox).
-        if (postNumber !== undefined && seekTime === undefined) {
-          let jumped = false;
-          try {
-            const results = await chrome.scripting.executeScript({
-              target: { tabId },
-              world: 'MAIN',
-              func: jumpToDiscoursePostInMainWorld,
-              args: [postNumber, expectedTopicId],
-            });
-            jumped = Boolean((results?.[0]?.result as { ok?: boolean } | undefined)?.ok);
-          } catch {
-            jumped = false;
-          }
-
-          const retryRes = await sendToTabWithInject<{ ok?: boolean; superseded?: boolean }>(tabId, {
-            type: 'ZEPHYR_SCROLL_HIGHLIGHT',
-            index,
-            snippet,
-            postNumber,
-            postId,
-            expectedTopicId,
-            waitForDomMs: 4500,
-            discourseFallbackJump: !jumped,
-          });
-          return { ok: Boolean(retryRes?.ok), superseded: Boolean(retryRes?.superseded) };
-        }
-
-        return { ok: false };
+        return { ...res, resolvedTabId: targetTab.id };
       })()
-        .then((res) => sendResponse(res))
+        .then(sendResponse)
         .catch(() => sendResponse({ ok: false }));
       return true;
     }

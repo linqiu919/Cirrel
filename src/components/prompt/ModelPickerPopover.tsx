@@ -1,11 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { m } from 'motion/react';
-import { Check, RefreshCw, Search, X } from 'lucide-react';
+import {
+  Brain,
+  Check,
+  ChevronRight,
+  LayoutGrid,
+  RefreshCw,
+  Search,
+  Settings,
+  SlidersHorizontal,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
 import type { FetchedModelItem, LLMProtocol, ProviderProfile } from '../../types';
-import { PROTOCOL_META, isLocalEndpoint } from '../../lib/defaults';
+import { isLocalEndpoint } from '../../lib/defaults';
 import { POPOVER_VARIANTS } from '../../lib/motion';
 import { useI18n } from '../../lib/i18n';
 import { ModelIcon } from '../ModelIcon';
+import { Switch } from '../settings/primitives';
 
 export interface ModelGroupItem {
   profile: ProviderProfile;
@@ -23,6 +35,15 @@ interface ModelPickerPopoverProps {
   onChangeSearch: (q: string) => void;
   onRefreshModels: (profileId: string) => Promise<void>;
   onSelectModel: (profileId: string, modelId: string) => void;
+  thinkingEnabled: boolean;
+  onToggleThinking: () => void;
+  intelligentUIEnabled: boolean;
+  onToggleIntelligentUI: () => void;
+  temperature: number;
+  /** This chat uses settings of its own */
+  hasParamOverride: boolean;
+  onOpenParams: () => void;
+  onManageModels?: () => void;
   onClose?: () => void;
 }
 
@@ -36,9 +57,17 @@ export function ModelPickerPopover({
   onChangeSearch,
   onRefreshModels,
   onSelectModel,
+  thinkingEnabled,
+  onToggleThinking,
+  intelligentUIEnabled,
+  onToggleIntelligentUI,
+  temperature,
+  hasParamOverride,
+  onOpenParams,
+  onManageModels,
   onClose,
 }: ModelPickerPopoverProps) {
-  const { isZh, t } = useI18n();
+  const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const hasQuery = modelSearch.trim().length > 0;
@@ -123,32 +152,22 @@ export function ModelPickerPopover({
       initial="initial"
       animate="animate"
       exit="exit"
-      className="origin-bottom-left absolute bottom-full left-0 mb-2 w-[288px] max-w-full rounded-[12px] border overflow-hidden z-30"
-      style={{
-        backgroundColor: 'var(--bg-surface)',
-        borderColor: 'var(--border-strong)',
-        boxShadow: 'var(--shadow-popover)',
-      }}
+      className="ui-pop origin-bottom-right absolute bottom-full right-0 mb-2 w-[320px] max-w-full p-1.5 z-30"
     >
       {totalAvailableModels > 0 && (
-        <div
-          className="flex items-center gap-2 px-2.5 py-2 border-b"
-          style={{ borderColor: 'var(--border-subtle)' }}
-        >
-          <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+        <div className="ui-find mb-1">
+          <Search strokeWidth={1.6} className="w-4 h-4 shrink-0" />
           <input
             ref={inputRef}
             type="text"
             value={modelSearch}
             onChange={(e) => onChangeSearch(e.target.value)}
             onKeyDown={handleSearchKeyDown}
-            placeholder={
-              isZh
-                ? `模糊搜索 ${totalAvailableModels} 个模型（支持缩写）...`
-                : `Fuzzy search ${totalAvailableModels} models...`
-            }
-            aria-label={t('模糊搜索模型', 'Fuzzy search models')}
-            className="w-full bg-transparent text-[12.5px] outline-none placeholder:text-[var(--text-muted)]"
+            placeholder={t(
+              `搜索 ${totalAvailableModels} 个模型`,
+              `Search ${totalAvailableModels} models`,
+            )}
+            aria-label={t('搜索模型', 'Search models')}
           />
           {modelSearch && (
             <button
@@ -157,47 +176,22 @@ export function ModelPickerPopover({
                 onChangeSearch('');
                 inputRef.current?.focus();
               }}
-              className="p-0.5 cursor-pointer"
-              style={{ color: 'var(--text-muted)' }}
+              className="cursor-pointer"
               aria-label={t('清空搜索', 'Clear search')}
             >
-              <X className="w-3.5 h-3.5" />
+              <X strokeWidth={1.6} className="w-4 h-4" />
             </button>
           )}
         </div>
       )}
 
-      <div className="max-h-[min(260px,42vh)] overflow-y-auto p-1.5 space-y-1.5">
+      {/* 300px: the rows below, the search box and the bottom bar, so the menu fits a short window */}
+      <div className="max-h-[clamp(72px,calc(100vh-300px),300px)] overflow-y-auto">
         {modelGroups.length === 0 ? (
-          <div
-            className="px-3 py-4 text-center text-[12px]"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            {t(
-              '暂未配置模型，请前往右上角设置完成配置',
-              'No models configured yet. Open Settings to add one.',
-            )}
-          </div>
+          <div className="ui-sub px-2.5 py-3">{t('还没有配置模型', 'No models yet')}</div>
         ) : visibleGroups.length === 0 ? (
-          <div
-            className="px-3 py-5 text-center space-y-1.5"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            <div className="text-[12px]">
-              {isZh
-                ? `未找到匹配「${modelSearch.trim()}」的模型`
-                : `No models matching "${modelSearch.trim()}"`}
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                onChangeSearch('');
-                inputRef.current?.focus();
-              }}
-              className="text-[11.5px] underline underline-offset-2 hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              {t('清空搜索', 'Clear search')}
-            </button>
+          <div className="ui-sub px-2.5 py-3">
+            {t(`没有匹配「${modelSearch.trim()}」的模型`, `No models match "${modelSearch.trim()}"`)}
           </div>
         ) : (
           visibleGroups.map(({ profile, models }) => {
@@ -205,44 +199,17 @@ export function ModelPickerPopover({
             const isCrossProtocol = Boolean(
               conversationProtocol && profile.protocol !== conversationProtocol,
             );
-            const isConfigured =
+            const canRefresh =
               profile.apiKey.trim().length > 0 || isLocalEndpoint(profile.baseUrl);
             return (
-              <div key={profile.id} className="space-y-0.5">
-                <div
-                  className="flex items-center justify-between gap-1.5 px-2 py-1 text-[11px]"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className="w-1.5 h-1.5 rounded-full shrink-0"
-                      style={{
-                        backgroundColor: isConfigured ? 'var(--success)' : 'var(--text-muted)',
-                      }}
-                    />
-                    <span
-                      className="font-medium truncate"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {profile.name}
-                    </span>
-                    <span className="font-mono-tabular text-[10px] shrink-0">
-                      {PROTOCOL_META[profile.protocol].shortLabel}
-                    </span>
-                    {isCrossProtocol && (
-                      <span
-                        className="text-[9.5px] px-1 py-[0.5px] rounded shrink-0"
-                        style={{
-                          backgroundColor: 'var(--bg-subtle)',
-                          color: 'var(--text-muted)',
-                        }}
-                      >
-                        {t('需新对话', 'New chat')}
-                      </span>
-                    )}
-                  </div>
-
-                  {isConfigured && (
+              <div key={profile.id}>
+                <div className="ui-sub flex items-center gap-2 pl-2.5 pr-1 min-h-[30px]">
+                  <span className="truncate">{profile.name}</span>
+                  {isCrossProtocol && (
+                    <span className="shrink-0">· {t('需新对话', 'needs a new chat')}</span>
+                  )}
+                  <span className="flex-1" />
+                  {canRefresh && (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -250,32 +217,25 @@ export function ModelPickerPopover({
                         onRefreshModels(profile.id);
                       }}
                       disabled={isRefreshing}
-                      title={t('刷新该渠道模型列表', 'Refresh models for this provider')}
-                      aria-label={t('刷新该渠道模型列表', 'Refresh models for this provider')}
-                      className="fm-pressable p-1 rounded-[6px] hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-50"
-                      style={{ color: 'var(--text-muted)' }}
+                      title={t('刷新模型列表', 'Refresh models')}
+                      aria-label={t('刷新模型列表', 'Refresh models')}
+                      className="ui-ib ui-ib-xs"
                     >
                       <RefreshCw
-                        strokeWidth={1.85}
-                        className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
+                        strokeWidth={1.6}
+                        className={`w-[14px] h-[14px] ${isRefreshing ? 'animate-spin' : ''}`}
                       />
                     </button>
                   )}
                 </div>
 
                 {models.length === 0 ? (
-                  <div
-                    className="px-2.5 py-2 text-[11.5px]"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    {t('无匹配模型', 'No matching models')}
-                  </div>
+                  <div className="ui-sub px-2.5 pb-2">{t('没有模型', 'No models')}</div>
                 ) : (
                   models.map((item) => {
                     const entryIdx = flatCursor++;
                     const isCurrent =
                       profile.id === activeProfile.id && item.id === activeProfile.model;
-                    const isHighlighted = entryIdx === highlightIndex;
                     return (
                       <button
                         key={`${profile.id}-${item.id}`}
@@ -283,49 +243,27 @@ export function ModelPickerPopover({
                           itemRefs.current[entryIdx] = el;
                         }}
                         type="button"
+                        data-active={entryIdx === highlightIndex}
                         onMouseEnter={() => setHighlightIndex(entryIdx)}
                         onClick={() => onSelectModel(profile.id, item.id)}
-                        className="w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 rounded-[8px] text-left cursor-pointer transition-colors"
-                        style={{
-                          backgroundColor: isHighlighted
-                            ? 'var(--bg-subtle)'
-                            : isCurrent
-                              ? 'var(--accent-soft)'
-                              : 'transparent',
-                        }}
+                        className="ui-mi"
                       >
-                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                          <ModelIcon
-                            model={item.id}
-                            protocol={profile.protocol}
-                            profileName={profile.name}
-                            className="w-[18px] h-[18px] shrink-0"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div
-                              className="text-[12.5px] font-mono-tabular truncate"
-                              style={{
-                                color: 'var(--text-primary)',
-                                fontWeight: isCurrent ? 600 : 400,
-                              }}
-                            >
-                              {item.id}
-                            </div>
-                            {item.label && (
-                              <div
-                                className="text-[10.5px] truncate"
-                                style={{ color: 'var(--text-muted)' }}
-                              >
-                                {item.label}
-                              </div>
-                            )}
-                          </div>
-                        </div>
+                        <ModelIcon
+                          model={item.id}
+                          protocol={profile.protocol}
+                          profileName={profile.name}
+                          className="w-[18px] h-[18px] shrink-0"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{item.id}</span>
+                          {item.label && item.label !== item.id && (
+                            <span className="ui-sub block truncate">{item.label}</span>
+                          )}
+                        </span>
                         {isCurrent && (
                           <Check
                             strokeWidth={2.2}
-                            className="w-4 h-4 shrink-0"
-                            style={{ color: 'var(--text-primary)' }}
+                            className="w-[17px] h-[17px] !text-[var(--ac)]"
                           />
                         )}
                       </button>
@@ -337,6 +275,59 @@ export function ModelPickerPopover({
           })
         )}
       </div>
+
+      <div className="ui-sep" />
+      <ToggleRow
+        icon={Brain}
+        label={t('深度思考', 'Deep thinking')}
+        checked={thinkingEnabled}
+        onToggle={onToggleThinking}
+      />
+      <ToggleRow
+        icon={LayoutGrid}
+        label={t('智能视图', 'Smart views')}
+        checked={intelligentUIEnabled}
+        onToggle={onToggleIntelligentUI}
+      />
+      <button type="button" onClick={onOpenParams} className="ui-mi">
+        <SlidersHorizontal strokeWidth={1.6} className="w-[18px] h-[18px]" />
+        <span className="flex-1">{t('回答参数', 'Answer settings')}</span>
+        <span
+          className="ui-sub shrink-0"
+          style={hasParamOverride ? { color: 'var(--ac)' } : undefined}
+        >
+          {hasParamOverride
+            ? t('已调整', 'Changed')
+            : `${t('温度', 'Temperature')} ${temperature.toFixed(1)}`}
+        </span>
+        <ChevronRight strokeWidth={1.6} className="w-4 h-4 -mr-1" />
+      </button>
+      {onManageModels && (
+        <button type="button" onClick={onManageModels} className="ui-mi">
+          <Settings strokeWidth={1.6} className="w-[18px] h-[18px]" />
+          <span>{t('管理模型', 'Manage models')}</span>
+        </button>
+      )}
     </m.div>
+  );
+}
+
+function ToggleRow({
+  icon: Icon,
+  label,
+  checked,
+  onToggle,
+}: {
+  icon: LucideIcon;
+  label: string;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <label className="ui-mi">
+      <Icon strokeWidth={1.6} className="w-[18px] h-[18px]" />
+      <span className="flex-1">{label}</span>
+      <Switch checked={checked} onChange={onToggle} label={label} />
+    </label>
   );
 }

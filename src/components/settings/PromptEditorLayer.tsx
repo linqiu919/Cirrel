@@ -1,19 +1,23 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { m } from 'motion/react';
-import { ArrowLeft, Check, Sparkles } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import type { PromptTemplate } from '../../types';
 import { PROMPT_VARIABLES } from '../../lib/defaults';
 import { DRAWER_VARIANTS } from '../../lib/motion';
 import { localizePromptDisplay, useI18n } from '../../lib/i18n';
 import { normalizeSlashCommand } from '../../lib/prompts';
-import { Switch } from './primitives';
+import { LayerHeader } from '../LayerHeader';
+import { SettingsToggleRow } from './primitives';
 import type { NotifyFn } from './shared';
 
 interface PromptEditorLayerProps {
   editingPrompt: PromptTemplate;
   allPrompts: PromptTemplate[];
   onChange: (next: PromptTemplate) => void;
-  onSave: (saved: PromptTemplate) => void;
+  isSaved: boolean;
+  isDefault: boolean;
+  onSave: (saved: PromptTemplate, makeDefault: boolean) => void;
+  onDelete: (id: string) => void;
   onCancel: () => void;
   onNotify: NotifyFn;
 }
@@ -21,12 +25,16 @@ interface PromptEditorLayerProps {
 export function PromptEditorLayer({
   editingPrompt,
   allPrompts,
+  isSaved,
+  isDefault,
   onChange,
   onSave,
+  onDelete,
   onCancel,
   onNotify,
 }: PromptEditorLayerProps) {
   const { locale, isZh, t } = useI18n();
+  const [makeDefault, setMakeDefault] = useState(isDefault);
   const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const handleInsertVariable = (token: string) => {
@@ -75,7 +83,7 @@ export function PromptEditorLayer({
       }
     }
 
-    onSave({
+    const saved: PromptTemplate = {
       ...editingPrompt,
       name,
       slashCommand,
@@ -83,7 +91,18 @@ export function PromptEditorLayer({
       content,
       overrideSystem: editingPrompt.overrideSystem?.trim() || undefined,
       isBuiltin: false,
-    });
+    };
+    onSave(saved, makeDefault);
+  };
+
+  const handleDelete = () => {
+    if (
+      window.confirm(
+        t(`删除提示词「${editingPrompt.name}」吗？`, `Delete the prompt "${editingPrompt.name}"?`),
+      )
+    ) {
+      onDelete(editingPrompt.id);
+    }
   };
 
   return (
@@ -96,206 +115,139 @@ export function PromptEditorLayer({
       className="absolute inset-0 z-20 flex flex-col"
       style={{ backgroundColor: 'var(--bg-canvas)' }}
     >
-      <div
-        className="flex items-center justify-between px-3 py-2.5 border-b"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)',
-        }}
+      <LayerHeader
+        title={isSaved ? t('编辑提示词', 'Edit prompt') : t('新建提示词', 'New prompt')}
+        onBack={onCancel}
       >
-        <button
-          type="button"
-          onClick={onCancel}
-          className="fm-pressable inline-flex items-center gap-1.5 text-[13px] font-semibold cursor-pointer"
-        >
-          <ArrowLeft strokeWidth={1.85} className="w-[18px] h-[18px]" />
-          {t('编辑自定义提示词', 'Edit Custom Prompt')}
-        </button>
-        <button
-          type="button"
-          onClick={handleSave}
-          className="fm-pressable inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium cursor-pointer hover:opacity-90"
-          style={{
-            backgroundColor: 'var(--btn-primary-bg)',
-            color: 'var(--btn-primary-fg)',
-          }}
-        >
-          <Check strokeWidth={2.2} className="w-4 h-4" />
-          {t('保存', 'Save')}
-        </button>
-      </div>
-
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
-        <div className="grid grid-cols-2 gap-2">
-          <div className="space-y-1">
-            <label
-              className="text-[11.5px] font-medium"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              {t('提示词名称', 'Prompt Name')}
-            </label>
-            <input
-              type="text"
-              value={editingPrompt.name}
-              onChange={(e) => onChange({ ...editingPrompt, name: e.target.value })}
-              placeholder={t('如：论文精读', 'e.g. Paper Digest')}
-              className="w-full rounded-[8px] border px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[var(--accent)]"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
-              }}
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label
-              className="text-[11.5px] font-medium"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              {t('/ 快捷指令（可选）', '/ Slash Command (optional)')}
-            </label>
-            <div className="relative">
-              <span
-                className="absolute left-2.5 top-1/2 -translate-y-1/2 font-mono-tabular text-[12px]"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                /
-              </span>
-              <input
-                type="text"
-                value={editingPrompt.slashCommand || ''}
-                onChange={(e) => onChange({ ...editingPrompt, slashCommand: e.target.value })}
-                placeholder="paper"
-                className="w-full rounded-[8px] border pl-5 pr-2.5 py-1.5 text-[12.5px] font-mono-tabular outline-none focus:border-[var(--accent)]"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-subtle)',
-                }}
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="space-y-1">
-          <label
-            className="text-[11.5px] font-medium"
-            style={{ color: 'var(--text-secondary)' }}
+        {isSaved && (
+          <button
+            type="button"
+            onClick={handleDelete}
+            title={t('删除', 'Delete')}
+            aria-label={t('删除', 'Delete')}
+            className="ui-ib ui-ib-danger fm-pressable"
           >
-            {t('简短说明（用于指令面板预览）', 'Short Description')}
-          </label>
+            <Trash2 strokeWidth={1.6} className="w-[18px] h-[18px]" />
+          </button>
+        )}
+      </LayerHeader>
+
+      <div className="flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-6 space-y-4">
+        <label className="block">
+          <span className="ui-label">{t('名称', 'Name')}</span>
+          <input
+            type="text"
+            value={editingPrompt.name}
+            onChange={(e) => onChange({ ...editingPrompt, name: e.target.value })}
+            placeholder={t('例如：论文精读', 'e.g. Paper digest')}
+            className="ui-input"
+          />
+        </label>
+
+        <label className="block">
+          <span className="ui-label">{t('说明', 'Description')}</span>
           <input
             type="text"
             value={editingPrompt.description}
             onChange={(e) => onChange({ ...editingPrompt, description: e.target.value })}
-            placeholder={t(
-              '提炼研究问题、实验方法与核心结论',
-              'Extract research question, methodology & key findings',
-            )}
-            className="w-full rounded-[8px] border px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[var(--accent)]"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-            }}
+            placeholder={t('提炼研究问题、方法与结论', 'Question, method and findings')}
+            className="ui-input"
           />
-        </div>
+        </label>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <label
-              className="text-[11.5px] font-medium"
-              style={{ color: 'var(--text-secondary)' }}
+        <label className="block">
+          <span className="ui-label">
+            {t('快捷指令', 'Command')}
+            <span className="ui-sub">{t('可不填', 'Optional')}</span>
+          </span>
+          <span className="relative block">
+            <span
+              className="absolute left-3 top-1/2 -translate-y-1/2"
+              style={{ color: 'var(--text-muted)' }}
             >
-              {t('提示词正文', 'Prompt Content')}
-            </label>
-            <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-              {t('点击变量插入光标处', 'Click variable to insert')}
+              /
             </span>
-          </div>
-          <div className="flex flex-wrap gap-1">
+            <input
+              type="text"
+              value={editingPrompt.slashCommand || ''}
+              onChange={(e) => onChange({ ...editingPrompt, slashCommand: e.target.value })}
+              placeholder="paper"
+              className="ui-input !pl-6"
+            />
+          </span>
+        </label>
+
+        <div>
+          <label className="block">
+            <span className="ui-label">{t('正文', 'Prompt')}</span>
+            <textarea
+              ref={promptTextareaRef}
+              rows={8}
+              value={editingPrompt.content}
+              onChange={(e) => onChange({ ...editingPrompt, content: e.target.value })}
+              placeholder={t(
+                '用平常的话写就行。没有插入网页正文时，会自动附上。',
+                'Write in plain language. The page text is attached automatically if you leave it out.',
+              )}
+              className="ui-input"
+            />
+          </label>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <span className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+              {t('插入', 'Insert')}
+            </span>
             {PROMPT_VARIABLES.map((v) => (
               <button
                 key={v.token}
                 type="button"
                 onClick={() => handleInsertVariable(v.token)}
-                className="fm-pressable inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] text-[11px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-secondary)',
-                }}
+                title={v.token}
+                className="ui-btn ui-btn-sm fm-pressable !px-2.5"
               >
-                <Sparkles strokeWidth={1.85} className="w-3 h-3" style={{ color: 'var(--text-primary)' }} />
-                <span className="font-mono-tabular">{v.token}</span>
-                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                  {isZh ? v.label : v.labelEn}
-                </span>
+                {isZh ? v.label : v.labelEn}
               </button>
             ))}
           </div>
-          <textarea
-            ref={promptTextareaRef}
-            rows={7}
-            value={editingPrompt.content}
-            onChange={(e) => onChange({ ...editingPrompt, content: e.target.value })}
-            placeholder={t(
-              '直接写自然语言提示词即可。若未包含 {{content}}，系统会自动附带当前网页正文作为上下文。',
-              'Write your prompt in plain language. If {{content}} is omitted, the current webpage content is attached automatically.',
-            )}
-            className="w-full rounded-[8px] border p-2.5 text-[12.5px] leading-relaxed outline-none focus:border-[var(--accent)]"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-            }}
-          />
         </div>
 
-        <div className="space-y-1">
-          <label
-            className="text-[11.5px] font-medium"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            {t(
-              '覆盖全局 System Prompt（可选，留空沿用全局）',
-              'Override Global System Prompt (optional)',
-            )}
-          </label>
+        <label className="block">
+          <span className="ui-label">
+            System Prompt
+            <span className="ui-sub">{t('不填就用全局的', 'Empty uses the global one')}</span>
+          </span>
           <textarea
             rows={3}
             value={editingPrompt.overrideSystem || ''}
             onChange={(e) => onChange({ ...editingPrompt, overrideSystem: e.target.value })}
-            placeholder={t(
-              '仅当该提示词需要特殊角色设定时填写...',
-              'Leave blank to inherit the global System Prompt...',
-            )}
-            className="w-full rounded-[8px] border p-2 text-[12px] leading-relaxed outline-none focus:border-[var(--accent)]"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-            }}
+            className="ui-input"
           />
-        </div>
+        </label>
 
-        <div
-          className="rounded-[10px] border p-2.5 flex items-center justify-between"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-subtle)',
-          }}
-        >
-          <div>
-            <div className="text-[12px] font-medium">
-              {t('置顶到快捷提示词', 'Pin Prompt')}
-            </div>
-            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {t('优先展示在 / 指令列表顶部', 'Shown first in the / command menu')}
-            </div>
-          </div>
-          <Switch
-            size="sm"
+        <div className="ui-group">
+          <SettingsToggleRow
+            title={t('设为默认总结', 'Use for summaries by default')}
+            checked={makeDefault}
+            onChange={setMakeDefault}
+          />
+          <SettingsToggleRow
+            title={t('置顶', 'Pin')}
+            description={t('排在指令列表最前面', 'Listed first in the command menu')}
             checked={editingPrompt.pinned}
             onChange={(pinned) => onChange({ ...editingPrompt, pinned })}
           />
         </div>
+      </div>
+
+      <div
+        className="shrink-0 flex gap-2.5 px-5 py-3 border-t"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <button type="button" onClick={onCancel} className="ui-btn fm-pressable flex-1">
+          {t('取消', 'Cancel')}
+        </button>
+        <button type="button" onClick={handleSave} className="ui-btn ui-btn-pri fm-pressable flex-1">
+          {t('保存', 'Save')}
+        </button>
       </div>
     </m.div>
   );

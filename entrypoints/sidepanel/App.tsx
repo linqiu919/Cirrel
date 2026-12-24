@@ -1,16 +1,9 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import {
-  ArrowDown,
-  ArrowUp,
-  KeyRound,
-  Lock,
-  Plug,
-  RefreshCw,
-  Sparkles,
-} from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight } from 'lucide-react';
 import type {
   AppSettings,
+  BrowserTabSummary,
   ChatMessage,
   DisplayMode,
   FetchModelsResult,
@@ -45,7 +38,12 @@ import {
   normalizeMagpieOriginInput,
   probeLocalMagpie,
 } from '../../src/lib/magpie';
-import { estimateTokens, formatWindowLabel, inferModelContextWindow } from '../../src/lib/contextUsage';
+import {
+  estimateTokens,
+  formatWindowLabel,
+  inferModelContextWindow,
+  type ContextUsageStats,
+} from '../../src/lib/contextUsage';
 import { resolveModelSwitchPatch } from '../../src/lib/modelSpecs';
 import {
   I18nProvider,
@@ -57,6 +55,13 @@ import {
   getAllPrompts,
   renderPromptTemplate,
 } from '../../src/lib/prompts';
+import {
+  MAX_MULTI_TAB_PAGES,
+  buildSessionSourcePages,
+  computeExtraTabExtractMaxChars,
+  isMultiTabSessionKey,
+  makeMultiTabSessionKey,
+} from '../../src/lib/multiTab';
 import {
   clearAllSessions,
   deleteSession,
@@ -94,7 +99,12 @@ import {
   resolveWebSearchRoute,
   sanitizeHttpUrl,
 } from '../../src/lib/webSearchRouting';
-import { ContextCard, type HistoryViewBanner } from '../../src/components/ContextCard';
+import {
+  ContextCard,
+  describePage,
+  type HistoryViewBanner,
+} from '../../src/components/ContextCard';
+import { FeatherMark } from '../../src/components/FeatherMark';
 import { StreamingMessage } from '../../src/components/StreamingMessage';
 import { PromptBar, type PendingProtocolSwitch } from '../../src/components/PromptBar';
 import { ToastStack } from '../../src/components/ToastStack';
@@ -224,6 +234,14 @@ export default function App() {
   }, [settingsLoaded]);
 
   const [pageContext, setPageContext] = useState<PageContext | null>(null);
+  const [extraPages, setExtraPages] = useState<PageContext[]>([]);
+  const [availableTabs, setAvailableTabs] = useState<BrowserTabSummary[]>([]);
+  const [loadingTabs, setLoadingTabs] = useState(false);
+  const [attachingTabIds, setAttachingTabIds] = useState<Set<number>>(() => new Set());
+  const [previewSourceRequest, setPreviewSourceRequest] = useState<{
+    sourceIdx: number;
+    nonce: number;
+  } | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [pendingTab, setPendingTab] = useState<PendingTabNotice | null>(null);
 
@@ -232,7 +250,6 @@ export default function App() {
   const [sessionProtocol, setSessionProtocol] = useState<LLMProtocol | null>(null);
   const [pendingProtocolSwitch, setPendingProtocolSwitch] =
     useState<PendingProtocolSwitch | null>(null);
-  const [activePromptId, setActivePromptId] = useState<string>(DEFAULT_SETTINGS.defaultSummaryPromptId);
   const [refreshingProfileId, setRefreshingProfileId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [emptyMagpieProbe, setEmptyMagpieProbe] = useState<MagpieProbeResult | null>(null);
@@ -241,6 +258,7 @@ export default function App() {
   const [emptyMagpiePortInput, setEmptyMagpiePortInput] = useState('');
 
   const activeSessionKeyRef = useRef<string>('');
+  const multiTabSessionKeyRef = useRef<string | null>(null);
   const [liveTabUrl, setLiveTabUrl] = useState<string>('');
   const liveTabRef = useRef<{ tabId?: number; url?: string } | null>(null);
   const pendingOpenHistoryRef = useRef<{ key: string; tabId?: number; expiresAt: number } | null>(
@@ -251,6 +269,8 @@ export default function App() {
   const sessionEmbeddedContentRef = useRef<boolean>(false);
   const pageImagesCacheRef = useRef<Map<string, LLMImageAttachment[]>>(new Map());
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const contextUsageRef = useRef<ContextUsageStats | null>(null);
+  const [usageRequest, setUsageRequest] = useState(0);
   const { scrollContainerRef, scrollNavDirection, handleScrollNavClick } = useScrollNav(messages);
 
   // Refs synced to latest state for async callbacks / port handlers
@@ -258,6 +278,8 @@ export default function App() {
   settingsRef.current = settings;
   const pageRef = useRef(pageContext);
   pageRef.current = pageContext;
+  const extraPagesRef = useRef(extraPages);
+  extraPagesRef.current = extraPages;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const paramsOverrideRef = useRef(paramsOverride);
@@ -300,11 +322,6 @@ export default function App() {
     [allPrompts, settings.defaultSummaryPromptId],
   );
 
-  const activePrompt = useMemo(
-    () => allPrompts.find((p) => p.id === activePromptId) || defaultSummaryPrompt,
-    [allPrompts, activePromptId, defaultSummaryPrompt],
-  );
-
   const [missingHostPermission, setMissingHostPermission] = useState(false);
 
   useEffect(() => {
@@ -322,10 +339,6 @@ export default function App() {
       window.removeEventListener('focus', check);
     };
   }, []);
-
-  useEffect(() => {
-    setActivePromptId(settings.defaultSummaryPromptId);
-  }, [settings.defaultSummaryPromptId]);
 
   const isStreaming = useMemo(
     () => messages.some((m) => m.status === 'streaming'),
@@ -364,12 +377,27 @@ export default function App() {
       nextOverride?: SessionParamsOverride,
       nextProtocol?: LLMProtocol | null,
       nextTelegraph?: TelegraphPublishInfo | null,
+      nextExtraPages?: PageContext[],
     ) => {
       const page = nextPage !== undefined ? nextPage : pageRef.current;
+      const extras = nextExtraPages !== undefined ? nextExtraPages : extraPagesRef.current;
       const historyView = viewingHistoryRef.current;
-      const targetUrl = page?.url || historyView?.url || '';
-      if (!targetUrl) return;
-      const key = historyView?.key || makeSessionKey(targetUrl);
+      const fallbackExtra = extras[0];
+      const targetUrl = page?.url || fallbackExtra?.url || historyView?.url || '';
+      if (!targetUrl && extras.length === 0) return;
+
+      let key: string;
+      if (historyView?.key) {
+        key = historyView.key;
+      } else if (extras.length > 0 || multiTabSessionKeyRef.current) {
+        if (!multiTabSessionKeyRef.current) {
+          multiTabSessionKeyRef.current = makeMultiTabSessionKey();
+        }
+        key = multiTabSessionKeyRef.current;
+      } else {
+        key = makeSessionKey(targetUrl);
+      }
+
       activeSessionKeyRef.current = key;
       if (!hasPersistableMessages(nextMessages)) return;
 
@@ -381,13 +409,19 @@ export default function App() {
       if (historyView) {
         setViewingHistory((prev) => (prev && prev.key === key ? { ...prev, savedAt: now } : prev));
       }
+      const primaryReadable = page && !page.restricted ? page : null;
+      const resolvedTitle =
+        primaryReadable?.title || fallbackExtra?.title || page?.title || targetUrl;
+      const resolvedFavicon =
+        primaryReadable?.favIconUrl || fallbackExtra?.favIconUrl || page?.favIconUrl;
       saveSession({
         key,
-        tabId: page?.tabId ?? -1,
-        url: targetUrl,
-        title: page?.title || targetUrl,
-        favIconUrl: page?.favIconUrl,
+        tabId: page?.tabId ?? fallbackExtra?.tabId ?? -1,
+        url: primaryReadable?.url || fallbackExtra?.url || targetUrl,
+        title: resolvedTitle,
+        favIconUrl: resolvedFavicon,
         pageContext: page,
+        extraContexts: extras.length > 0 ? extras : undefined,
         messages: nextMessages,
         paramsOverride: nextOverride ?? paramsOverrideRef.current,
         sessionProtocol: resolvedProtocol ?? undefined,
@@ -413,7 +447,7 @@ export default function App() {
     [],
   );
 
-  useThemeAndFont(settings.fontSize, settings.themeMode, resolvedLocale);
+  useThemeAndFont(settings.fontSize, settings.themeMode, settings.accentTheme, resolvedLocale);
 
   const isZhRef = useRef(isZh);
   isZhRef.current = isZh;
@@ -514,6 +548,13 @@ export default function App() {
       abortActiveStream();
 
       const page = opts.explicitPage !== undefined ? opts.explicitPage : pageRef.current;
+      const curExtraPages = extraPagesRef.current;
+      const activeSources = buildSessionSourcePages(page, curExtraPages);
+      const isMultiTabMode = curExtraPages.length > 0 && activeSources.length > 1;
+      const effectiveSinglePage =
+        !isMultiTabMode && curExtraPages.length > 0 && (!page || page.restricted)
+          ? activeSources[0] ?? page
+          : page;
       const override = paramsOverrideRef.current;
       const effectiveProfile: ProviderProfile = {
         ...profileBase,
@@ -545,8 +586,13 @@ export default function App() {
           ? opts.embeddedContent
           : sessionEmbeddedContentRef.current;
 
-      const pageImageList = page && !page.restricted ? page.images || [] : [];
-      const isImageHeavyPage = pageImageList.length > 0 && (page?.charCount || 0) < 1500;
+      // Multi-tab mode defaults to text-only extraction to keep multimodal payload size under control
+      const pageImageList =
+        !isMultiTabMode && effectiveSinglePage && !effectiveSinglePage.restricted
+          ? effectiveSinglePage.images || []
+          : [];
+      const isImageHeavyPage =
+        pageImageList.length > 0 && (effectiveSinglePage?.charCount || 0) < 1500;
       const asksAboutVisual =
         /(图|截|画|照片|海报|表格|图表|看下|上面|image|img|pic|picture|screenshot|chart|photo|diagram|visual)/i.test(
           opts.userContent,
@@ -589,31 +635,59 @@ export default function App() {
         if (!effectiveWebSearchEnabled || searchRoute.mode === 'unconfigured') {
           return undefined;
         }
+        const exaKey = curSettings.webSearch.exaApiKey.trim();
+        const tavilyKey = curSettings.webSearch.tavilyApiKey.trim();
         if (searchRoute.mode === 'native') {
-          return { enabled: true, native: true };
+          const nativeFallbacks: Array<{ engine: 'exa' | 'tavily' | 'bing'; apiKey?: string }> = [];
+          if (exaKey) nativeFallbacks.push({ engine: 'exa', apiKey: exaKey });
+          if (tavilyKey) nativeFallbacks.push({ engine: 'tavily', apiKey: tavilyKey });
+          if (!exaKey) nativeFallbacks.push({ engine: 'exa', apiKey: '' });
+          nativeFallbacks.push({ engine: 'bing', apiKey: '' });
+          return {
+            enabled: true,
+            native: true,
+            fallbackEngines: nativeFallbacks,
+            maxResults: curSettings.webSearch.maxResults || 5,
+          };
+        }
+        const fallbackEngines: Array<{ engine: 'exa' | 'tavily' | 'bing'; apiKey?: string }> = [];
+        if (curSettings.webSearch.provider === 'auto') {
+          if (searchRoute.mode === 'exa') {
+            if (tavilyKey) fallbackEngines.push({ engine: 'tavily', apiKey: tavilyKey });
+            if (exaKey) fallbackEngines.push({ engine: 'exa', apiKey: '' });
+          } else if (searchRoute.mode === 'tavily') {
+            fallbackEngines.push({ engine: 'exa', apiKey: exaKey });
+          }
+          fallbackEngines.push({ engine: 'bing', apiKey: '' });
         }
         return {
           enabled: true,
           native: false,
           toolEngine: searchRoute.mode,
-          toolApiKey:
-            searchRoute.mode === 'exa'
-              ? curSettings.webSearch.exaApiKey
-              : curSettings.webSearch.tavilyApiKey,
+          toolApiKey: searchRoute.mode === 'exa' ? exaKey : tavilyKey,
+          ...(fallbackEngines.length > 0 ? { fallbackEngines } : {}),
           maxResults: curSettings.webSearch.maxResults || 5,
         };
       })();
 
-      const hasPageBodyText = Boolean(page && !page.restricted && page.content.trim().length > 0);
-      const hasPageContext = Boolean(
-        page && !page.restricted && (hasPageBodyText || pageImageList.length > 0),
-      );
+      const hasPageBodyText = activeSources.some((s) => s.content.trim().length > 0);
+      const hasPageContext = isMultiTabMode
+        ? hasPageBodyText
+        : Boolean(hasPageBodyText || pageImageList.length > 0);
       const contextDetailParts: string[] = [];
-      if (page && hasPageBodyText) {
+      if (isMultiTabMode) {
+        const totalChars = activeSources.reduce((acc, s) => acc + s.charCount, 0);
+        const totalParas = activeSources.reduce((acc, s) => acc + s.paragraphs.length, 0);
         contextDetailParts.push(
           localeRef.current === 'zh-CN'
-            ? `${page.paragraphs.length} 段 · ${page.charCount} 字`
-            : `${page.paragraphs.length} ¶ · ${page.charCount} chars`,
+            ? `${activeSources.length} 个标签 · ${totalParas} 段 · ${totalChars} 字`
+            : `${activeSources.length} tabs · ${totalParas} ¶ · ${totalChars} chars`,
+        );
+      } else if (effectiveSinglePage && hasPageBodyText) {
+        contextDetailParts.push(
+          localeRef.current === 'zh-CN'
+            ? `${effectiveSinglePage.paragraphs.length} 段 · ${effectiveSinglePage.charCount} 字`
+            : `${effectiveSinglePage.paragraphs.length} ¶ · ${effectiveSinglePage.charCount} chars`,
         );
       }
       if (pageImageList.length > 0) {
@@ -625,12 +699,13 @@ export default function App() {
       }
 
       const steps = [
-        ...(hasPageContext && page
+        ...(hasPageContext && (effectiveSinglePage || isMultiTabMode)
           ? [
               {
                 id: 'step-context',
-                label:
-                  page.contentType === 'video'
+                label: isMultiTabMode
+                  ? t('已加载多标签页正文', 'Multi-tab context loaded')
+                  : effectiveSinglePage?.contentType === 'video'
                     ? t('已加载视频字幕', 'Video transcript loaded')
                     : t('已加载网页正文', 'Page content loaded'),
                 detail: contextDetailParts.join(' · '),
@@ -774,6 +849,8 @@ export default function App() {
         effectiveIntelligentUI,
         Boolean(llmWebSearchConfig),
         curSettings.videoKeyframesEnabled,
+        curExtraPages,
+        curSettings.contextMaxChars,
       );
 
       const contextWindow =
@@ -843,13 +920,14 @@ export default function App() {
 
   const runPromptTemplate = useCallback(
     (template: PromptTemplate, explicitPage?: PageContext | null, replaceHistory = false) => {
-      setActivePromptId(template.id);
       const page = explicitPage !== undefined ? explicitPage : pageRef.current;
       const curSettings = settingsRef.current;
       const { prompt, embeddedContent } = renderPromptTemplate(
         template,
         page,
         curSettings.summaryLanguage,
+        extraPagesRef.current,
+        curSettings.contextMaxChars,
       );
       runChatTurn({
         userContent: prompt,
@@ -867,13 +945,33 @@ export default function App() {
   );
 
   const extractAndSyncTab = useCallback(
-    async (opts?: { tabId?: number; forceSummarize?: boolean; ignoreCache?: boolean }) => {
+    async (opts?: {
+      tabId?: number;
+      forceSummarize?: boolean;
+      ignoreCache?: boolean;
+      preserveExtraPages?: boolean;
+    }) => {
       const seq = ++extractSeqRef.current;
       cancelPendingPersist();
+      const shouldPreserveExtras =
+        Boolean(opts?.preserveExtraPages) &&
+        !viewingHistoryRef.current &&
+        extraPagesRef.current.length > 0;
+      const prevExtraPages = shouldPreserveExtras ? extraPagesRef.current : [];
+      const prevMultiKey = shouldPreserveExtras ? multiTabSessionKeyRef.current : null;
+      const prevPageNormUrl =
+        shouldPreserveExtras && pageRef.current?.url
+          ? normalizeComparableUrl(pageRef.current.url)
+          : '';
       setExtracting(true);
       setPendingTab(null);
       setViewingHistory(null);
       viewingHistoryRef.current = null;
+      if (!shouldPreserveExtras) {
+        setExtraPages([]);
+        extraPagesRef.current = [];
+        multiTabSessionKeyRef.current = null;
+      }
       try {
         const curSettings = settingsRef.current;
         const extracted = (await chrome.runtime.sendMessage({
@@ -900,15 +998,38 @@ export default function App() {
         setPageContext(extracted);
         pageRef.current = extracted;
 
+        const extractedNormUrl = normalizeComparableUrl(extracted.url);
+        const keepExtrasOnSamePage =
+          shouldPreserveExtras && (!prevPageNormUrl || extractedNormUrl === prevPageNormUrl);
+        if (keepExtrasOnSamePage) {
+          const dedupedExtras = prevExtraPages.filter(
+            (p) => p.tabId !== extracted.tabId && normalizeComparableUrl(p.url) !== extractedNormUrl,
+          );
+          setExtraPages(dedupedExtras);
+          extraPagesRef.current = dedupedExtras;
+          const nextMultiKey =
+            dedupedExtras.length > 0 ? prevMultiKey || makeMultiTabSessionKey() : null;
+          multiTabSessionKeyRef.current = nextMultiKey;
+          activeSessionKeyRef.current = nextMultiKey || makeSessionKey(extracted.url);
+        } else {
+          if (shouldPreserveExtras) {
+            setExtraPages([]);
+            extraPagesRef.current = [];
+            multiTabSessionKeyRef.current = null;
+          }
+          activeSessionKeyRef.current = makeSessionKey(extracted.url);
+        }
+
         const key = makeSessionKey(extracted.url);
-        activeSessionKeyRef.current = key;
 
         if (!opts?.ignoreCache) {
           const cached = await loadSession(key).catch(() => undefined);
           if (seq !== extractSeqRef.current) return;
           if (cached && hasPersistableMessages(cached.messages) && !opts?.forceSummarize) {
             setMessages(cached.messages);
-            setParamsOverride(cached.paramsOverride || {});
+            const cachedOverride = cached.paramsOverride || {};
+            setParamsOverride(cachedOverride);
+            paramsOverrideRef.current = cachedOverride;
             const cachedProto = cached.sessionProtocol ?? null;
             setSessionProtocol(cachedProto);
             sessionProtocolRef.current = cachedProto;
@@ -946,7 +1067,7 @@ export default function App() {
               pushToast(
                 'info',
                 t('已恢复该网页的历史对话', 'Restored previous chat for this page'),
-                t('如需重新总结，可点击右上角清空或按快捷键', 'Clear chat or press shortcut to summarize again'),
+                t('重新总结：在「…」里清空，或按快捷键', 'To redo it, clear the chat in the … menu'),
               );
             }
             return;
@@ -956,6 +1077,7 @@ export default function App() {
         if (seq !== extractSeqRef.current) return;
         setMessages([]);
         setParamsOverride({});
+        paramsOverrideRef.current = {};
         setSessionProtocol(null);
         sessionProtocolRef.current = null;
         sessionOverrideSystemRef.current = undefined;
@@ -964,9 +1086,10 @@ export default function App() {
         sessionTelegraphRef.current = undefined;
         setPendingProtocolSwitch(null);
 
+        const latestSettings = settingsRef.current;
         const profile =
-          curSettings.profiles.find((p) => p.id === curSettings.activeProfileId) ||
-          curSettings.profiles[0];
+          latestSettings.profiles.find((p) => p.id === latestSettings.activeProfileId) ||
+          latestSettings.profiles[0];
 
         const isVideoWithoutCaptions =
           extracted.contentType === 'video' &&
@@ -979,12 +1102,12 @@ export default function App() {
           !extracted.restricted &&
           hasReadablePayload &&
           isProfileConfigured(profile) &&
-          (opts?.forceSummarize || (curSettings.autoSummarizeOnOpen && !isVideoWithoutCaptions));
+          (opts?.forceSummarize || (latestSettings.autoSummarizeOnOpen && !isVideoWithoutCaptions));
 
         if (shouldAutoSummarize) {
-          const prompts = getAllPrompts(curSettings.customPrompts);
+          const prompts = getAllPrompts(latestSettings.customPrompts);
           const summaryTpl =
-            prompts.find((p) => p.id === curSettings.defaultSummaryPromptId) ||
+            prompts.find((p) => p.id === latestSettings.defaultSummaryPromptId) ||
             BUILTIN_PROMPTS[0];
           runPromptTemplate(summaryTpl, extracted, true);
         }
@@ -1126,12 +1249,17 @@ export default function App() {
         return;
       }
 
-      if (messagesRef.current.length === 0) {
+      if (messagesRef.current.length === 0 && extraPagesRef.current.length === 0) {
         extractAndSyncTab({ tabId: tab.id });
       } else {
         const saved = await hasSessionForUrl(tab.url).catch(() => undefined);
-        // Re-check after async lookup in case the user switched to history or cleared messages
-        if (viewingHistoryRef.current || messagesRef.current.length === 0) return;
+        // Re-check after async lookup in case the user switched to history or cleared chat & attached tabs
+        if (
+          viewingHistoryRef.current ||
+          (messagesRef.current.length === 0 && extraPagesRef.current.length === 0)
+        ) {
+          return;
+        }
         setPendingTab({
           tabId: tab.id!,
           url: tab.url,
@@ -1248,41 +1376,278 @@ export default function App() {
     [pushToast, t],
   );
 
-  const handleCiteClick = useCallback(
-    async (index: number, snippet?: string) => {
-      const page = pageRef.current;
-      if (viewingHistoryRef.current || !page || page.tabId < 0) {
+  const handleRequestWindowTabs = useCallback(async () => {
+    setLoadingTabs(true);
+    try {
+      const res = (await chrome.runtime.sendMessage({
+        type: 'ZEPHYR_LIST_WINDOW_TABS',
+        windowId: currentWindowIdRef.current,
+      })) as { ok?: boolean; tabs?: BrowserTabSummary[] } | undefined;
+      if (res?.ok && Array.isArray(res.tabs)) {
+        setAvailableTabs(res.tabs);
+      }
+    } catch {
+      // ignore transient background error
+    } finally {
+      setLoadingTabs(false);
+    }
+  }, [currentWindowIdRef]);
+
+  const handleRemoveExtraPage = useCallback(
+    (tabId: number, url: string) => {
+      const targetNorm = normalizeComparableUrl(url);
+      const nextExtras = extraPagesRef.current.filter(
+        (p) => p.tabId !== tabId && normalizeComparableUrl(p.url) !== targetNorm,
+      );
+      setExtraPages(nextExtras);
+      extraPagesRef.current = nextExtras;
+      if (nextExtras.length === 0 && messagesRef.current.length === 0) {
+        multiTabSessionKeyRef.current = null;
+      }
+      if (messagesRef.current.length > 0) {
+        persistCurrentSession(
+          messagesRef.current,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          nextExtras,
+        );
+      }
+    },
+    [persistCurrentSession],
+  );
+
+  const handleToggleAttachTab = useCallback(
+    async (tab: BrowserTabSummary) => {
+      if (viewingHistoryRef.current) return;
+      const targetNorm = normalizeComparableUrl(tab.url);
+      const primary = pageRef.current;
+      if (
+        primary &&
+        !primary.restricted &&
+        (primary.tabId === tab.tabId || normalizeComparableUrl(primary.url) === targetNorm)
+      ) {
+        return;
+      }
+
+      const alreadyIdx = extraPagesRef.current.findIndex(
+        (p) => p.tabId === tab.tabId || normalizeComparableUrl(p.url) === targetNorm,
+      );
+      if (alreadyIdx >= 0) {
+        handleRemoveExtraPage(tab.tabId, tab.url);
+        return;
+      }
+
+      const currentTotal =
+        (primary && !primary.restricted ? 1 : 0) + extraPagesRef.current.length;
+      if (currentTotal >= MAX_MULTI_TAB_PAGES) {
         pushToast(
           'info',
-          t('历史模式无法高亮原文段落', 'Cannot highlight paragraph in history view'),
-          t('点击顶部「打开原网页」可回到页面定位', 'Click "Open page" above to jump to the source'),
+          localeRef.current === 'zh-CN'
+            ? `最多同时挂载 ${MAX_MULTI_TAB_PAGES} 个标签页`
+            : `Up to ${MAX_MULTI_TAB_PAGES} tabs per chat`,
+          t('移出部分标签后可继续添加', 'Remove a tab to attach another'),
         );
         return;
       }
-      const matchedPara = page.paragraphs.find((p) => p.index === index);
+
+      const startSeq = extractSeqRef.current;
+      setAttachingTabIds((prev) => {
+        const next = new Set(prev);
+        next.add(tab.tabId);
+        return next;
+      });
+      if (tab.discarded) {
+        pushToast(
+          'info',
+          t('正在唤醒休眠标签页...', 'Waking sleeping tab...'),
+          tab.title || tab.url,
+        );
+      }
+
+      try {
+        const curSettings = settingsRef.current;
+        const maxChars = computeExtraTabExtractMaxChars(
+          curSettings.contextMaxChars,
+          currentTotal + 1,
+        );
+        const res = (await chrome.runtime.sendMessage({
+          type: 'ZEPHYR_EXTRACT_TAB',
+          tabId: tab.tabId,
+          maxChars,
+          preferredLang: mapSummaryLanguageToCode(curSettings.summaryLanguage),
+          wakeIfDiscarded: true,
+        })) as
+          | {
+              ok?: boolean;
+              page?: PageContext;
+              wokeDiscarded?: boolean;
+              error?: string;
+            }
+          | undefined;
+
+        if (startSeq !== extractSeqRef.current || viewingHistoryRef.current) return;
+
+        if (!res?.ok || !res.page || res.page.restricted) {
+          pushToast(
+            'error',
+            t('未能读取该标签页内容', 'Could not read tab content'),
+            res?.error || res?.page?.error || tab.title,
+          );
+          return;
+        }
+
+        const extracted = res.page;
+        const extractedNorm = normalizeComparableUrl(extracted.url);
+        const latestExtras = extraPagesRef.current;
+        const latestPrimary = pageRef.current;
+        const latestTotal =
+          (latestPrimary && !latestPrimary.restricted ? 1 : 0) + latestExtras.length;
+        if (latestTotal >= MAX_MULTI_TAB_PAGES) return;
+        if (
+          latestExtras.some(
+            (p) => p.tabId === extracted.tabId || normalizeComparableUrl(p.url) === extractedNorm,
+          )
+        ) {
+          return;
+        }
+
+        if (!multiTabSessionKeyRef.current) {
+          multiTabSessionKeyRef.current = makeMultiTabSessionKey();
+          activeSessionKeyRef.current = multiTabSessionKeyRef.current;
+        }
+        const nextExtras = [...latestExtras, extracted];
+        setExtraPages(nextExtras);
+        extraPagesRef.current = nextExtras;
+
+        // Refresh cached tab summary's discarded flag after waking
+        if (res.wokeDiscarded) {
+          setAvailableTabs((prev) =>
+            prev.map((item) =>
+              item.tabId === tab.tabId
+                ? { ...item, discarded: false, title: extracted.title || item.title }
+                : item,
+            ),
+          );
+        }
+
+        if (messagesRef.current.length > 0) {
+          persistCurrentSession(
+            messagesRef.current,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            nextExtras,
+          );
+        }
+
+        pushToast(
+          'success',
+          res.wokeDiscarded
+            ? t('已唤醒并加入标签页', 'Woke & attached tab')
+            : t('已加入多标签对话', 'Tab attached to chat'),
+          extracted.title || extracted.url,
+        );
+      } catch (err) {
+        if (startSeq !== extractSeqRef.current) return;
+        pushToast(
+          'error',
+          t('读取标签页失败', 'Failed to read tab'),
+          err instanceof Error ? err.message : String(err),
+        );
+      } finally {
+        setAttachingTabIds((prev) => {
+          if (!prev.has(tab.tabId)) return prev;
+          const next = new Set(prev);
+          next.delete(tab.tabId);
+          return next;
+        });
+      }
+    },
+    [handleRemoveExtraPage, persistCurrentSession, pushToast, t],
+  );
+
+  const handleAddPendingTabToChat = useCallback(() => {
+    if (!pendingTab) return;
+    const summary: BrowserTabSummary = {
+      tabId: pendingTab.tabId,
+      url: pendingTab.url,
+      title: pendingTab.title,
+      favIconUrl: pendingTab.favIconUrl,
+      active: true,
+      discarded: false,
+    };
+    setPendingTab(null);
+    void handleToggleAttachTab(summary);
+  }, [handleToggleAttachTab, pendingTab]);
+
+  const handleCiteClick = useCallback(
+    async (index: number, snippet?: string, sourceIndex?: number) => {
+      const sources = buildSessionSourcePages(pageRef.current, extraPagesRef.current);
+      const isCrossSource = typeof sourceIndex === 'number' && sourceIndex > 0 && sources.length > 1;
+      const targetPage = isCrossSource
+        ? sources[sourceIndex - 1]
+        : pageRef.current && !pageRef.current.restricted
+          ? pageRef.current
+          : sources[0] ?? pageRef.current;
+
+      if (viewingHistoryRef.current || !targetPage || targetPage.tabId < 0) {
+        pushToast(
+          'info',
+          t('历史模式无法高亮原文段落', 'Cannot highlight paragraph in history view'),
+          isCrossSource || extraPagesRef.current.length > 0
+            ? t('点击顶部对应标签芯片上的外链图标可打开原网页', 'Click the link icon on the tab chip above to open the page')
+            : t('点击顶部「打开原网页」可回到页面定位', 'Click "Open page" above to jump to the source'),
+        );
+        return;
+      }
+
+      const matchedPara = targetPage.paragraphs.find((p) => p.index === index);
       const seekTime = typeof matchedPara?.startTime === 'number' ? matchedPara.startTime : undefined;
+      const needSwitchTab =
+        (isCrossSource || extraPagesRef.current.length > 0) &&
+        (liveTabRef.current?.tabId !== targetPage.tabId || targetPage.tabId !== pageRef.current?.tabId);
+
       const res = (await chrome.runtime
         .sendMessage({
-          type: 'ZEPHYR_HIGHLIGHT_PARAGRAPH',
-          tabId: page.tabId,
+          type: needSwitchTab ? 'ZEPHYR_SWITCH_AND_HIGHLIGHT' : 'ZEPHYR_HIGHLIGHT_PARAGRAPH',
+          tabId: targetPage.tabId,
           index,
           snippet,
           seekTime,
           postNumber: matchedPara?.postNumber,
           postId: matchedPara?.postId,
-          pageUrl: page.url,
+          pageUrl: targetPage.url,
         })
-        .catch(() => ({ ok: false }))) as { ok?: boolean; superseded?: boolean };
+        .catch(() => ({ ok: false }))) as {
+        ok?: boolean;
+        superseded?: boolean;
+        tabClosed?: boolean;
+      };
       if (!res?.ok && !res?.superseded) {
+        if (res?.tabClosed) {
+          pushToast(
+            'info',
+            t('来源标签页已关闭', 'Source tab is closed'),
+            targetPage.title || targetPage.url,
+          );
+          return;
+        }
         pushToast(
           'info',
           seekTime !== undefined
             ? localeRef.current === 'zh-CN'
               ? `未能跳转至 ${formatTimestamp(seekTime)}`
               : `Could not seek to ${formatTimestamp(seekTime)}`
-            : localeRef.current === 'zh-CN'
-              ? `未能定位到第 [${index}] 段`
-              : `Could not locate paragraph [${index}]`,
+            : isCrossSource
+              ? localeRef.current === 'zh-CN'
+                ? `未能定位到 [${sourceIndex}-${index}]`
+                : `Could not locate [${sourceIndex}-${index}]`
+              : localeRef.current === 'zh-CN'
+                ? `未能定位到第 [${index}] 段`
+                : `Could not locate paragraph [${index}]`,
           t('原网页标签可能已切换或刷新', 'The original tab may have navigated or reloaded'),
         );
       }
@@ -1407,8 +1772,13 @@ export default function App() {
       if (!viewingHistoryRef.current && activeSessionKeyRef.current === item.key && messagesRef.current.length > 0) {
         return;
       }
-      // If the selected record matches the current live browser tab, switch back to live mode seamlessly
-      if (liveTabRef.current?.url && makeSessionKey(liveTabRef.current.url) === item.key) {
+      // If the selected record matches the current live browser tab (and is not a multi-tab record), switch back to live mode seamlessly
+      if (
+        !item.isMultiTab &&
+        !isMultiTabSessionKey(item.key) &&
+        liveTabRef.current?.url &&
+        makeSessionKey(liveTabRef.current.url) === item.key
+      ) {
         flushAbortedSessionBeforeSwitch();
         extractAndSyncTab({ tabId: liveTabRef.current.tabId ?? pinnedTabId, forceSummarize: false });
         return;
@@ -1442,6 +1812,10 @@ export default function App() {
             contentType: item.contentType,
           };
 
+      const archivedExtras: PageContext[] = Array.isArray(session.extraContexts)
+        ? session.extraContexts.map((ex) => ({ ...ex, tabId: -1 }))
+        : [];
+
       const nextHistoryState: ViewingHistoryState = {
         key: session.key,
         url: session.url || item.url,
@@ -1449,14 +1823,19 @@ export default function App() {
         contextStripped: session.contextStripped,
       };
       activeSessionKeyRef.current = session.key;
+      multiTabSessionKeyRef.current = isMultiTabSessionKey(session.key) ? session.key : null;
       setViewingHistory(nextHistoryState);
       viewingHistoryRef.current = nextHistoryState;
       setPendingTab(null);
       setPendingProtocolSwitch(null);
       setPageContext(archivedPage);
       pageRef.current = archivedPage;
+      setExtraPages(archivedExtras);
+      extraPagesRef.current = archivedExtras;
       setMessages(session.messages);
-      setParamsOverride(session.paramsOverride || {});
+      const nextOverride = session.paramsOverride || {};
+      setParamsOverride(nextOverride);
+      paramsOverrideRef.current = nextOverride;
       const cachedProto = session.sessionProtocol ?? null;
       setSessionProtocol(cachedProto);
       sessionProtocolRef.current = cachedProto;
@@ -1482,6 +1861,9 @@ export default function App() {
         abortActiveStream({ skipPersist: true });
         cancelPendingPersist();
         setMessages([]);
+        setExtraPages([]);
+        extraPagesRef.current = [];
+        multiTabSessionKeyRef.current = null;
         setSessionProtocol(null);
         sessionProtocolRef.current = null;
         sessionOverrideSystemRef.current = undefined;
@@ -1500,6 +1882,9 @@ export default function App() {
     abortActiveStream({ skipPersist: true });
     cancelPendingPersist();
     setMessages([]);
+    setExtraPages([]);
+    extraPagesRef.current = [];
+    multiTabSessionKeyRef.current = null;
     setSessionProtocol(null);
     sessionProtocolRef.current = null;
     sessionOverrideSystemRef.current = undefined;
@@ -1549,6 +1934,9 @@ export default function App() {
     abortActiveStream({ skipPersist: true });
     cancelPendingPersist();
     setMessages([]);
+    setExtraPages([]);
+    extraPagesRef.current = [];
+    multiTabSessionKeyRef.current = null;
     setSessionProtocol(null);
     sessionProtocolRef.current = null;
     sessionOverrideSystemRef.current = undefined;
@@ -1558,6 +1946,9 @@ export default function App() {
     setPendingProtocolSwitch(null);
     if (activeSessionKeyRef.current) {
       deleteSession(activeSessionKeyRef.current).catch(() => {});
+    }
+    if (pageRef.current?.url) {
+      activeSessionKeyRef.current = makeSessionKey(pageRef.current.url);
     }
     pushToast('info', t('已开启新对话', 'Started a new chat'));
   };
@@ -1648,12 +2039,18 @@ export default function App() {
     abortActiveStream({ skipPersist: true });
     cancelPendingPersist();
     setMessages([]);
+    setExtraPages([]);
+    extraPagesRef.current = [];
+    multiTabSessionKeyRef.current = null;
     setSessionProtocol(null);
     sessionProtocolRef.current = null;
     sessionOverrideSystemRef.current = undefined;
     sessionEmbeddedContentRef.current = false;
     if (activeSessionKeyRef.current) {
       deleteSession(activeSessionKeyRef.current).catch(() => {});
+    }
+    if (pageRef.current?.url) {
+      activeSessionKeyRef.current = makeSessionKey(pageRef.current.url);
     }
 
     const cleanedOverride = resetModelScopedOverrides(paramsOverrideRef.current);
@@ -2245,7 +2642,25 @@ export default function App() {
     [hasActiveRequest, runChatTurn],
   );
 
-  const pageParagraphs = useMemo(() => pageContext?.paragraphs || [], [pageContext]);
+  const sessionSources = useMemo(
+    () => buildSessionSourcePages(pageContext, extraPages),
+    [pageContext, extraPages],
+  );
+  const pageParagraphs = useMemo(
+    () =>
+      pageContext && !pageContext.restricted
+        ? pageContext.paragraphs
+        : sessionSources[0]?.paragraphs || [],
+    [pageContext, sessionSources],
+  );
+  const isMultiTabSession = extraPages.length > 0 && sessionSources.length > 1;
+  const hasAnyReadableContext = useMemo(
+    () =>
+      sessionSources.some(
+        (s) => s.charCount > 0 || (s.images && s.images.length > 0),
+      ),
+    [sessionSources],
+  );
 
   const profileConfigured = isProfileConfigured(activeProfile);
   const defaultSummaryDisplay = localizePromptDisplay(defaultSummaryPrompt, resolvedLocale);
@@ -2260,6 +2675,17 @@ export default function App() {
   );
   const activeWebSearchEnabled =
     paramsOverride.webSearchEnabled ?? settings.webSearch.enabled;
+  const showStartPage = settingsLoaded && messages.length === 0;
+  const showPageIntro = showStartPage && profileConfigured && hasAnyReadableContext;
+  const introExcerpt = useMemo(
+    () =>
+      pageParagraphs
+        .slice(0, 4)
+        .map((p) => p.text)
+        .join(' ')
+        .slice(0, 360),
+    [pageParagraphs],
+  );
 
   if (embedBlocked) {
     return null;
@@ -2276,12 +2702,24 @@ export default function App() {
       {/* Unified Top Bar (Webpage Context + Utility Actions) */}
       <ContextCard
         page={pageContext}
+        extraPages={extraPages}
+        previewRequest={previewSourceRequest}
+        usageRequest={usageRequest}
+        usageRef={contextUsageRef}
+        activeProfile={activeProfile}
+        maxOutputTokens={paramsOverride.maxTokens ?? activeProfile.maxTokens}
+        hideTitle={showPageIntro}
         extracting={extracting}
         hasMessages={messages.length > 0}
         pendingTab={pendingTab}
         historyBanner={viewingHistory}
         onRefresh={() =>
-          extractAndSyncTab({ tabId: pinnedTabId, ignoreCache: true, forceSummarize: false })
+          extractAndSyncTab({
+            tabId: pinnedTabId,
+            ignoreCache: true,
+            forceSummarize: false,
+            preserveExtraPages: true,
+          })
         }
         onClearChat={handleClearChat}
         onOpenHistory={() => {
@@ -2301,6 +2739,8 @@ export default function App() {
             ? () => handleOpenOriginalUrl(viewingHistory.url)
             : undefined
         }
+        onOpenSourceUrl={handleOpenOriginalUrl}
+        onAddPendingTabToChat={handleAddPendingTabToChat}
         onSwitchToPendingTab={(autoSum) => {
           if (!pendingTab) return;
           flushAbortedSessionBeforeSwitch();
@@ -2317,38 +2757,29 @@ export default function App() {
       />
 
       {missingHostPermission && (
-        <div
-          className="shrink-0 px-4 py-2 border-b flex items-center justify-between gap-2.5 text-[12px]"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-subtle)',
-            color: 'var(--text-secondary)',
-          }}
-        >
-          <span className="leading-snug">
-            {t(
-              'Firefox 尚未授予网页访问权限，授权后才能自动提取正文与请求 AI 接口。',
-              'Firefox has not granted site access yet. Grant permission to read pages and call AI APIs.',
-            )}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              requestAllUrlsHostPermission().then((granted) => {
-                if (granted) {
-                  setMissingHostPermission(false);
-                  extractAndSyncTab({ tabId: pinnedTabId, ignoreCache: true, forceSummarize: false });
-                }
-              });
-            }}
-            className="fm-pressable shrink-0 px-2.5 py-1 rounded-[7px] text-[11.5px] font-medium cursor-pointer"
-            style={{
-              backgroundColor: 'var(--btn-primary-bg)',
-              color: 'var(--btn-primary-fg)',
-            }}
-          >
-            {t('一键授权', 'Grant access')}
-          </button>
+        <div className="shrink-0 px-3 pb-2">
+          <div className="ui-note">
+            <span className="flex-1">
+              {t(
+                'Firefox 还没有允许访问网页，授权后才能读取正文和请求 AI 接口。',
+                'Firefox has not granted site access yet. It is needed to read pages and call AI APIs.',
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                requestAllUrlsHostPermission().then((granted) => {
+                  if (granted) {
+                    setMissingHostPermission(false);
+                    extractAndSyncTab({ tabId: pinnedTabId, ignoreCache: true, forceSummarize: false });
+                  }
+                });
+              }}
+              className="ui-link"
+            >
+              {t('授权', 'Grant access')}
+            </button>
+          </div>
         </div>
       )}
 
@@ -2356,141 +2787,98 @@ export default function App() {
       <div className="relative flex-1 min-h-0 flex flex-col">
         <main
           ref={scrollContainerRef}
-          className={`flex-1 overflow-y-auto px-5 ${
-            settingsLoaded && messages.length === 0 ? 'py-6 flex flex-col' : 'pt-4 pb-12'
+          className={`flex-1 overflow-y-auto px-5 pt-4 ${
+            showStartPage ? 'pb-3 flex flex-col' : 'pb-14'
           }`}
         >
-        <div
-          className={`w-full ${
-            settingsLoaded && messages.length === 0 ? 'flex-1 flex flex-col' : 'space-y-6'
-          }`}
-        >
-        {settingsLoaded && messages.length === 0 ? (
+        <div className={`ui-col ${showStartPage ? 'flex-1 flex flex-col' : 'space-y-6'}`}>
+        {showStartPage ? (
           <m.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0, transition: SPRING_SNAPPY }}
-            className="flex-1 w-full flex flex-col items-center justify-center"
+            className="flex-1 w-full flex flex-col"
           >
             {!profileConfigured ? (
-              <div
-                className="w-full max-w-[400px] rounded-[12px] border p-3.5 space-y-2.5"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-strong)',
-                }}
-              >
-                <div className="flex items-center gap-2">
-                  <KeyRound strokeWidth={1.85} className="w-[18px] h-[18px]" style={{ color: 'var(--text-primary)' }} />
-                  <span className="text-[13.5px] font-semibold">
-                    {t('配置你的 AI 模型', 'Configure Your AI Model')}
-                  </span>
-                </div>
-                <p
-                  className="text-[12px] leading-relaxed"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
+              <div className="mt-auto pb-2">
+                <FeatherMark className="w-[34px] h-[34px]" />
+                <h2 className="mt-3.5 mb-1.5 text-[17px] font-semibold">
+                  {t('先连接一个模型', 'Connect a model first')}
+                </h2>
+                <p className="leading-[1.7]" style={{ color: 'var(--text-muted)' }}>
                   {t(
-                    '支持 OpenAI（及兼容网关/Ollama）、Anthropic 与 Google Gemini 协议，API Key 仅保存在本地浏览器。',
-                    'Supports OpenAI (and compatible gateways / Ollama), Anthropic & Google Gemini. API keys stay locally in your browser.',
+                    '支持 OpenAI 及兼容接口、Anthropic 和 Gemini。API Key 只保存在这台电脑的浏览器里。',
+                    'Works with OpenAI and compatible APIs, Anthropic and Gemini. API keys stay in this browser.',
                   )}
                 </p>
+
                 {emptyMagpieProbe?.ok && (
-                  <div
-                    className="rounded-[10px] border p-2.5 space-y-2"
-                    style={{
-                      backgroundColor: 'var(--bg-subtle)',
-                      borderColor: 'var(--accent-border)',
-                    }}
-                  >
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-1.5 flex-wrap text-[12px] font-semibold">
+                  <>
+                    <div className="ui-group mt-4 mb-3">
+                      <div className="ui-row">
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium">
+                            {t('发现本机的 Magpie', 'Magpie is running on this computer')}
+                          </div>
+                          <div className="ui-sub font-mono-tabular truncate">
+                            {[
+                              emptyMagpieProbe.origin.replace(/^https?:\/\//, ''),
+                              emptyMagpieProbe.version && `v${emptyMagpieProbe.version}`,
+                              emptyMagpieProbe.modelCount
+                                ? t(
+                                    `${emptyMagpieProbe.modelCount} 个模型`,
+                                    `${emptyMagpieProbe.modelCount} models`,
+                                  )
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        </div>
                         <span
                           className="w-2 h-2 rounded-full shrink-0"
                           style={{ backgroundColor: 'var(--success)' }}
                         />
-                        <span>{t('发现本地 Magpie，支持一键配置', 'Local Magpie Detected')}</span>
-                        {emptyMagpieProbe.version && (
-                          <span
-                            className="font-mono-tabular text-[10.5px] font-normal"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            v{emptyMagpieProbe.version}
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className="text-[11px] font-mono-tabular pl-3.5"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        {emptyMagpieProbe.origin.replace(/^https?:\/\//, '')}
-                        {typeof emptyMagpieProbe.modelCount === 'number' &&
-                        emptyMagpieProbe.modelCount > 0
-                          ? isZh
-                            ? ` · 已就绪 ${emptyMagpieProbe.modelCount} 个模型`
-                            : ` · ${emptyMagpieProbe.modelCount} models ready`
-                          : ''}
                       </div>
                     </div>
                     <button
                       type="button"
                       disabled={connectingEmptyMagpie}
                       onClick={() => handleQuickConnectMagpie()}
-                      className="fm-pressable w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-[9px] text-[12.5px] font-medium cursor-pointer hover:opacity-90 disabled:opacity-55"
-                      style={{
-                        backgroundColor: 'var(--btn-primary-bg)',
-                        color: 'var(--btn-primary-fg)',
-                      }}
+                      className="ui-btn ui-btn-pri ui-btn-lg fm-pressable w-full mb-2.5"
                     >
-                      <Plug strokeWidth={1.9} className="w-3.5 h-3.5" />
-                      <span>
-                        {connectingEmptyMagpie
-                          ? t('连接中...', 'Connecting...')
-                          : t('一键配置本地 Magpie（免填 Key）', 'One-Click Connect Magpie (No Key)')}
-                      </span>
+                      {connectingEmptyMagpie
+                        ? t('连接中', 'Connecting')
+                        : t('连接 Magpie，免填 Key', 'Connect Magpie, no key needed')}
                     </button>
-                  </div>
+                  </>
                 )}
+
                 <button
                   type="button"
                   onClick={() => {
                     setSettingsTab('providers');
                     setSettingsOpen(true);
                   }}
-                  className={`fm-pressable w-full py-2 rounded-[9px] text-[12.5px] font-medium cursor-pointer ${
-                    emptyMagpieProbe?.ok
-                      ? 'border hover:bg-[var(--bg-subtle)]'
-                      : 'hover:opacity-90'
+                  className={`ui-btn ui-btn-lg fm-pressable w-full ${
+                    emptyMagpieProbe?.ok ? '' : 'ui-btn-pri mt-4'
                   }`}
-                  style={
-                    emptyMagpieProbe?.ok
-                      ? {
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-strong)',
-                          color: 'var(--text-primary)',
-                        }
-                      : {
-                          backgroundColor: 'var(--btn-primary-bg)',
-                          color: 'var(--btn-primary-fg)',
-                        }
-                  }
                 >
-                  {t('前往配置协议与 API Key', 'Configure Provider & API Key')}
+                  {t('填写自己的 API Key', 'Use my own API key')}
                 </button>
+
                 {!emptyMagpieProbe?.ok && !hasAnyMagpieProfile && (
-                  <div className="pt-0.5 space-y-1.5">
+                  <div className="mt-3 space-y-2.5">
                     <button
                       type="button"
                       onClick={() => setShowEmptyMagpiePort((v) => !v)}
-                      className="w-full text-center text-[11.5px] hover:underline cursor-pointer"
+                      aria-expanded={showEmptyMagpiePort}
+                      className="ui-link !whitespace-normal text-left"
                       style={{ color: 'var(--text-muted)' }}
                     >
-                      {t(
-                        '已运行 Magpie 但修改过端口？指定端口一键连接',
-                        'Running Magpie on a custom port? Connect by port',
-                      )}
+                      {t('Magpie 用了别的端口？按端口连接', 'Magpie on another port? Connect by port')}
                     </button>
                     {showEmptyMagpiePort && (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2">
                         <input
                           type="text"
                           value={emptyMagpiePortInput}
@@ -2502,143 +2890,149 @@ export default function App() {
                             }
                           }}
                           placeholder={t('端口，如 8765', 'Port, e.g. 8765')}
-                          className="min-w-0 flex-1 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-mono-tabular outline-none focus:border-[var(--accent-border)]"
-                          style={{
-                            backgroundColor: 'var(--bg-canvas)',
-                            borderColor: 'var(--border-subtle)',
-                          }}
+                          aria-label={t('Magpie 端口', 'Magpie port')}
+                          className="ui-input"
                         />
                         <button
                           type="button"
                           disabled={connectingEmptyMagpie}
                           onClick={() => handleQuickConnectMagpie(emptyMagpiePortInput || '3425')}
-                          className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[12px] font-medium shrink-0 hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-55"
-                          style={{
-                            borderColor: 'var(--border-strong)',
-                            color: 'var(--text-primary)',
-                          }}
+                          className="ui-btn fm-pressable shrink-0 !h-10"
                         >
-                          <Plug strokeWidth={1.85} className="w-3.5 h-3.5" />
-                          <span>{connectingEmptyMagpie ? t('探测中...', 'Probing...') : t('连接', 'Connect')}</span>
+                          {connectingEmptyMagpie ? t('连接中', 'Connecting') : t('连接', 'Connect')}
                         </button>
                       </div>
                     )}
                   </div>
                 )}
               </div>
-            ) : !pageContext?.restricted &&
-              pageContext &&
-              (pageContext.charCount > 0 || (pageContext.images && pageContext.images.length > 0)) ? (
-              <div className="flex flex-col items-center text-center gap-2.5 px-4">
-                <div className="flex items-center gap-2 flex-wrap justify-center">
-                  <button
-                    type="button"
-                    disabled={extracting}
-                    onClick={() => runPromptTemplate(defaultSummaryPrompt)}
-                    className="fm-pressable inline-flex items-center gap-2 px-4 py-2 rounded-[9px] text-[13px] font-medium cursor-pointer hover:opacity-90 disabled:opacity-50"
-                    style={{
-                      backgroundColor: 'var(--btn-primary-bg)',
-                      color: 'var(--btn-primary-fg)',
-                    }}
-                  >
-                    <Sparkles strokeWidth={1.85} className="w-4 h-4" />
-                    <span>
-                      {isVideoWithoutCaptions
-                        ? t('按视频简介总结', 'Summarize description')
-                        : defaultSummaryDisplay.name}
-                    </span>
-                  </button>
-                  {isVideoWithoutCaptions && (
+            ) : hasAnyReadableContext ? (
+              <>
+                <h1 className="text-[23px] leading-[1.42] font-semibold tracking-[-0.01em] break-words line-clamp-4">
+                  {isMultiTabSession
+                    ? t(`${sessionSources.length} 个标签页`, `${sessionSources.length} tabs`)
+                    : pageContext?.title || sessionSources[0]?.title}
+                </h1>
+                {isMultiTabSession ? (
+                  <ul className="mt-3 space-y-1.5" style={{ color: 'var(--text-muted)' }}>
+                    {sessionSources.map((src, idx) => (
+                      <li key={`${src.url}-${idx}`} className="flex gap-2.5">
+                        <span className="font-mono-tabular shrink-0">{idx + 1}</span>
+                        <span className="truncate">{src.title || src.url}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <>
+                    {pageContext && !pageContext.restricted && (
+                      <div
+                        className="mt-2 text-[13px] font-mono-tabular"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {describePage(pageContext, isZh)}
+                      </div>
+                    )}
+                    {introExcerpt && (
+                      <p
+                        className="mt-4 max-h-[150px] overflow-hidden leading-[1.75] break-words"
+                        style={{
+                          color: 'var(--text-muted)',
+                          maskImage: 'linear-gradient(#000 20%, transparent)',
+                        }}
+                      >
+                        {introExcerpt}
+                      </p>
+                    )}
+                  </>
+                )}
+
+                <div className="mt-auto pt-6">
+                  <div className="flex gap-2.5">
                     <button
                       type="button"
                       disabled={extracting}
-                      onClick={() => extractAndSyncTab({ ignoreCache: true, forceSummarize: false })}
-                      className="fm-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-[9px] border text-[12.5px] font-medium cursor-pointer hover:bg-[var(--bg-subtle)] disabled:opacity-50"
-                      style={{
-                        borderColor: 'var(--border-strong)',
-                        color: 'var(--text-primary)',
-                      }}
+                      onClick={() => runPromptTemplate(defaultSummaryPrompt)}
+                      className="ui-btn ui-btn-pri ui-btn-lg fm-pressable flex-1 min-w-0"
                     >
-                      <RefreshCw strokeWidth={1.85} className="w-3.5 h-3.5" />
-                      <span>{t('重试字幕', 'Retry captions')}</span>
+                      <span className="truncate">
+                        {isMultiTabSession
+                          ? t(
+                              `一起总结 ${sessionSources.length} 个标签页`,
+                              `Summarize ${sessionSources.length} tabs`,
+                            )
+                          : isVideoWithoutCaptions
+                            ? t('按视频简介总结', 'Summarize the description')
+                            : defaultSummaryPrompt.id === BUILTIN_PROMPTS[0].id
+                              ? t('总结此页', 'Summarize this page')
+                              : defaultSummaryDisplay.name}
+                      </span>
                     </button>
-                  )}
+                    {isVideoWithoutCaptions && !isMultiTabSession && (
+                      <button
+                        type="button"
+                        disabled={extracting}
+                        onClick={() => extractAndSyncTab({ ignoreCache: true, forceSummarize: false })}
+                        className="ui-btn ui-btn-lg fm-pressable"
+                      >
+                        {t('重试字幕', 'Retry captions')}
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-2.5">
+                    {allPrompts
+                      .filter((tpl) => tpl.id !== defaultSummaryPrompt.id)
+                      .slice(0, 3)
+                      .map((tpl) => {
+                        const display = localizePromptDisplay(tpl, resolvedLocale);
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            disabled={extracting}
+                            onClick={() => runPromptTemplate(tpl)}
+                            className="w-full flex items-center gap-2.5 min-h-[42px] text-left cursor-pointer border-t first:border-t-0 disabled:opacity-50"
+                            style={{ borderColor: 'var(--border-subtle)' }}
+                          >
+                            <span className="shrink-0">{display.name}</span>
+                            <span className="ui-sub flex-1 min-w-0 truncate">{display.description}</span>
+                            <ChevronRight
+                              strokeWidth={1.6}
+                              className="w-4 h-4 shrink-0"
+                              style={{ color: 'var(--text-muted)' }}
+                            />
+                          </button>
+                        );
+                      })}
+                  </div>
                 </div>
-                <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                  {isZh ? (
-                    <>
-                      或直接提问，输入 <span className="font-mono-tabular">/</span> 调用自定义提示词
-                    </>
-                  ) : (
-                    <>
-                      Or ask directly, type <span className="font-mono-tabular">/</span> for prompt templates
-                    </>
-                  )}
-                </span>
-              </div>
-            ) : pageContext?.restricted ? (
-              <div className="flex flex-col items-center text-center gap-2.5 px-5 max-w-[340px]">
-                <span
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[12px] font-medium"
-                  style={{
-                    backgroundColor: 'var(--warning-soft)',
-                    borderColor: 'var(--warning-border)',
-                    color: 'var(--warning)',
-                  }}
-                >
-                  <Lock strokeWidth={1.9} className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {t('受限页面 · 无法自动读取正文', 'Restricted page · Cannot read content')}
-                  </span>
-                </span>
-                <p
-                  className="text-[12px] leading-relaxed"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  {isZh ? (
-                    <>
-                      可直接粘贴文本提问，或输入 <span className="font-mono-tabular">/</span> 选择提示词模板
-                    </>
-                  ) : (
-                    <>
-                      Paste text directly to ask, or type <span className="font-mono-tabular">/</span> for prompts
-                    </>
+              </>
+            ) : extracting ? null : (
+              <div className="mt-auto pb-2">
+                <FeatherMark className="w-[34px] h-[34px]" />
+                <h2 className="mt-3.5 mb-1.5 text-[17px] font-semibold">
+                  {pageContext?.restricted
+                    ? t('浏览器不允许读取这个页面', 'The browser does not allow reading this page')
+                    : pageContext
+                      ? t('没有读到正文', 'No text found on this page')
+                      : t('还没有打开网页', 'No page is open')}
+                </h2>
+                <p className="leading-[1.7]" style={{ color: 'var(--text-muted)' }}>
+                  {t(
+                    '可以粘贴文字来提问，或输入 @ 引用其他标签页。',
+                    'Paste text to ask about it, or type @ to add other tabs.',
                   )}
                 </p>
-              </div>
-            ) : (
-              <div
-                className="text-center text-[12px] px-4 space-y-2.5"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {isVideoWithoutCaptions && (
-                  <div>
-                    <button
-                      type="button"
-                      disabled={extracting}
-                      onClick={() => extractAndSyncTab({ ignoreCache: true, forceSummarize: false })}
-                      className="fm-pressable inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[9px] border text-[12.5px] font-medium cursor-pointer hover:bg-[var(--bg-subtle)] disabled:opacity-50"
-                      style={{
-                        borderColor: 'var(--border-strong)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      <RefreshCw strokeWidth={1.85} className="w-3.5 h-3.5" />
-                      <span>{t('重新获取视频字幕', 'Retry video captions')}</span>
-                    </button>
-                  </div>
+                {pageContext && !pageContext.restricted && (
+                  <button
+                    type="button"
+                    onClick={() => extractAndSyncTab({ ignoreCache: true, forceSummarize: false })}
+                    className="ui-btn fm-pressable mt-4"
+                  >
+                    {isVideoWithoutCaptions
+                      ? t('重试字幕', 'Retry captions')
+                      : t('重新读取', 'Read again')}
+                  </button>
                 )}
-                <div>
-                  {isZh ? (
-                    <>
-                      可直接粘贴文本提问，或输入 <span className="font-mono-tabular">/</span> 选择提示词模板
-                    </>
-                  ) : (
-                    <>
-                      Paste text directly to ask, or type <span className="font-mono-tabular">/</span> for prompts
-                    </>
-                  )}
-                </div>
               </div>
             )}
           </m.div>
@@ -2648,15 +3042,16 @@ export default function App() {
               key={msg.id}
               message={msg}
               isFirstMessage={idx === 0}
-              isVideo={isVideoPage}
+              isVideo={isVideoPage && !isMultiTabSession}
               videoKeyframesEnabled={settings.videoKeyframesEnabled}
               tabId={viewingHistory ? undefined : pageContext?.tabId}
-              videoMeta={pageContext?.video}
+              videoMeta={isMultiTabSession ? undefined : pageContext?.video}
               paragraphs={pageParagraphs}
+              sources={isMultiTabSession ? sessionSources : undefined}
               showThinkingTrace={settings.showThinkingTrace}
               onCiteClick={handleCiteClick}
-              onSeekVideo={isVideoPage ? handleSeekVideo : undefined}
-              onSeekVideoCapture={isVideoPage ? handleSeekVideoCapture : undefined}
+              onSeekVideo={isVideoPage && !isMultiTabSession ? handleSeekVideo : undefined}
+              onSeekVideoCapture={isVideoPage && !isMultiTabSession ? handleSeekVideoCapture : undefined}
               onFollowUpClick={handleFollowUpClick}
               onRegenerate={handleRegenerate}
               onCopy={handleCopyText}
@@ -2688,18 +3083,17 @@ export default function App() {
                     ? t('回到底部', 'Scroll to bottom')
                     : t('回到顶部', 'Scroll to top')
                 }
-                className="pointer-events-auto fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-full border cursor-pointer hover:bg-[var(--bg-subtle)]"
+                className="pointer-events-auto fm-pressable inline-flex items-center justify-center w-[34px] h-[34px] rounded-full cursor-pointer"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-strong)',
-                  color: 'var(--text-primary)',
+                  color: 'var(--text-muted)',
                   boxShadow: 'var(--shadow-popover)',
                 }}
               >
                 {scrollNavDirection === 'bottom' ? (
-                  <ArrowDown strokeWidth={1.9} className="w-4 h-4" />
+                  <ArrowDown strokeWidth={1.6} className="w-[17px] h-[17px]" />
                 ) : (
-                  <ArrowUp strokeWidth={1.9} className="w-4 h-4" />
+                  <ArrowUp strokeWidth={1.6} className="w-[17px] h-[17px]" />
                 )}
               </m.button>
             )}
@@ -2712,9 +3106,23 @@ export default function App() {
         profiles={settings.profiles}
         activeProfile={activeProfile}
         allPrompts={allPrompts}
-        activePrompt={activePrompt}
         globalSystemPrompt={settings.globalSystemPrompt}
         pageContext={pageContext}
+        extraPages={extraPages}
+        availableTabs={availableTabs}
+        loadingTabs={loadingTabs}
+        attachingTabIds={attachingTabIds}
+        multiTabEnabled={!viewingHistory}
+        onRequestTabs={handleRequestWindowTabs}
+        onToggleAttachTab={handleToggleAttachTab}
+        onRemoveExtraPage={handleRemoveExtraPage}
+        onOpenSourceUrl={handleOpenOriginalUrl}
+        onPreviewSource={(sourceIdx) =>
+          setPreviewSourceRequest((prev) => ({
+            sourceIdx,
+            nonce: (prev?.nonce ?? 0) + 1,
+          }))
+        }
         messages={messages}
         conversationProtocol={conversationProtocol}
         pendingProtocolSwitch={pendingProtocolSwitch}
@@ -2730,32 +3138,19 @@ export default function App() {
         disabled={extracting}
         refreshingProfileId={refreshingProfileId}
         placeholder={
-          viewingHistory
-            ? viewingHistory.contextStripped
-              ? t(
-                  '基于历史对话继续追问，或打开原网页重新载入正文...',
-                  'Ask follow-ups on this saved chat, or open the page to reload full text...',
-                )
-              : t(
-                  '针对此历史记录继续提问，或输入 / 选择提示词...',
-                  'Continue asking about this history record, or type / for prompts...',
-                )
-            : pageContext?.restricted
-              ? t(
-                  '当前为受限页面，可直接粘贴文本提问，或输入 / 选择提示词...',
-                  'Restricted page — paste text to ask, or type / for prompts...',
-                )
-              : isVideoPage
-                ? t(
-                    '针对当前视频继续提问，或输入 / 选择提示词...',
-                    'Ask about this video, or type / to choose a prompt...',
-                  )
-                : t(
-                    '针对当前网页继续提问，或输入 / 选择提示词...',
-                    'Ask about this page, or type / to choose a prompt...',
-                  )
+          messages.length > 0
+            ? t('继续提问', 'Ask a follow-up')
+            : hasAnyReadableContext
+              ? isMultiTabSession
+                ? t('问问这几个网页，/ 选提示词', 'Ask about these pages, / for prompts')
+                : isVideoPage
+                  ? t('问问这个视频，/ 选提示词，@ 引用标签页', 'Ask about this video, / prompts, @ tabs')
+                  : t('问问这个网页，/ 选提示词，@ 引用标签页', 'Ask about this page, / prompts, @ tabs')
+              : t('粘贴文字来提问', 'Paste text to ask')
         }
         inputRef={inputRef}
+        usageRef={contextUsageRef}
+        onShowUsage={() => setUsageRequest((n) => n + 1)}
         onSelectModel={handleSelectModel}
         onConfirmProtocolSwitch={handleConfirmProtocolSwitch}
         onCancelProtocolSwitch={() => setPendingProtocolSwitch(null)}
@@ -2770,37 +3165,38 @@ export default function App() {
             setParamsOverride(restOverride);
             persistCurrentSession(messagesRef.current, undefined, restOverride);
           }
-          pushToast(
-            'info',
-            nextVal
-              ? t('已开启智能视图（Intelligent UI）', 'Intelligent UI enabled')
-              : t('已切换为纯文本模式', 'Switched to plain Markdown mode'),
-          );
         }}
         onToggleThinking={() => {
-          const cur = paramsOverride.thinkingEnabled ?? activeProfile.thinkingEnabled;
+          const curSettings = settingsRef.current;
+          const curProfile =
+            curSettings.profiles.find((p) => p.id === curSettings.activeProfileId) ||
+            curSettings.profiles[0];
+          const cur = paramsOverrideRef.current.thinkingEnabled ?? curProfile.thinkingEnabled;
           const nextVal = !cur;
-          const nextOverride = { ...paramsOverride, thinkingEnabled: nextVal };
-          setParamsOverride(nextOverride);
-          persistCurrentSession(messagesRef.current, undefined, nextOverride);
-          pushToast(
-            'info',
-            nextVal
-              ? t('已开启深度思考（Thinking）', 'Deep thinking enabled')
-              : t('已关闭深度思考', 'Deep thinking disabled'),
+          const nextProfiles = curSettings.profiles.map((p) =>
+            p.id === curProfile.id ? { ...p, thinkingEnabled: nextVal } : p,
           );
+          handleUpdateSettings({ ...curSettings, profiles: nextProfiles });
+          if (paramsOverrideRef.current.thinkingEnabled !== undefined) {
+            const { thinkingEnabled: _drop, ...restOverride } = paramsOverrideRef.current;
+            setParamsOverride(restOverride);
+            paramsOverrideRef.current = restOverride;
+            persistCurrentSession(messagesRef.current, undefined, restOverride);
+          }
         }}
         onToggleWebSearch={() => {
           const curSettings = settingsRef.current;
-          const cur = paramsOverride.webSearchEnabled ?? curSettings.webSearch.enabled;
+          const cur =
+            paramsOverrideRef.current.webSearchEnabled ?? curSettings.webSearch.enabled;
           const nextVal = !cur;
           handleUpdateSettings({
             ...curSettings,
             webSearch: { ...curSettings.webSearch, enabled: nextVal },
           });
-          if (paramsOverride.webSearchEnabled !== undefined) {
-            const { webSearchEnabled: _drop, ...restOverride } = paramsOverride;
+          if (paramsOverrideRef.current.webSearchEnabled !== undefined) {
+            const { webSearchEnabled: _drop, ...restOverride } = paramsOverrideRef.current;
             setParamsOverride(restOverride);
+            paramsOverrideRef.current = restOverride;
             persistCurrentSession(messagesRef.current, undefined, restOverride);
           }
           if (nextVal) {
@@ -2825,7 +3221,26 @@ export default function App() {
           }
         }}
         onChangeParamsOverride={(next) => {
+          // Persist thinkingEnabled directly to the active profile (consistent with the bottom toolbar button)
+          if (next.thinkingEnabled !== undefined) {
+            const curSettings = settingsRef.current;
+            const curProfile =
+              curSettings.profiles.find((p) => p.id === curSettings.activeProfileId) ||
+              curSettings.profiles[0];
+            if (curProfile.thinkingEnabled !== next.thinkingEnabled) {
+              const nextProfiles = curSettings.profiles.map((p) =>
+                p.id === curProfile.id ? { ...p, thinkingEnabled: next.thinkingEnabled! } : p,
+              );
+              handleUpdateSettings({ ...curSettings, profiles: nextProfiles });
+            }
+            const { thinkingEnabled: _drop, ...cleaned } = next;
+            setParamsOverride(cleaned);
+            paramsOverrideRef.current = cleaned;
+            persistCurrentSession(messagesRef.current, undefined, cleaned);
+            return;
+          }
           setParamsOverride(next);
+          paramsOverrideRef.current = next;
           persistCurrentSession(messagesRef.current, undefined, next);
         }}
         onSaveOverrideToProfile={handleSaveOverrideToProfile}
@@ -2834,6 +3249,11 @@ export default function App() {
         onManagePrompts={() => {
           setHistoryOpen(false);
           setSettingsTab('prompts');
+          setSettingsOpen(true);
+        }}
+        onManageModels={() => {
+          setHistoryOpen(false);
+          setSettingsTab('providers');
           setSettingsOpen(true);
         }}
         onAbort={abortActiveStream}
@@ -2852,9 +3272,6 @@ export default function App() {
         conversationCount={publishableConversationCount}
         existingMessagePublish={telegraphTargetMessage?.telegraph}
         existingConversationPublish={sessionTelegraph}
-        hasCustomToken={Boolean(
-          settings.telegraph.accessToken.trim() && !settings.telegraph.autoCreatedToken,
-        )}
         onClose={() => setTelegraphTargetId(null)}
         onPublish={handlePublishTelegraph}
         onCopyUrl={handleCopyText}
@@ -2866,7 +3283,9 @@ export default function App() {
           <HistoryDrawer
             open={historyOpen}
             activeSessionKey={
-              viewingHistory?.key || (pageContext?.url ? makeSessionKey(pageContext.url) : '')
+              viewingHistory?.key ||
+              multiTabSessionKeyRef.current ||
+              (pageContext?.url ? makeSessionKey(pageContext.url) : '')
             }
             liveTabKey={liveTabUrl ? makeSessionKey(liveTabUrl) : undefined}
             onClose={() => setHistoryOpen(false)}

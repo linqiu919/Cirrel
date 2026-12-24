@@ -1,4 +1,5 @@
 import type {
+  AccentTheme,
   AppSettings,
   DisplayMode,
   FontSizePreset,
@@ -233,6 +234,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   summaryLanguage: detectDefaultSummaryLanguage(),
   fontSize: 'md',
   themeMode: 'system',
+  accentTheme: 'ink',
   displayMode: 'sidepanel',
   autoSummarizeOnOpen: true,
   intelligentUIEnabled: true,
@@ -288,6 +290,17 @@ export const THEME_MODE_OPTIONS: ReadonlyArray<{
   { id: 'dark', label: '深色', labelEn: 'Dark' },
 ];
 
+export const ACCENT_THEME_OPTIONS: ReadonlyArray<{
+  id: AccentTheme;
+  label: string;
+  labelEn: string;
+}> = [
+  { id: 'ink', label: '纯墨', labelEn: 'Ink' },
+  { id: 'plum', label: '桑葚紫红', labelEn: 'Plum' },
+  { id: 'pine', label: '松绿', labelEn: 'Pine' },
+  { id: 'olive', label: '茶青', labelEn: 'Olive' },
+];
+
 export const DISPLAY_MODE_OPTIONS: ReadonlyArray<{
   id: DisplayMode;
   label: string;
@@ -303,8 +316,8 @@ export const FONT_SIZE_OPTIONS: ReadonlyArray<{
   labelEn: string;
   px: number;
 }> = [
-  { id: 'sm', label: '小', labelEn: 'S', px: 12.5 },
-  { id: 'md', label: '标准', labelEn: 'M', px: 13.5 },
+  { id: 'sm', label: '小', labelEn: 'S', px: 13 },
+  { id: 'md', label: '标准', labelEn: 'M', px: 14 },
   { id: 'lg', label: '大', labelEn: 'L', px: 15 },
   { id: 'xl', label: '特大', labelEn: 'XL', px: 16.5 },
 ];
@@ -339,9 +352,4 @@ export function formatTokenPreset(val: number): string {
   if (val >= 1024 && val % 1024 === 0) return `${val / 1024}k`;
   if (val >= 1000) return `${Math.round(val / 1000)}k`;
   return String(val);
-}
-
-export function formatCharPreset(val: number): string {
-  if (val >= 1000000) return `${(val / 1000000).toFixed(val % 1000000 === 0 ? 0 : 1)}M`;
-  return `${Math.round(val / 1000)}k`;
 }

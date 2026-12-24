@@ -6,7 +6,7 @@ import type {
   WebSearchSource,
 } from '../../types';
 import { isDeepSeekOfficialUrl } from '../defaults';
-import { resolveEffectiveApiKey } from '../magpie';
+import { isMagpieProfile, resolveEffectiveApiKey } from '../magpie';
 import { isOfficialOpenAIUrl, isOpenRouterUrl } from '../webSearchRouting';
 import { getSessionCache, hasSessionCache, hydrateSessionCache, setSessionCache } from '../sessionCache';
 import {
@@ -28,7 +28,14 @@ import {
   type StreamFinishReason,
 } from './sse';
 import { rt } from '../locale';
-import { createTextEmitter, isClaudeSamplingRestricted, isDeepSeekProfile, toWebSearchSource } from './shared';
+import {
+  buildFallbackSearchConfig,
+  createLeakedSearchCallGuard,
+  createTextEmitter,
+  isClaudeSamplingRestricted,
+  isDeepSeekProfile,
+  toWebSearchSource,
+} from './shared';
 import { resolveOpenAIApiMode, resolveOpenAIEndpoint, resolveOpenAIModelsEndpoint } from './endpoints';
 
 function stripModelPrefix(model: string): string {
@@ -187,6 +194,7 @@ function buildBody(
   const reasoning = isReasoningSeries(profile.model);
   const deepseek = isDeepSeekProfile(profile);
   const deepseekOfficial = isDeepSeekOfficialUrl(profile.baseUrl);
+  const magpie = isMagpieProfile(profile);
   const wantNativeWebSearch = Boolean(
     allowWebSearch && payload.webSearch?.enabled && payload.webSearch?.native,
   );
@@ -250,16 +258,27 @@ function buildBody(
       if (allowThinkingField) {
         body.thinking = { type: profile.thinkingEnabled ? 'enabled' : 'disabled' };
       }
+      if (magpie && reasoningMode !== 'omit') {
+        // Magpie's Chat translator reads `reasoning_effort: "none"` to set ThinkOff when translating
+        // web_search_options / cross-protocol routes to DeepSeek's Anthropic or Responses API.
+        body.reasoning_effort = profile.thinkingEnabled ? 'medium' : 'none';
+      }
       if (wantNativeWebSearch && deepseekOfficial) {
         body.tools = [{ type: 'deepseek_web_search' }];
       }
+    } else if (magpie && reasoningMode !== 'omit') {
+      // Magpie unifies thinking toggle across translated Chat routes via `reasoning_effort`
+      body.reasoning_effort = profile.thinkingEnabled ? 'medium' : 'none';
     } else if (allowThinkingField && profile.thinkingEnabled && !isOfficialOpenAI(profile.baseUrl)) {
       // Allow manual thinking opt-in for OpenAI-compatible gateways/providers
       body.thinking = { type: 'enabled' };
     }
   }
 
-  if (wantExternalSearchTool && !body.tools) {
+  if (wantNativeWebSearch && magpie) {
+    // Magpie gateway translates Chat Completions `web_search_options: {}` across all upstream vendors
+    body.web_search_options = {};
+  } else if (wantExternalSearchTool && !body.tools) {
     body.tools = [externalSearchToolDef];
     if (disableToolChoice) body.tool_choice = 'none';
   }
@@ -311,6 +330,7 @@ function buildResponsesBody(
   const deepseek = isDeepSeekProfile(profile);
   const deepseekOfficial = isDeepSeekOfficialUrl(profile.baseUrl);
   const officialOpenAI = isOfficialOpenAI(profile.baseUrl);
+  const magpie = isMagpieProfile(profile);
   const wantNativeWebSearch = Boolean(
     allowWebSearch && payload.webSearch?.enabled && payload.webSearch?.native,
   );
@@ -353,6 +373,9 @@ function buildResponsesBody(
     if (wantNativeWebSearch && deepseekOfficial) {
       // DeepSeek Web Tools: deepseek_web_search works on both deepseek-flash and deepseek-v4-pro
       body.tools = [{ type: 'deepseek_web_search' }];
+    } else if (wantNativeWebSearch && magpie) {
+      // Magpie gateway accepts standard Responses `{ type: 'web_search' }` and adapts to DeepSeek/upstream
+      body.tools = [{ type: 'web_search' }];
     } else if (wantExternalSearchTool) {
       body.tools = [externalResponsesToolDef];
       if (disableToolChoice) body.tool_choice = 'none';
@@ -402,7 +425,7 @@ function buildResponsesBody(
     }
   }
 
-  if (wantNativeWebSearch && officialOpenAI) {
+  if (wantNativeWebSearch && (officialOpenAI || magpie)) {
     body.tools = [{ type: 'web_search' }];
   } else if (wantExternalSearchTool) {
     body.tools = [externalResponsesToolDef];
@@ -704,6 +727,11 @@ async function streamOpenAIResponses(
       fnCallMap.set(key, existing);
     };
 
+    const leakedSearchGuard = createLeakedSearchCallGuard(
+      (delta) => textOut.emit(delta),
+      Boolean(payload.webSearch?.enabled && !forceNoToolsFallback && round < MAX_WEB_SEARCH_TOOL_ROUNDS),
+    );
+
     for await (const msg of parseSSEStream(res.body, signal)) {
       if (msg.data === '[DONE]') {
         roundFinish = roundFinish ?? 'stop';
@@ -721,7 +749,7 @@ async function streamOpenAIResponses(
 
       if (eventType === 'response.output_text.delta') {
         const delta = typeof parsed.delta === 'string' ? parsed.delta : '';
-        textOut.emit(delta);
+        leakedSearchGuard.push(delta);
         continue;
       }
 
@@ -959,6 +987,42 @@ async function streamOpenAIResponses(
       continue;
     }
 
+    const leakedSearchQuery = leakedSearchGuard.finalize();
+    if (
+      leakedSearchQuery &&
+      !forceNoToolsFallback &&
+      payload.webSearch?.enabled &&
+      round < MAX_WEB_SEARCH_TOOL_ROUNDS
+    ) {
+      const searchOutput = await executeWebSearchToolCall({
+        config: buildFallbackSearchConfig(payload.webSearch),
+        rawArgs: { query: leakedSearchQuery },
+        onEvent,
+        signal,
+      });
+      forceNoToolsFallback = true;
+      extraInputItems.push(
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: '已完成联网检索，正在整理搜索结果。' }],
+        },
+        {
+          type: 'message',
+          role: 'user',
+          content: [
+            {
+              type: 'input_text',
+              text:
+                '以下是已完成联网搜索获取到的参考资料，请直接综合这些资料与前文内容完整回答我的问题，不要输出工具调用标签或再调用任何工具：\n\n' +
+                searchOutput,
+            },
+          ],
+        },
+      );
+      continue;
+    }
+
     if (
       isFinalToolRound &&
       !forceNoToolsFallback &&
@@ -1017,6 +1081,7 @@ export async function streamOpenAI(
   await hydrateSessionCache();
   const openRouter = isOpenRouter(payload.profile.baseUrl);
   const reasoning = isReasoningSeries(payload.profile.model);
+  const magpie = isMagpieProfile(payload.profile);
   const cacheKey = `${endpoint}::${payload.profile.model.trim()}`;
   const searchCacheKey = `${cacheKey}::${payload.webSearch?.native ? 'native' : 'tool'}`;
   const reasoningCacheKey = `${cacheKey}::${payload.profile.thinkingEnabled ? 'on' : 'off'}`;
@@ -1028,10 +1093,12 @@ export async function streamOpenAI(
     return offModes.slice(idx >= 0 ? idx : 0);
   })();
   const chatReasoningAttempts: ReasoningEffortMode[] = (() => {
-    if (openRouter || !reasoning) return ['auto'];
+    if (openRouter || (!reasoning && !magpie)) return ['auto'];
     const fallbackModes: ReasoningEffortMode[] = payload.profile.thinkingEnabled
       ? ['auto', 'omit']
-      : buildOffFallbackModes(resolveDefaultOffEffort(payload.profile.model));
+      : reasoning
+        ? buildOffFallbackModes(resolveDefaultOffEffort(payload.profile.model))
+        : ['auto', 'omit'];
     const cached = getSessionCache<ReasoningEffortMode>(NS_CHAT_REASONING, reasoningCacheKey);
     const idx = cached ? fallbackModes.indexOf(cached) : 0;
     return fallbackModes.slice(idx >= 0 ? idx : 0);
@@ -1087,7 +1154,7 @@ export async function streamOpenAI(
         allowThinkingField,
         allowOrCache,
       );
-      const hasSearchTool = Boolean(reqBody.tools || reqBody.plugins);
+      const hasSearchTool = Boolean(reqBody.tools || reqBody.plugins || reqBody.web_search_options);
       const current = await fetch(endpoint, {
         method: 'POST',
         headers,
@@ -1097,7 +1164,7 @@ export async function streamOpenAI(
       if (current.ok) {
         if (openRouter && !payload.profile.thinkingEnabled && openRouterMode !== 'disabled') {
           setSessionCache(NS_OR_OFF, cacheKey, openRouterMode, CAP_CACHE_TTL_MS);
-        } else if (!openRouter && reasoning && chatReasoningMode !== 'auto') {
+        } else if (!openRouter && (reasoning || magpie) && chatReasoningMode !== 'auto') {
           setSessionCache(NS_CHAT_REASONING, reasoningCacheKey, chatReasoningMode, CAP_CACHE_TTL_MS);
         }
         if (initialAllowTemperature && !allowTemperature) {
@@ -1191,6 +1258,10 @@ export async function streamOpenAI(
     let roundReasoning = '';
     let roundOutputTokens = 0;
     textOut.startRound(round);
+    const leakedSearchGuard = createLeakedSearchCallGuard(
+      (delta) => textOut.emit(delta),
+      Boolean(payload.webSearch?.enabled && !forceNoToolsFallback && round < MAX_WEB_SEARCH_TOOL_ROUNDS),
+    );
     const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
 
     for await (const msg of parseSSEStream(res.body, signal)) {
@@ -1390,9 +1461,11 @@ export async function streamOpenAI(
       }
       if (delta.content) {
         roundText += delta.content;
-        textOut.emit(delta.content);
+        leakedSearchGuard.push(delta.content);
       }
     }
+
+    const leakedSearchQuery = leakedSearchGuard.finalize();
 
     totalOutputTokens += roundOutputTokens;
     const pendingCalls = Array.from(toolCallsByIndex.entries())
@@ -1444,6 +1517,36 @@ export async function streamOpenAI(
           content: output,
         });
       }
+      continue;
+    }
+
+    // Recover when a model (e.g. DeepSeek in non-thinking mode) leaks raw XML/DSML
+    // `<invoke name="web_search">...</invoke>` markup into plain assistant text instead of structured tool calls.
+    if (
+      leakedSearchQuery &&
+      !forceNoToolsFallback &&
+      payload.webSearch?.enabled &&
+      round < MAX_WEB_SEARCH_TOOL_ROUNDS
+    ) {
+      const searchOutput = await executeWebSearchToolCall({
+        config: buildFallbackSearchConfig(payload.webSearch),
+        rawArgs: { query: leakedSearchQuery },
+        onEvent,
+        signal,
+      });
+      forceNoToolsFallback = true;
+      extraMessages.push(
+        {
+          role: 'assistant',
+          content: '已完成联网检索，正在整理搜索结果。',
+        },
+        {
+          role: 'user',
+          content:
+            '以下是已完成联网搜索获取到的参考资料，请直接综合这些资料与前文内容完整回答我的问题，不要输出工具调用标签或再调用任何工具：\n\n' +
+            searchOutput,
+        },
+      );
       continue;
     }
 

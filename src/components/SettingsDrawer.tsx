@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import { ChevronsRight, Settings2 } from 'lucide-react';
 import type { AppSettings, DisplayMode, PromptTemplate } from '../types';
 import { useI18n } from '../lib/i18n';
+import { BUILTIN_PROMPTS } from '../lib/defaults';
 import { getAllPrompts } from '../lib/prompts';
 import {
   BACKDROP_VARIANTS,
@@ -10,12 +10,13 @@ import {
   EASE_FUNCTIONAL,
   OVERLAY_VARIANTS,
 } from '../lib/motion';
+import { LayerHeader } from './LayerHeader';
 import { ProvidersTab } from './settings/ProvidersTab';
 import { PromptsTab } from './settings/PromptsTab';
 import { FeaturesTab } from './settings/FeaturesTab';
 import { GeneralTab } from './settings/GeneralTab';
 import { PromptEditorLayer } from './settings/PromptEditorLayer';
-import { confirmDiscardProfileDraft, type NotifyFn } from './settings/shared';
+import type { NotifyFn } from './settings/shared';
 
 export type SettingsTab = 'providers' | 'prompts' | 'features' | 'general';
 
@@ -38,41 +39,27 @@ export function SettingsDrawer({
   onChangeDisplayMode,
   onNotify,
 }: SettingsDrawerProps) {
-  const { isZh, t } = useI18n();
+  const { t } = useI18n();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [editingPrompt, setEditingPrompt] = useState<PromptTemplate | null>(null);
-  const providerDirtyRef = useRef(false);
-
-  const handleProviderDirtyChange = useCallback((dirty: boolean) => {
-    providerDirtyRef.current = dirty;
-  }, []);
+  // Set while a model profile is being edited: goes back to the model list
+  const closeProfileEditorRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
     setEditingPrompt(null);
-    providerDirtyRef.current = false;
   }, [open, initialTab]);
-
-  const confirmDiscardProviderDraft = useCallback(() => {
-    if (!providerDirtyRef.current) return true;
-    return confirmDiscardProfileDraft(isZh);
-  }, [isZh]);
-
-  const handleSwitchTab = (nextTab: SettingsTab) => {
-    if (nextTab === tab) return;
-    if (tab === 'providers' && !confirmDiscardProviderDraft()) return;
-    setTab(nextTab);
-  };
 
   const handleRequestClose = useCallback(() => {
     if (editingPrompt) {
       setEditingPrompt(null);
-      return;
+    } else if (closeProfileEditorRef.current) {
+      closeProfileEditorRef.current();
+    } else {
+      onClose();
     }
-    if (!confirmDiscardProviderDraft()) return;
-    onClose();
-  }, [confirmDiscardProviderDraft, editingPrompt, onClose]);
+  }, [editingPrompt, onClose]);
 
   // Handle Escape key cleanly inside SettingsDrawer (nested editor first, then close drawer)
   useEffect(() => {
@@ -90,15 +77,46 @@ export function SettingsDrawer({
   const allPrompts = getAllPrompts(settings.customPrompts);
   const hasNestedLayer = Boolean(editingPrompt);
 
-  const handleSavePrompt = (saved: PromptTemplate) => {
+  const handleSavePrompt = (saved: PromptTemplate, makeDefault: boolean) => {
     const exists = settings.customPrompts.some((p) => p.id === saved.id);
     const customPrompts = exists
       ? settings.customPrompts.map((p) => (p.id === saved.id ? saved : p))
       : [...settings.customPrompts, saved];
-    onUpdateSettings({ ...settings, customPrompts });
+    const wasDefault = settings.defaultSummaryPromptId === saved.id;
+    onUpdateSettings({
+      ...settings,
+      customPrompts,
+      defaultSummaryPromptId: makeDefault
+        ? saved.id
+        : wasDefault
+          ? BUILTIN_PROMPTS[0].id
+          : settings.defaultSummaryPromptId,
+    });
     setEditingPrompt(null);
-    onNotify('success', t('自定义提示词已保存', 'Custom prompt saved'), saved.name);
+    onNotify('success', t('提示词已保存', 'Prompt saved'), saved.name);
   };
+
+  const handleDeletePrompt = (id: string) => {
+    onUpdateSettings({
+      ...settings,
+      customPrompts: settings.customPrompts
+        .filter((p) => p.id !== id)
+        .map((p, idx) => ({ ...p, order: idx })),
+      defaultSummaryPromptId:
+        settings.defaultSummaryPromptId === id
+          ? BUILTIN_PROMPTS[0].id
+          : settings.defaultSummaryPromptId,
+    });
+    setEditingPrompt(null);
+    onNotify('info', t('提示词已删除', 'Prompt deleted'));
+  };
+
+  const tabs: ReadonlyArray<{ id: SettingsTab; label: string }> = [
+    { id: 'providers', label: t('模型', 'Models') },
+    { id: 'prompts', label: t('提示词', 'Prompts') },
+    { id: 'features', label: t('功能', 'Features') },
+    { id: 'general', label: t('通用', 'General') },
+  ];
 
   return (
     <AnimatePresence>
@@ -133,142 +151,87 @@ export function SettingsDrawer({
               contain: 'layout paint',
             }}
           >
-            {/* Base Layer */}
             <m.div
               animate={{
                 scale: hasNestedLayer ? 0.97 : 1,
                 opacity: hasNestedLayer ? 0.55 : 1,
               }}
               transition={{ duration: 0.2, ease: EASE_FUNCTIONAL }}
-              className="flex flex-col h-full min-h-0 origin-left"
+              className="relative flex flex-col h-full min-h-0 origin-left"
             >
-              {/* Header */}
+              <LayerHeader title={t('设置', 'Settings')} onBack={handleRequestClose} />
+
               <div
-                className="shrink-0 flex items-center justify-between px-3.5 py-2.5 border-b"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-subtle)',
-                }}
+                role="tablist"
+                className="ui-bar shrink-0 flex gap-6 px-5 border-b overflow-x-auto no-scrollbar"
+                style={{ borderColor: 'var(--border-subtle)' }}
               >
-                <div className="flex items-center gap-2">
-                  <Settings2
-                    strokeWidth={1.85}
-                    className="w-[18px] h-[18px]"
-                    style={{ color: 'var(--text-primary)' }}
-                  />
-                  <span className="text-[13.5px] font-semibold">{t('设置', 'Settings')}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleRequestClose}
-                  className="fm-pressable inline-flex items-center gap-1 px-2 h-7 rounded-[7px] text-[12px] font-medium hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
-                  style={{ color: 'var(--text-secondary)' }}
-                  title={t('收起设置并返回对话', 'Collapse settings & return to chat')}
-                  aria-label={t('收起设置', 'Collapse settings')}
-                >
-                  <span>{t('收起', 'Collapse')}</span>
-                  <ChevronsRight strokeWidth={1.85} className="w-4 h-4" />
-                </button>
+                {tabs.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === item.id}
+                    onClick={() => setTab(item.id)}
+                    className="ui-tab focus-visible:!outline-offset-[-2px]"
+                  >
+                    {item.label}
+                  </button>
+                ))}
               </div>
 
-              {/* Segmented Tabs */}
               <div
-                className="shrink-0 px-3 pt-2.5 pb-2 border-b"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-subtle)',
-                }}
+                key={tab}
+                role="tabpanel"
+                className="flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-6 space-y-5"
               >
-                <div
-                  className="grid grid-cols-4 p-0.5 rounded-[9px]"
-                  style={{ backgroundColor: 'var(--bg-subtle)' }}
-                >
-                  {(
-                    [
-                      { id: 'providers', label: t('模型', 'Models') },
-                      { id: 'prompts', label: t('提示词', 'Prompts') },
-                      { id: 'general', label: t('通用', 'General') },
-                      { id: 'features', label: t('功能', 'Features') },
-                    ] as const
-                  ).map((item) => {
-                    const active = tab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => handleSwitchTab(item.id)}
-                        className="relative py-1 rounded-[7px] text-[12px] font-medium cursor-pointer transition-colors"
-                        style={{
-                          color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                        }}
-                      >
-                        {active && (
-                          <span
-                            className="absolute inset-0 rounded-[7px] shadow-xs border transition-opacity"
-                            style={{
-                              backgroundColor: 'var(--bg-surface)',
-                              borderColor: 'var(--border-subtle)',
-                            }}
-                          />
-                        )}
-                        <span className="relative z-10">{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Tab Content */}
-              {tab === 'providers' ? (
-                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                {tab === 'providers' && (
                   <ProvidersTab
                     open={open}
                     settings={settings}
                     onUpdateSettings={onUpdateSettings}
                     onNotify={onNotify}
-                    onDirtyChange={handleProviderDirtyChange}
+                    closeEditorRef={closeProfileEditorRef}
                   />
-                </div>
-              ) : (
-                <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
-                  {tab === 'prompts' && (
-                    <PromptsTab
-                      settings={settings}
-                      onUpdateSettings={onUpdateSettings}
-                      onEditPrompt={setEditingPrompt}
-                      onNotify={onNotify}
-                    />
-                  )}
-
-                  {tab === 'features' && (
-                    <FeaturesTab
-                      settings={settings}
-                      onUpdateSettings={onUpdateSettings}
-                      onNotify={onNotify}
-                    />
-                  )}
-
-                  {tab === 'general' && (
-                    <GeneralTab
-                      open={open}
-                      settings={settings}
-                      onUpdateSettings={onUpdateSettings}
-                      onChangeDisplayMode={onChangeDisplayMode}
-                      onNotify={onNotify}
-                    />
-                  )}
-                </div>
-              )}
+                )}
+                {tab === 'prompts' && (
+                  <PromptsTab
+                    settings={settings}
+                    onUpdateSettings={onUpdateSettings}
+                    onEditPrompt={setEditingPrompt}
+                    onNotify={onNotify}
+                  />
+                )}
+                {tab === 'features' && (
+                  <FeaturesTab
+                    settings={settings}
+                    onUpdateSettings={onUpdateSettings}
+                    onNotify={onNotify}
+                  />
+                )}
+                {tab === 'general' && (
+                  <GeneralTab
+                    open={open}
+                    settings={settings}
+                    onUpdateSettings={onUpdateSettings}
+                    onChangeDisplayMode={onChangeDisplayMode}
+                    onNotify={onNotify}
+                  />
+                )}
+              </div>
             </m.div>
 
-            {/* Nested Layer: Custom Prompt Editor */}
             <AnimatePresence>
               {editingPrompt && (
                 <PromptEditorLayer
+                  key={editingPrompt.id}
                   editingPrompt={editingPrompt}
                   allPrompts={allPrompts}
+                  isSaved={settings.customPrompts.some((p) => p.id === editingPrompt.id)}
+                  isDefault={settings.defaultSummaryPromptId === editingPrompt.id}
                   onChange={setEditingPrompt}
                   onSave={handleSavePrompt}
+                  onDelete={handleDeletePrompt}
                   onCancel={() => setEditingPrompt(null)}
                   onNotify={onNotify}
                 />

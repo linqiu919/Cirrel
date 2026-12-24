@@ -6,7 +6,7 @@ import type {
   WebSearchSource,
 } from '../../types';
 import { isDeepSeekOfficialUrl } from '../defaults';
-import { resolveEffectiveApiKey } from '../magpie';
+import { isMagpieProfile, resolveEffectiveApiKey } from '../magpie';
 import { getSessionCache, hasSessionCache, hydrateSessionCache, setSessionCache } from '../sessionCache';
 import {
   MAX_WEB_SEARCH_TOOL_ROUNDS,
@@ -26,7 +26,14 @@ import {
   type StreamFinishReason,
 } from './sse';
 import { rt } from '../locale';
-import { createTextEmitter, isClaudeSamplingRestricted, isDeepSeekProfile, toWebSearchSource } from './shared';
+import {
+  buildFallbackSearchConfig,
+  createLeakedSearchCallGuard,
+  createTextEmitter,
+  isClaudeSamplingRestricted,
+  isDeepSeekProfile,
+  toWebSearchSource,
+} from './shared';
 import { resolveAnthropicEndpoint, resolveAnthropicModelsEndpoint } from './endpoints';
 
 
@@ -170,6 +177,9 @@ function buildBody(
   if (allowWebSearch && payload.webSearch?.enabled) {
     if (payload.webSearch.native && isDeepSeekOfficialUrl(profile.baseUrl)) {
       body.tools = [{ type: 'deepseek_web_search', name: 'deepseek_web_search' }];
+    } else if (payload.webSearch.native && isMagpieProfile(profile)) {
+      // Magpie gateway handles Anthropic standard web_search_20250305 across all upstreams
+      body.tools = [{ type: 'web_search_20250305', name: 'web_search' }];
     } else if (!payload.webSearch.native && payload.webSearch.toolEngine) {
       body.tools = [
         {
@@ -466,6 +476,11 @@ export async function streamAnthropic(
       }
     };
 
+    const leakedSearchGuard = createLeakedSearchCallGuard(
+      (delta) => textOut.emit(delta),
+      Boolean(payload.webSearch?.enabled && allowWebSearch && round < MAX_WEB_SEARCH_TOOL_ROUNDS),
+    );
+
     for await (const msg of parseSSEStream(res.body, signal)) {
       let parsed: Record<string, unknown>;
       try {
@@ -599,7 +614,7 @@ export async function streamAnthropic(
           } else if (blockIndex >= 0) {
             blocksByIndex.set(blockIndex, { kind: 'text', text: delta.text });
           }
-          textOut.emit(delta.text);
+          leakedSearchGuard.push(delta.text);
         } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
           const existing = blocksByIndex.get(blockIndex);
           if (existing?.kind === 'tool_use') {
@@ -715,6 +730,32 @@ export async function streamAnthropic(
       extraMessages.push(
         { role: 'assistant', content: assistantBlocks },
         { role: 'user', content: toolResultBlocks },
+      );
+      continue;
+    }
+
+    const leakedSearchQuery = leakedSearchGuard.finalize();
+    if (
+      leakedSearchQuery &&
+      allowWebSearch &&
+      payload.webSearch?.enabled &&
+      round < MAX_WEB_SEARCH_TOOL_ROUNDS
+    ) {
+      const searchOutput = await executeWebSearchToolCall({
+        config: buildFallbackSearchConfig(payload.webSearch),
+        rawArgs: { query: leakedSearchQuery },
+        onEvent,
+        signal,
+      });
+      allowWebSearch = false;
+      extraMessages.push(
+        { role: 'assistant', content: '已完成联网检索，正在整理搜索结果。' },
+        {
+          role: 'user',
+          content:
+            '以下是已完成联网搜索获取到的参考资料，请直接综合这些资料与前文内容完整回答我的问题，不要输出工具调用标签或再调用任何工具：\n\n' +
+            searchOutput,
+        },
       );
       continue;
     }

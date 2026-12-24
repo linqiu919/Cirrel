@@ -1,4 +1,5 @@
 import type {
+  AccentTheme,
   AppSettings,
   DisplayMode,
   FetchedModelItem,
@@ -14,6 +15,7 @@ import type {
   WebSearchSettings,
 } from '../types';
 import {
+  ACCENT_THEME_OPTIONS,
   BUILTIN_PROMPTS,
   CONTEXT_CHAR_MAX,
   CONTEXT_CHAR_MIN,
@@ -60,6 +62,7 @@ const VALID_OPENAI_MODES = new Set<OpenAIApiMode>(['chat', 'responses']);
 const VALID_UI_LANGUAGES = new Set<UILanguageMode>(['system', 'zh-CN', 'en']);
 const VALID_FONT_SIZES = new Set<FontSizePreset>(FONT_SIZE_OPTIONS.map((o) => o.id));
 const VALID_THEME_MODES = new Set<ThemeMode>(['system', 'light', 'dark']);
+const VALID_ACCENT_THEMES = new Set<AccentTheme>(ACCENT_THEME_OPTIONS.map((o) => o.id));
 const VALID_DISPLAY_MODES = new Set<DisplayMode>(['sidepanel', 'floating']);
 const VALID_SEARCH_PROVIDERS = new Set<WebSearchProvider>(['auto', 'native', 'exa', 'tavily']);
 const THINKING_BUDGET_MIN = 1024;
@@ -411,6 +414,10 @@ export function parseSettingsBackupJson(
     typeof src.themeMode === 'string' && VALID_THEME_MODES.has(src.themeMode as ThemeMode)
       ? (src.themeMode as ThemeMode)
       : DEFAULT_SETTINGS.themeMode;
+  const accentTheme =
+    typeof src.accentTheme === 'string' && VALID_ACCENT_THEMES.has(src.accentTheme as AccentTheme)
+      ? (src.accentTheme as AccentTheme)
+      : DEFAULT_SETTINGS.accentTheme;
   const displayMode =
     typeof src.displayMode === 'string' && VALID_DISPLAY_MODES.has(src.displayMode as DisplayMode)
       ? (src.displayMode as DisplayMode)
@@ -435,6 +442,7 @@ export function parseSettingsBackupJson(
         : DEFAULT_SETTINGS.summaryLanguage,
     fontSize,
     themeMode,
+    accentTheme,
     displayMode,
     autoSummarizeOnOpen:
       typeof src.autoSummarizeOnOpen === 'boolean'

@@ -1,5 +1,5 @@
 import { m } from 'motion/react';
-import { SlidersHorizontal } from 'lucide-react';
+import { PenLine } from 'lucide-react';
 import type { PromptTemplate } from '../../types';
 import { POPOVER_VARIANTS } from '../../lib/motion';
 import { localizePromptDisplay, useI18n } from '../../lib/i18n';
@@ -29,110 +29,47 @@ export function SlashPromptPopover({
       initial="initial"
       animate="animate"
       exit="exit"
-      className="origin-bottom-left absolute bottom-full left-0 right-0 mb-2 rounded-[12px] border overflow-hidden z-30"
-      style={{
-        backgroundColor: 'var(--bg-surface)',
-        borderColor: 'var(--border-strong)',
-        boxShadow: 'var(--shadow-popover)',
-      }}
+      className="ui-pop origin-bottom-left absolute bottom-full left-0 right-0 mb-2 max-w-[440px] p-1.5 z-30"
     >
-      <div
-        className="px-2.5 py-1.5 border-b flex items-center justify-between gap-2 text-[11px]"
-        style={{
-          borderColor: 'var(--border-subtle)',
-          color: 'var(--text-muted)',
-        }}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="truncate">{t('选择提示词模板', 'Prompt Templates')}</span>
-          <span className="font-mono-tabular opacity-75 hidden sm:inline shrink-0">
-            {t('↑↓ · ⏎', '↑↓ · ⏎')}
-          </span>
-        </div>
-        {onManagePrompts ? (
-          <button
-            type="button"
-            onClick={onManagePrompts}
-            className="fm-pressable inline-flex items-center gap-1 px-1.5 py-0.5 -mr-1 rounded-[5px] text-[11px] font-medium shrink-0 hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-            style={{ color: 'var(--text-secondary)' }}
-            title={t('管理自定义提示词', 'Manage custom prompts')}
-          >
-            <SlidersHorizontal strokeWidth={1.85} className="w-3 h-3" />
-            <span>{t('管理', 'Manage')}</span>
-          </button>
-        ) : (
-          <span className="font-mono-tabular shrink-0">
-            {t('↑↓ 选择 · ⏎ 触发', '↑↓ Select · ⏎ Run')}
-          </span>
-        )}
-      </div>
-
-      <div className="max-h-[min(220px,38vh)] overflow-y-auto p-1">
+      <div className="max-h-[min(300px,44vh)] overflow-y-auto">
         {prompts.length === 0 ? (
-          <div
-            className="px-3 py-4 text-center text-[12px]"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            {t('未找到匹配的提示词模板', 'No matching prompt templates')}
-          </div>
+          <div className="ui-sub px-2.5 py-3">{t('没有匹配的提示词', 'No matching prompts')}</div>
         ) : (
           prompts.map((tpl, idx) => {
-            const selected = idx === selectedIndex;
-            const tplDisplay = localizePromptDisplay(tpl, locale);
+            const display = localizePromptDisplay(tpl, locale);
             return (
               <button
                 key={tpl.id}
                 type="button"
+                data-active={idx === selectedIndex}
                 onMouseEnter={() => onHoverIndex(idx)}
                 onClick={() => onSelect(tpl)}
-                className="w-full flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-left cursor-pointer transition-colors"
-                style={{
-                  backgroundColor: selected ? 'var(--bg-subtle)' : 'transparent',
-                }}
+                className="ui-mi"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <PromptIcon template={tpl} className="w-[17px] h-[17px] shrink-0" />
-                    <span
-                      className="text-[13px] font-medium truncate"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {tplDisplay.name}
-                    </span>
-                    {!tpl.isBuiltin && (
-                      <span
-                        className="text-[10px] px-1.5 py-[0.5px] rounded font-medium"
-                        style={{
-                          backgroundColor: 'var(--accent-soft)',
-                          color: 'var(--text-secondary)',
-                        }}
-                      >
-                        {t('自定义', 'Custom')}
-                      </span>
-                    )}
-                  </div>
-                  {tplDisplay.description && (
-                    <div
-                      className="text-[11.5px] truncate mt-0.5 pl-[25px]"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {tplDisplay.description}
-                    </div>
+                <PromptIcon template={tpl} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{display.name}</span>
+                  {display.description && (
+                    <span className="ui-sub block truncate">{display.description}</span>
                   )}
-                </div>
+                </span>
                 {tpl.slashCommand && (
-                  <span
-                    className="font-mono-tabular text-[11px] shrink-0 mt-0.5"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    /{tpl.slashCommand}
-                  </span>
+                  <span className="ui-sub shrink-0 font-mono">/{tpl.slashCommand}</span>
                 )}
               </button>
             );
           })
         )}
       </div>
+      {onManagePrompts && (
+        <>
+          <div className="ui-sep" />
+          <button type="button" onClick={onManagePrompts} className="ui-mi">
+            <PenLine strokeWidth={1.6} className="w-[18px] h-[18px]" />
+            <span>{t('管理提示词', 'Manage prompts')}</span>
+          </button>
+        </>
+      )}
     </m.div>
   );
 }

@@ -68,6 +68,7 @@ export function isRestrictedUrl(url?: string): boolean {
   return RESTRICTED_URL_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
+export const CIRREL_WEBSITE_URL = 'https://cirrel.app';
 export const CIRREL_GITHUB_URL = 'https://github.com/linqiu919/Cirrel';
 
 /**

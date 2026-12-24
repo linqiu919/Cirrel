@@ -7,7 +7,7 @@
   <h1>Cirrel</h1>
   <p><strong>A gentle AI reading companion browser extension (Chrome · Edge · Firefox) — distill webpages and converse effortlessly</strong></p>
   <p>
-    Chrome · Edge · Firefox · Local History · Cross-Browser Config Sync · Local Magpie Gateway · Video HD Keyframes · Telegra.ph Publishing · Web Search · Multimodal Vision · Intelligent UI
+    Chrome · Edge · Firefox · Multi-Tab Chat · Local History · Cross-Browser Config Sync · Local Magpie Gateway · Video HD Keyframes · Telegra.ph Publishing · Web Search · Multimodal Vision · Intelligent UI
   </p>
   <p>
     <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> | <a href="./README.ja.md">日本語</a> | <a href="./README.ko.md">한국어</a>
@@ -38,8 +38,8 @@
       <sub><strong>Intelligent UI &amp; Citations (Light)</strong> · Metric cards, tables &amp; clickable <code>[n]</code> badges</sub>
     </td>
     <td align="center" width="50%">
-      <img src="./docs/screenshots/en-code-dark.png" alt="Dark Mode, Turn Divider & Code Highlighting" width="340" /><br />
-      <sub><strong>Dark Mode &amp; Deep Dive</strong> · Turn divider, interactive tabs &amp; syntax-highlighted code</sub>
+      <img src="./docs/screenshots/en-code-dark.png" alt="Dark Mode, Follow-up Question & Code Highlighting" width="340" /><br />
+      <sub><strong>Dark Mode &amp; Deep Dive</strong> · Follow-up questions, interactive tabs &amp; syntax-highlighted code</sub>
     </td>
   </tr>
   <tr>
@@ -49,7 +49,7 @@
     </td>
     <td align="center" width="50%">
       <img src="./docs/screenshots/en-preferences-dark.png" alt="Browser Language, Theme & Preferences" width="340" /><br />
-      <sub><strong>Preferences &amp; Localization</strong> · Auto-follows browser language &amp; dark/light theme</sub>
+      <sub><strong>Preferences &amp; Localization</strong> · Auto-follows browser language &amp; dark/light mode, with four themes</sub>
     </td>
   </tr>
 </table>
@@ -61,12 +61,17 @@
 - **Effortless Side-by-Side Reading, Forums & Multimodal Vision**
   - Summon the native browser sidebar (**Chrome / Edge Side Panel** or **Firefox Sidebar**) or **Centered Floating Modal** anytime via toolbar icon or OS-aware shortcuts; extracts clean articles (up to `500k` chars, including scroll-reveal & `div`-heavy layouts) and structured forum threads (Discourse full-thread JSON without scrolling, V2EX, GitHub, Reddit, Hacker News, Stack Exchange) with dedicated community comment-direction synthesis.
   - **Multimodal Image Understanding**: Automatically captures substantive article/post images (including Discourse lightbox & lazy-loaded images), compresses them locally in the background worker, and sends them to vision-capable models (OpenAI/DeepSeek, Anthropic, Gemini) — with automatic plain-text fallback on text-only models.
-  - Inline indigo `[n]` citation badges scroll smoothly to the exact source paragraph on the page and highlight it with a subtle pulse.
+  - Inline `[n]` citation badges scroll smoothly to the exact source paragraph on the page and highlight it with a subtle pulse.
   - **Local Summary & Chat History**: Tiered hot/cold local archive (up to 200 records across pages, videos, and threads, with search, type filters, time grouping, SPA hash-route isolation, and direct follow-up chat) plus a non-intrusive tab-switch banner so switching pages never interrupts an active conversation.
 
+- **Multi-Tab Chat**
+  - Ask across up to 5 open tabs in one conversation: type `@` to search your tabs, click the tabs button in the composer, or choose **Attach** when you switch pages. Sleeping tabs are woken in the background without stealing focus.
+  - Cross-tab citations such as `[2-8]` (source 2, paragraph 8) switch to the right tab and highlight the original paragraph.
+  - Long pages are trimmed to fit a shared context budget, with per-tab token estimates in the context popover. Multi-tab chats are text-only and get their own filter in History.
+
 - **Web Search & Fact-Checking (Toggleable Anytime)**
-  - Enabled by default with a one-click 🌐 toggle in the composer bar and full controls in **Settings → Features**.
-  - Supports **BYOK AI Search** (**Exa** & **Tavily** free tiers, plus **Exa keyless MCP** fallback) and **native model search** (**DeepSeek** `deepseek_web_search`, **Gemini** `googleSearch`, **OpenRouter** `web`, **OpenAI Responses** `web_search`) with automatic fallback and final-round empty-response protection.
+  - Enabled by default with a one-click 🌐 toggle in the composer bar; choose the search engine and add keys in **Settings → Features**.
+  - Supports **BYOK AI Search** (**Exa** & **Tavily** free tiers, plus **Exa keyless MCP** and **Bing** fallbacks) and **native model search** (**DeepSeek** `deepseek_web_search`, **Gemini** `googleSearch`, **OpenRouter** `web`, **OpenAI Responses** `web_search`, and local **Magpie**). The **Auto** strategy switches engines when one fails or is rate-limited, with final-round empty-response protection.
   - Displays collapsible **Web Sources** pills below replies so external references never crowd out the summary viewport.
 
 - **Bilibili & YouTube Video Summaries, HD Keyframes & Timestamp Seeking**
@@ -96,7 +101,7 @@
 
 - **Browser-Native Localization, Theme & Typography**
   - **Follows Browser Language**: Automatically detects Chrome's default UI language for both the extension interface (`Follow Browser / 简体中文 / English`) and initial summary output language (`简体中文`, `繁體中文`, `English`, `日本語`, `한국어`).
-  - **Follows Browser Dark/Light Mode**: Syncs live with system/browser color scheme (or manual lock) with 4 reading font sizes, `rehype-highlight` syntax-highlighted code blocks with 1-click copy, CJK-friendly Markdown bold rendering, and a live **Context Usage Ring** with token speed (`tok/s`).
+  - **Follows Browser Dark/Light Mode**: Syncs live with system/browser color scheme (or manual lock), with four themes — **Ink, Plum, Pine, Olive** (Ink by default, switch in **Settings → General**) — 4 reading font sizes, `rehype-highlight` syntax-highlighted code blocks with 1-click copy, CJK-friendly Markdown bold rendering, and a **context usage breakdown** with token speed (`tok/s`) in the “…” menu.
 
 - **Local-First, Private & Cross-Browser Config Migration**
   - All API keys, model profiles, and chat history stay strictly inside your browser's local extension storage (`storage.local`). Requests go directly from the extension to your configured endpoints with no intermediary server.
@@ -152,7 +157,7 @@ Load the extension locally:
 ### First-Time Model Setup
 
 1. Click the Cirrel icon in Chrome's toolbar (or press `Alt+Z` / `⌥ Z`). If a local **Magpie** gateway is running, click **Connect** directly on the home screen for zero-config setup.
-2. Otherwise open **Settings → Models**, edit the top **DeepSeek** preset and paste your API Key to start right away, or edit **OpenAI / Anthropic / Gemini** (or click **Add Profile**) to configure another provider (leave Key blank for local Ollama / vLLM).
+2. Otherwise open **Settings → Models**, edit the top **DeepSeek** preset and paste your API Key to start right away, or edit **OpenAI / Anthropic / Gemini** (or click **New**) to configure another provider (leave Key blank for local Ollama / vLLM).
 3. Click **Fetch Models** to pick a model (with fuzzy search) or type a Model ID manually, click **Test Connection**, and **Save Profile**.
 
 ---

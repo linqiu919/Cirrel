@@ -5,22 +5,19 @@ import remarkGfm from 'remark-gfm';
 import { AnimatePresence, m } from 'motion/react';
 import {
   Check,
-  Copy,
-  RotateCcw,
-  Sparkles,
-  AlertCircle,
-  LayoutGrid,
-  FileText,
-  Play,
-  Globe,
-  ExternalLink,
   ChevronDown,
+  Copy,
+  ExternalLink,
+  FileText,
   Info,
-  Share2,
+  LayoutGrid,
+  RotateCcw,
+  Share,
 } from 'lucide-react';
 import type {
   ChatMessage,
   IUIViewStateEntry,
+  PageContext,
   PageParagraph,
   VideoFrameCaptureResult,
   VideoMeta,
@@ -43,8 +40,8 @@ import { computeMessageTokenSpeed, formatTokenSpeed } from '../lib/contextUsage'
 import { EASE_FUNCTIONAL, LIST_ITEM_VARIANTS, POPOVER_VARIANTS } from '../lib/motion';
 import { localizePromptNameById, useI18n } from '../lib/i18n';
 import { formatTimestamp, parseTimestampToSeconds } from '../lib/extractors/common';
-import { PixelLoader } from './PixelLoader';
-import { PromptIcon } from './PromptIcon';
+import { Citation, CiteMark, TimeCitation } from './Citation';
+import { ReadingLoader } from './FeatherMark';
 import { ThinkingTrace } from './ThinkingTrace';
 import { IntelligentUIBlock } from './iui/IntelligentUIBlock';
 import { VideoFrameCard } from './VideoFrameCard';
@@ -57,8 +54,10 @@ interface StreamingMessageProps {
   tabId?: number;
   videoMeta?: VideoMeta;
   paragraphs: PageParagraph[];
+  /** Ordered source pages in Multi-Tab Chat mode (source 1..N) for `[s-p]` cross-tab citations */
+  sources?: PageContext[];
   showThinkingTrace: boolean;
-  onCiteClick: (index: number, snippet?: string) => void;
+  onCiteClick: (index: number, snippet?: string, sourceIndex?: number) => void;
   onSeekVideo?: (seconds: number) => void;
   onSeekVideoCapture?: (seconds: number) => Promise<VideoFrameCaptureResult | null>;
   onFollowUpClick: (question: string) => void;
@@ -68,48 +67,21 @@ interface StreamingMessageProps {
   onViewStateChange?: (entry: IUIViewStateEntry) => void;
 }
 
-interface ResolvedCitationItem {
-  idx: number;
+export interface ResolvedSourceCitation {
+  sourceIndex: number;
+  sourceTitle: string;
   para: PageParagraph;
 }
 
-function CitationPillButton({
-  item,
-  onCiteClick,
-  isZh,
-}: {
-  item: ResolvedCitationItem;
-  onCiteClick: (index: number, snippet?: string) => void;
-  isZh: boolean;
-}) {
-  const { idx, para } = item;
-  const hasTimestamp = typeof para.startTime === 'number';
-  const tsLabel = hasTimestamp ? formatTimestamp(para.startTime!) : null;
-
-  return (
-    <button
-      type="button"
-      onClick={() => onCiteClick(idx, para.text)}
-      title={
-        hasTimestamp && tsLabel
-          ? isZh
-            ? `跳转视频至 ${tsLabel}：${para.text.slice(0, 80)}`
-            : `Seek video to ${tsLabel}: ${para.text.slice(0, 80)}`
-          : isZh
-            ? `定位到原网页第 ${idx} 段：${para.text.slice(0, 80)}`
-            : `Jump to paragraph ${idx}: ${para.text.slice(0, 80)}`
-      }
-      className={
-        hasTimestamp
-          ? 'fm-pressable zephyr-seek-pill inline-flex items-center justify-center gap-[3px] align-baseline mx-[2px] px-[6px] py-[1px] rounded-[6px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer'
-          : 'fm-pressable zephyr-cite-pill inline-flex items-center justify-center align-baseline mx-[1.5px] px-[5.5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer'
-      }
-    >
-      {hasTimestamp && <Play strokeWidth={2.2} className="w-[8.5px] h-[8.5px] fill-current shrink-0" />}
-      <span>{tsLabel ?? idx}</span>
-    </button>
-  );
+interface ResolvedCitationItem {
+  key: string;
+  idx: number;
+  para: PageParagraph;
+  sourceIndex?: number;
+  sourceTitle?: string;
 }
+
+type CiteClickHandler = (index: number, snippet?: string, sourceIndex?: number) => void;
 
 function CitationCluster({
   items,
@@ -117,52 +89,40 @@ function CitationCluster({
   isZh,
 }: {
   items: ResolvedCitationItem[];
-  onCiteClick: (index: number, snippet?: string) => void;
+  onCiteClick: CiteClickHandler;
   isZh: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-
-  if (items.length === 1) {
-    return <CitationPillButton item={items[0]} onCiteClick={onCiteClick} isZh={isZh} />;
-  }
-
-  const extraCount = items.length - 1;
-  const extraLabels = items
-    .slice(1)
-    .map((it) => (typeof it.para.startTime === 'number' ? formatTimestamp(it.para.startTime) : String(it.idx)))
-    .join(isZh ? '、' : ', ');
-
-  if (!expanded) {
-    return (
-      <span className="inline-flex items-baseline">
-        <CitationPillButton item={items[0]} onCiteClick={onCiteClick} isZh={isZh} />
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          title={
-            isZh
-              ? `展开其余 ${extraCount} 处引用（${extraLabels}）`
-              : `Show ${extraCount} more citation${extraCount > 1 ? 's' : ''} (${extraLabels})`
-          }
-          className="fm-pressable zephyr-cite-more inline-flex items-center justify-center align-baseline mx-[1px] px-[4.5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-medium leading-tight cursor-pointer"
-        >
-          +{extraCount}
-        </button>
-      </span>
-    );
-  }
+  const shown = expanded ? items : items.slice(0, 1);
+  const extraCount = items.length - shown.length;
 
   return (
-    <span className="inline-flex flex-wrap items-baseline">
-      {items.map((item) => (
-        <CitationPillButton key={item.idx} item={item} onCiteClick={onCiteClick} isZh={isZh} />
+    <>
+      {shown.map((item) => (
+        <Citation
+          key={item.key}
+          index={item.idx}
+          para={item.para}
+          sourceIndex={item.sourceIndex}
+          sourceTitle={item.sourceTitle}
+          onCiteClick={onCiteClick}
+        />
       ))}
-    </span>
+      {extraCount > 0 && (
+        <CiteMark
+          onClick={() => setExpanded(true)}
+          title={isZh ? `还有 ${extraCount} 处引用` : `${extraCount} more citations`}
+        >
+          +{extraCount}
+        </CiteMark>
+      )}
+    </>
   );
 }
 
+const CITE_ATOM = '(?:\\d{1,2}-\\d{1,3}|\\d{1,3})';
 const CITE_CLUSTER_PATTERN =
-  '\\[\\d{1,3}(?:\\s*[,，、]\\s*\\d{1,3})*\\](?:\\s*[,，、]?\\s*\\[\\d{1,3}(?:\\s*[,，、]\\s*\\d{1,3})*\\])*';
+  `\\[${CITE_ATOM}(?:\\s*[,，、]\\s*${CITE_ATOM})*\\](?:\\s*[,，、]?\\s*\\[${CITE_ATOM}(?:\\s*[,，、]\\s*${CITE_ATOM})*\\])*`;
 const TEXT_CITE_TOKEN_RE = new RegExp(`(${CITE_CLUSTER_PATTERN})`, 'g');
 const VIDEO_CITE_TOKEN_RE = new RegExp(
   `(${CITE_CLUSTER_PATTERN}|\\[\\d{1,2}:\\d{2}(?::\\d{2})?\\]|[（(]\\d{1,2}:\\d{2}(?::\\d{2})?[)）])`,
@@ -172,28 +132,48 @@ const VIDEO_CITE_TOKEN_RE = new RegExp(
 function parseCitationCluster(
   token: string,
   paragraphMap: Map<number, PageParagraph>,
+  sourceCitationMap?: Map<string, ResolvedSourceCitation>,
 ): ResolvedCitationItem[] | null {
-  const bracketMatches = token.match(/\[\d{1,3}(?:\s*[,，、]\s*\d{1,3})*\]/g);
+  const bracketRe = new RegExp(`\\[${CITE_ATOM}(?:\\s*[,，、]\\s*${CITE_ATOM})*\\]`, 'g');
+  const bracketMatches = token.match(bracketRe);
   if (!bracketMatches || bracketMatches.length === 0) return null;
 
   const resolved: ResolvedCitationItem[] = [];
-  const seen = new Set<number>();
+  const seen = new Set<string>();
+  const atomRe = /\d{1,2}-\d{1,3}|\d{1,3}/g;
 
   for (const bracket of bracketMatches) {
-    const nums = bracket.match(/\d{1,3}/g);
-    if (!nums || nums.length === 0) continue;
-    // For comma-joined brackets like [1, 2], require every number to be a valid paragraph index
-    // so ordinary prose arrays like [0, 1] are never mistakenly rewritten.
-    if (nums.length > 1 && nums.some((n) => !paragraphMap.has(Number(n)))) {
+    const atoms = bracket.match(atomRe);
+    if (!atoms || atoms.length === 0) continue;
+
+    const lookupAtom = (raw: string): ResolvedCitationItem | null => {
+      if (raw.includes('-')) {
+        if (!sourceCitationMap) return null;
+        const entry = sourceCitationMap.get(raw);
+        if (!entry) return null;
+        return {
+          key: raw,
+          idx: entry.para.index,
+          para: entry.para,
+          sourceIndex: entry.sourceIndex,
+          sourceTitle: entry.sourceTitle,
+        };
+      }
+      const idx = Number(raw);
+      const para = paragraphMap.get(idx);
+      if (!para) return null;
+      return { key: `0-${idx}`, idx, para };
+    };
+
+    // For comma-joined brackets like [1, 2], require every item to resolve so ordinary prose arrays like [0, 1] are untouched.
+    if (atoms.length > 1 && atoms.some((a) => !lookupAtom(a))) {
       return null;
     }
-    for (const raw of nums) {
-      const idx = Number(raw);
-      if (seen.has(idx)) continue;
-      const para = paragraphMap.get(idx);
-      if (!para) continue;
-      seen.add(idx);
-      resolved.push({ idx, para });
+    for (const raw of atoms) {
+      const item = lookupAtom(raw);
+      if (!item || seen.has(item.key)) continue;
+      seen.add(item.key);
+      resolved.push(item);
     }
   }
 
@@ -203,10 +183,11 @@ function parseCitationCluster(
 function renderTextWithCitations(
   text: string,
   paragraphMap: Map<number, PageParagraph>,
-  onCiteClick: (index: number, snippet?: string) => void,
+  onCiteClick: (index: number, snippet?: string, sourceIndex?: number) => void,
   isZh: boolean,
   isVideo?: boolean,
   onSeekVideo?: (seconds: number) => void,
+  sourceCitationMap?: Map<string, ResolvedSourceCitation>,
 ): React.ReactNode {
   const tokenRegex = isVideo && onSeekVideo ? VIDEO_CITE_TOKEN_RE : TEXT_CITE_TOKEN_RE;
 
@@ -217,11 +198,11 @@ function renderTextWithCitations(
     if (!part) return null;
 
     if (part.startsWith('[') && !part.includes(':')) {
-      const cluster = parseCitationCluster(part, paragraphMap);
+      const cluster = parseCitationCluster(part, paragraphMap, sourceCitationMap);
       if (cluster) {
         return (
           <CitationCluster
-            key={`cite-${cluster[0].idx}-${i}`}
+            key={`cite-${cluster[0].key}-${i}`}
             items={cluster}
             onCiteClick={onCiteClick}
             isZh={isZh}
@@ -236,42 +217,43 @@ function renderTextWithCitations(
       if (tsMatch) {
         const seconds = parseTimestampToSeconds(tsMatch[1]);
         if (seconds !== null) {
-          const tsDisplay = formatTimestamp(seconds);
           return (
-            <button
+            <TimeCitation
               key={`ts-${seconds}-${i}`}
-              type="button"
-              onClick={() => onSeekVideo(seconds)}
-              title={
-                isZh
-                  ? `跳转视频至 ${tsDisplay}`
-                  : `Seek video to ${tsDisplay}`
-              }
-              className="fm-pressable zephyr-seek-pill inline-flex items-center justify-center gap-[3px] align-baseline mx-[2px] px-[6px] py-[1px] rounded-[6px] font-mono-tabular text-[10.5px] font-semibold leading-tight cursor-pointer"
-            >
-              <Play strokeWidth={2.2} className="w-[8.5px] h-[8.5px] fill-current shrink-0" />
-              <span>{tsDisplay}</span>
-            </button>
+              label={formatTimestamp(seconds)}
+              seconds={seconds}
+              onSeek={onSeekVideo}
+            />
           );
         }
       }
     }
 
-    return part;
+    // The next part is a citation: a no-break space keeps it on the line of the last word
+    return i + 1 < parts.length ? part.replace(/ +$/, '\u00a0') : part;
   });
 }
 
 function injectCitations(
   children: React.ReactNode,
   paragraphMap: Map<number, PageParagraph>,
-  onCiteClick: (index: number, snippet?: string) => void,
+  onCiteClick: (index: number, snippet?: string, sourceIndex?: number) => void,
   isZh: boolean,
   isVideo?: boolean,
   onSeekVideo?: (seconds: number) => void,
+  sourceCitationMap?: Map<string, ResolvedSourceCitation>,
 ): React.ReactNode {
   return React.Children.map(children, (child) => {
     if (typeof child === 'string') {
-      return renderTextWithCitations(child, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo);
+      return renderTextWithCitations(
+        child,
+        paragraphMap,
+        onCiteClick,
+        isZh,
+        isVideo,
+        onSeekVideo,
+        sourceCitationMap,
+      );
     }
     if (React.isValidElement<{ children?: React.ReactNode }>(child)) {
       if (child.type === 'code' || child.type === 'pre') {
@@ -286,6 +268,7 @@ function injectCitations(
             isZh,
             isVideo,
             onSeekVideo,
+            sourceCitationMap,
           ),
         });
       }
@@ -333,38 +316,23 @@ function CodeBlock({
 
   return (
     <div
-      className="my-3 rounded-[10px] border overflow-hidden"
-      style={{
-        backgroundColor: 'var(--code-bg)',
-        borderColor: 'var(--border-subtle)',
-      }}
+      className="my-3 rounded-[12px] overflow-hidden"
+      style={{ backgroundColor: 'var(--bg-subtle)' }}
     >
-      <div
-        className="flex items-center justify-between gap-2 px-3 py-1.5 border-b"
-        style={{
-          backgroundColor: 'var(--code-header-bg)',
-          borderColor: 'var(--border-subtle)',
-        }}
-      >
-        <span
-          className="font-mono-tabular text-[11px] font-medium select-none truncate"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          {language}
-        </span>
+      <div className="ui-field flex items-center justify-between gap-2 pl-3.5 pr-1.5 pt-1.5 -mb-1.5">
+        <span className="ui-sub font-mono select-none truncate">{language}</span>
         <button
           type="button"
           onClick={handleCopyCode}
-          className="fm-pressable inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[11.5px] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
-          style={{ color: copied ? 'var(--success)' : 'var(--text-secondary)' }}
-          title={t('复制代码', 'Copy code')}
+          className="ui-ib ui-ib-sm fm-pressable"
+          title={copied ? t('已复制', 'Copied') : t('复制代码', 'Copy code')}
+          aria-label={t('复制代码', 'Copy code')}
         >
           {copied ? (
-            <Check strokeWidth={2} className="w-3.5 h-3.5" />
+            <Check strokeWidth={2} className="w-[15px] h-[15px]" />
           ) : (
-            <Copy strokeWidth={1.85} className="w-3.5 h-3.5" />
+            <Copy strokeWidth={1.6} className="w-[15px] h-[15px]" />
           )}
-          <span>{copied ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
         </button>
       </div>
       <pre>{children}</pre>
@@ -385,7 +353,8 @@ function isOverviewHeading(children: React.ReactNode): boolean {
 interface MarkdownSegmentProps {
   md: string;
   paragraphMap: Map<number, PageParagraph>;
-  onCiteClick: (index: number, snippet?: string) => void;
+  sourceCitationMap?: Map<string, ResolvedSourceCitation>;
+  onCiteClick: (index: number, snippet?: string, sourceIndex?: number) => void;
   onCopy: (text: string) => void;
   isZh: boolean;
   isVideo?: boolean;
@@ -399,6 +368,7 @@ interface MarkdownSegmentProps {
 const MarkdownSegment = memo(function MarkdownSegment({
   md,
   paragraphMap,
+  sourceCitationMap,
   onCiteClick,
   onCopy,
   isZh,
@@ -415,35 +385,35 @@ const MarkdownSegment = memo(function MarkdownSegment({
       ),
       h2: ({ children }) => (
         <h2 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>
-          {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}
+          {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo, sourceCitationMap)}
         </h2>
       ),
       h3: ({ children }) => (
         <h3 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>
-          {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}
+          {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo, sourceCitationMap)}
         </h3>
       ),
       h4: ({ children }) => (
         <h4 data-overview-heading={isOverviewHeading(children) ? 'true' : undefined}>
-          {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}
+          {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo, sourceCitationMap)}
         </h4>
       ),
       p: ({ children }) => (
-        <p>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}</p>
+        <p>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo, sourceCitationMap)}</p>
       ),
       li: ({ children }) => (
-        <li>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}</li>
+        <li>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo, sourceCitationMap)}</li>
       ),
       blockquote: ({ children }) => (
         <blockquote>
-          {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}
+          {injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo, sourceCitationMap)}
         </blockquote>
       ),
       td: ({ children }) => (
-        <td>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}</td>
+        <td>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo, sourceCitationMap)}</td>
       ),
       th: ({ children }) => (
-        <th>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo)}</th>
+        <th>{injectCitations(children, paragraphMap, onCiteClick, isZh, isVideo, onSeekVideo, sourceCitationMap)}</th>
       ),
       a: ({ href, children }) => {
         const safeHref = sanitizeHttpUrl(href);
@@ -455,8 +425,8 @@ const MarkdownSegment = memo(function MarkdownSegment({
             href={safeHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="underline decoration-dotted underline-offset-2 hover:opacity-80"
-            style={{ color: 'var(--cite-fg)' }}
+            className="underline underline-offset-[3px] decoration-[var(--border-strong)] hover:decoration-current"
+            style={{ color: 'var(--ac)' }}
           >
             {children}
           </a>
@@ -473,15 +443,15 @@ const MarkdownSegment = memo(function MarkdownSegment({
             href={safeSrc}
             target="_blank"
             rel="noopener noreferrer"
-            className="underline decoration-dotted underline-offset-2 hover:opacity-80"
-            style={{ color: 'var(--cite-fg)' }}
+            className="underline underline-offset-[3px] decoration-[var(--border-strong)] hover:decoration-current"
+            style={{ color: 'var(--ac)' }}
           >
             {isZh ? `[图片] ${label}` : `[Image] ${label}`}
           </a>
         );
       },
     }),
-    [paragraphMap, onCiteClick, onCopy, isZh, isVideo, onSeekVideo],
+    [paragraphMap, sourceCitationMap, onCiteClick, onCopy, isZh, isVideo, onSeekVideo],
   );
 
   const processedMd = useMemo(() => preprocessMarkdownForCjk(md), [md]);
@@ -503,6 +473,7 @@ export const StreamingMessage = memo(function StreamingMessage({
   tabId,
   videoMeta,
   paragraphs,
+  sources,
   showThinkingTrace,
   onCiteClick,
   onSeekVideo,
@@ -519,13 +490,36 @@ export const StreamingMessage = memo(function StreamingMessage({
   const [expandWebSources, setExpandWebSources] = useState(false);
   const [telemetryHover, setTelemetryHover] = useState(false);
   const [telemetryPinned, setTelemetryPinned] = useState(false);
+  const [telemetryBelow, setTelemetryBelow] = useState(false);
   const showTelemetry = telemetryHover || telemetryPinned;
+  const openTelemetry = (button: HTMLElement) => {
+    // Short answers sit near the top, where the popover would be cut off by the header
+    setTelemetryBelow(button.getBoundingClientRect().top < 270);
+    setTelemetryHover(true);
+  };
 
   const paragraphMap = useMemo(() => {
     const map = new Map<number, PageParagraph>();
     for (const p of paragraphs) map.set(p.index, p);
     return map;
   }, [paragraphs]);
+
+  const sourceCitationMap = useMemo(() => {
+    if (!sources || sources.length <= 1) return undefined;
+    const map = new Map<string, ResolvedSourceCitation>();
+    sources.forEach((src, sIdx) => {
+      const sourceIndex = sIdx + 1;
+      const sourceTitle = src.title || src.url;
+      for (const para of src.paragraphs) {
+        map.set(`${sourceIndex}-${para.index}`, {
+          sourceIndex,
+          sourceTitle,
+          para,
+        });
+      }
+    });
+    return map;
+  }, [sources]);
 
   const cleanText = useMemo(
     () =>
@@ -594,9 +588,6 @@ export const StreamingMessage = memo(function StreamingMessage({
             : message.displayPromptName === '技术拆解'
               ? 'builtin-tech'
               : 'custom');
-    const isBuiltin =
-      message.displayPromptBuiltin ?? inferredBuiltinId.startsWith('builtin-');
-
     const displayDividerName = message.displayPromptName
       ? localizePromptNameById(inferredBuiltinId, message.displayPromptName, locale)
       : undefined;
@@ -606,38 +597,12 @@ export const StreamingMessage = memo(function StreamingMessage({
         variants={LIST_ITEM_VARIANTS}
         initial="initial"
         animate="animate"
-        className="flex items-center gap-3 pt-2 pb-0.5 select-none"
+        className="flex items-center gap-3 pt-1 select-none"
         role="separator"
       >
-        <span
-          className="h-px flex-1"
-          style={{ backgroundColor: 'var(--border-strong)' }}
-        />
-        {displayDividerName ? (
-          <span
-            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11.5px] font-medium shrink-0"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-strong)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <PromptIcon
-              template={{ id: inferredBuiltinId, isBuiltin }}
-              className="w-3.5 h-3.5 shrink-0"
-            />
-            <span>{displayDividerName}</span>
-          </span>
-        ) : (
-          <span
-            className="w-1.5 h-1.5 rounded-full shrink-0"
-            style={{ backgroundColor: 'var(--border-strong)' }}
-          />
-        )}
-        <span
-          className="h-px flex-1"
-          style={{ backgroundColor: 'var(--border-strong)' }}
-        />
+        <span className="h-px flex-1" style={{ backgroundColor: 'var(--border-subtle)' }} />
+        {displayDividerName && <span className="ui-sub shrink-0">{displayDividerName}</span>}
+        <span className="h-px flex-1" style={{ backgroundColor: 'var(--border-subtle)' }} />
       </m.div>
     );
   }
@@ -648,27 +613,17 @@ export const StreamingMessage = memo(function StreamingMessage({
         variants={LIST_ITEM_VARIANTS}
         initial="initial"
         animate="animate"
-        className={`flex justify-end ${isFirstMessage ? '' : 'pt-5 border-t'}`}
-        style={isFirstMessage ? undefined : { borderColor: 'var(--border-subtle)' }}
+        className="flex justify-end"
       >
         <div
-          className="max-w-[88%] rounded-[12px] rounded-tr-[4px] px-3 py-2 leading-relaxed border"
+          className="max-w-[86%] rounded-[16px] px-3.5 py-[7px] leading-[1.7]"
           style={{
-            fontSize: 'var(--zephyr-content-font-size, 13.5px)',
+            fontSize: 'var(--zephyr-content-font-size, 14px)',
             backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-subtle)',
-            color: 'var(--text-primary)',
           }}
         >
           {message.displayPromptName && (
-            <div
-              className="mb-1 inline-flex items-center gap-1 text-[11px] font-medium px-1.5 py-0.5 rounded-[5px]"
-              style={{
-                backgroundColor: 'var(--accent-soft)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <Sparkles strokeWidth={1.85} className="w-3 h-3" />
+            <div className="ui-sub">
               {localizePromptNameById(
                 message.displayPromptId || 'custom',
                 message.displayPromptName,
@@ -688,7 +643,7 @@ export const StreamingMessage = memo(function StreamingMessage({
   const isSearchingWeb = Boolean(
     isStreaming && message.steps?.some((s) => s.id === 'step-web-search' && s.status === 'running'),
   );
-  const webSources = message.webSources || [];
+  const webSources = (message.webSources || []).filter((src) => sanitizeHttpUrl(src.url));
 
   const totalTokens =
     message.usage && (message.usage.inputTokens || message.usage.outputTokens)
@@ -703,13 +658,35 @@ export const StreamingMessage = memo(function StreamingMessage({
       ? Math.min(100, Math.round((cachedTokens / message.usage.inputTokens) * 100))
       : undefined;
   const tokenSpeed = !isStreaming ? computeMessageTokenSpeed(message) : null;
-  const hasTelemetry = Boolean(
-    message.modelLabel ||
-      totalTokens !== undefined ||
-      cachedTokens !== undefined ||
-      message.durationMs !== undefined ||
-      tokenSpeed,
-  );
+  const statRows: Array<[string, string]> = [];
+  if (message.modelLabel) statRows.push([t('模型', 'Model'), message.modelLabel]);
+  if (totalTokens !== undefined) {
+    statRows.push([t('总用量', 'Total'), `${totalTokens.toLocaleString()} token`]);
+  }
+  if (message.usage?.inputTokens !== undefined) {
+    statRows.push([
+      t('输入 / 输出', 'In / out'),
+      `${message.usage.inputTokens.toLocaleString()} / ${(message.usage.outputTokens || 0).toLocaleString()}`,
+    ]);
+  }
+  if (cachedTokens !== undefined) {
+    statRows.push([
+      t('缓存命中', 'Cache hit'),
+      `${cachedTokens.toLocaleString()}${cacheHitPct !== undefined ? ` (${cacheHitPct}%)` : ''}`,
+    ]);
+  }
+  if (message.durationMs !== undefined) {
+    statRows.push([
+      t('耗时', 'Time'),
+      t(`${(message.durationMs / 1000).toFixed(1)} 秒`, `${(message.durationMs / 1000).toFixed(1)}s`),
+    ]);
+  }
+  if (tokenSpeed) {
+    statRows.push([
+      t('生成速度', 'Speed'),
+      `${tokenSpeed.source === 'estimate' ? '~' : ''}${formatTokenSpeed(tokenSpeed.tokensPerSec)}`,
+    ]);
+  }
 
   const handleCopy = () => {
     const base = hasIUI ? segmentsToCleanMarkdown(segments) : cleanText;
@@ -723,6 +700,7 @@ export const StreamingMessage = memo(function StreamingMessage({
       key={key}
       md={md}
       paragraphMap={paragraphMap}
+      sourceCitationMap={sourceCitationMap}
       onCiteClick={onCiteClick}
       onCopy={onCopy}
       isZh={isZh}
@@ -784,17 +762,16 @@ export const StreamingMessage = memo(function StreamingMessage({
       ) : (
         isStreaming &&
         !cleanText && (
-          <div className="mb-2 py-0.5">
-            <PixelLoader
+          <div className="mb-3">
+            <ReadingLoader
               label={
                 isLoadingImages
-                  ? t('读取正文图片中', 'Reading page images')
+                  ? t('正在读取图片', 'Reading images')
                   : isSearchingWeb
-                    ? t('联网检索中', 'Searching web')
-                    : t('生成中', 'Generating')
+                    ? t('正在联网检索', 'Searching the web')
+                    : t('正在写回答', 'Writing')
               }
               startedAt={message.createdAt}
-              compact
             />
           </div>
         )
@@ -804,7 +781,7 @@ export const StreamingMessage = memo(function StreamingMessage({
         showPlainText && hasRichView ? (
           renderMarkdownBlock(plainMarkdown, 'plain-md')
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-5">
             {segments.map((seg, idx) =>
               seg.kind === 'markdown' ? (
                 renderMarkdownWithVideoFrames(seg.content, idx, `md-${idx}`)
@@ -820,6 +797,7 @@ export const StreamingMessage = memo(function StreamingMessage({
                   isClosed={seg.isClosed || !isStreaming}
                   hasPartialTail={seg.hasPartialTail}
                   paragraphMap={paragraphMap}
+                  sourceCitationMap={sourceCitationMap}
                   onCiteClick={onCiteClick}
                   onSeekVideo={isVideo ? onSeekVideo : undefined}
                   onAsk={onFollowUpClick}
@@ -832,358 +810,226 @@ export const StreamingMessage = memo(function StreamingMessage({
       )}
 
       {message.status === 'error' && message.error && (
-        <div
-          className="mt-2 flex items-start gap-2 rounded-[9px] border px-2.5 py-2 text-[12px]"
-          style={{
-            backgroundColor: 'var(--danger-soft)',
-            borderColor: 'var(--border-subtle)',
-            color: 'var(--danger)',
-          }}
-        >
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+        <div className="ui-note ui-note-error mt-3 !items-start">
           <div className="min-w-0 flex-1 break-words">{message.error}</div>
+          <button
+            type="button"
+            onClick={() => onRegenerate(message.id)}
+            className="ui-link !text-current leading-[1.5]"
+          >
+            {t('重试', 'Retry')}
+          </button>
         </div>
       )}
 
       {message.status === 'done' && message.finishReason && (
-        <div
-          className="mt-1.5 flex items-center gap-1.5 text-[11.5px]"
-          style={{ color: 'var(--warning)' }}
-        >
-          <AlertCircle strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-          <span>
-            {message.finishReason === 'length'
-              ? t('已达最大输出 Token 上限，回答被截断', 'Truncated: hit Max Output Tokens')
-              : message.finishReason === 'content_filter'
-                ? t('部分内容被安全策略过滤', 'Partially blocked by a safety filter')
-                : t('连接提前结束，回答可能不完整', 'Connection ended early; answer may be incomplete')}
-          </span>
+        <div className="ui-note ui-note-warn mt-3">
+          {message.finishReason === 'length'
+            ? t(
+                '达到单次输出上限，回答没写完。点底栏的模型名，在「回答参数」里调高。',
+                'The answer hit the output limit. Click the model name below and raise it in Answer settings.',
+              )
+            : message.finishReason === 'content_filter'
+              ? t('部分内容被模型的安全策略拦截', 'Part of the answer was blocked by a safety filter')
+              : t('连接提前结束，回答可能不完整', 'The connection ended early; the answer may be incomplete')}
         </div>
       )}
 
       {message.notices && message.notices.length > 0 && (
-        <div className="mt-1.5 space-y-0.5 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+        <div className="ui-sub mt-2 space-y-0.5">
           {message.notices.map((n) => (
-            <div key={n} className="flex items-start gap-1.5">
-              <Info strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0 mt-px" />
-              <span>{n}</span>
-            </div>
+            <div key={n}>{n}</div>
           ))}
         </div>
       )}
 
       {message.status === 'aborted' && (
-        <div
-          className="mt-1.5 text-[11.5px]"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          {t('已中止生成', 'Generation stopped')}
-        </div>
+        <div className="ui-sub mt-2">{t('已停止生成', 'Stopped')}</div>
       )}
 
-      {/* External Web Search Sources (collapsed by default to preserve reading viewport) */}
-      {webSources.length > 0 && (
-        <div className="mt-2.5">
+      {!isStreaming && (cleanText || message.status === 'error') && (
+        <div className="relative flex items-center mt-2 -ml-[7px]">
+          {cleanText && (
+            <button
+              type="button"
+              onClick={handleCopy}
+              title={copied ? t('已复制', 'Copied') : t('复制', 'Copy')}
+              aria-label={t('复制', 'Copy')}
+              className="ui-ib ui-ib-sm fm-pressable"
+            >
+              {copied ? (
+                <Check strokeWidth={2} className="w-4 h-4" />
+              ) : (
+                <Copy strokeWidth={1.6} className="w-4 h-4" />
+              )}
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setExpandWebSources((v) => !v)}
-            className="fm-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] border text-[11.5px] hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
-            style={{
-              backgroundColor: expandWebSources ? 'var(--tool-web-bg)' : 'var(--bg-surface)',
-              borderColor: expandWebSources ? 'var(--tool-web-border)' : 'var(--border-subtle)',
-              color: expandWebSources ? 'var(--tool-web-fg)' : 'var(--text-secondary)',
-            }}
+            onClick={() => onRegenerate(message.id)}
+            title={t('重新生成', 'Regenerate')}
+            aria-label={t('重新生成', 'Regenerate')}
+            className="ui-ib ui-ib-sm fm-pressable"
           >
-            <Globe strokeWidth={1.6} className="w-3.5 h-3.5 shrink-0" />
-            <span className="font-medium">
-              {isZh
-                ? `联网参考来源 (${webSources.length})`
-                : `Web Sources (${webSources.length})`}
-            </span>
-            <ChevronDown
-              strokeWidth={1.75}
-              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
-                expandWebSources ? 'rotate-180' : ''
-              }`}
-            />
+            <RotateCcw strokeWidth={1.6} className="w-4 h-4" />
           </button>
+          {hasRichView && (
+            <button
+              type="button"
+              onClick={() => setShowPlainText((v) => !v)}
+              title={
+                showPlainText
+                  ? t('显示视图和图片', 'Show views and images')
+                  : t('只看文字', 'Text only')
+              }
+              aria-label={t('只看文字', 'Text only')}
+              aria-pressed={showPlainText}
+              className="ui-ib ui-ib-sm fm-pressable"
+            >
+              {showPlainText ? (
+                <LayoutGrid strokeWidth={1.6} className="w-4 h-4" />
+              ) : (
+                <FileText strokeWidth={1.6} className="w-4 h-4" />
+              )}
+            </button>
+          )}
+          {cleanText && onShareTelegraph && (
+            <button
+              type="button"
+              onClick={() => onShareTelegraph(message.id)}
+              title={
+                message.telegraph?.url
+                  ? t('已发布，查看链接或更新', 'Published; view the link or update it')
+                  : t('发布为公开网页', 'Publish as a public page')
+              }
+              aria-label={t('发布为公开网页', 'Publish as a public page')}
+              className="ui-ib ui-ib-sm fm-pressable"
+            >
+              <Share strokeWidth={1.6} className="w-4 h-4" />
+              {message.telegraph?.url && (
+                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
+              )}
+            </button>
+          )}
+          {statRows.length > 0 && (
+            <button
+              type="button"
+              onMouseEnter={(e) => openTelemetry(e.currentTarget)}
+              onMouseLeave={() => setTelemetryHover(false)}
+              onClick={() => setTelemetryPinned((v) => !v)}
+              onFocus={(e) => openTelemetry(e.currentTarget)}
+              onBlur={() => {
+                setTelemetryHover(false);
+                setTelemetryPinned(false);
+              }}
+              aria-label={t('用量与耗时', 'Usage and timing')}
+              aria-expanded={showTelemetry}
+              className="ui-ib ui-ib-sm fm-pressable"
+            >
+              <Info strokeWidth={1.6} className="w-4 h-4" />
+            </button>
+          )}
 
-          <AnimatePresence initial={false}>
-            {expandWebSources && (
+          <AnimatePresence>
+            {showTelemetry && (
               <m.div
-                key="web-sources-list"
-                initial={{ height: 0, opacity: 0 }}
-                animate={{
-                  height: 'auto',
-                  opacity: 1,
-                  transition: {
-                    height: { duration: 0.2, ease: EASE_FUNCTIONAL },
-                    opacity: { duration: 0.16, delay: 0.04 },
-                  },
-                }}
-                exit={{
-                  height: 0,
-                  opacity: 0,
-                  transition: {
-                    opacity: { duration: 0.1 },
-                    height: { duration: 0.16, delay: 0.04, ease: EASE_FUNCTIONAL },
-                  },
-                }}
-                className="overflow-hidden"
+                key="telemetry-popover"
+                role="tooltip"
+                variants={POPOVER_VARIANTS}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className={`ui-pop absolute left-[7px] z-30 w-[240px] px-3.5 py-2.5 text-[13px] pointer-events-none ${
+                  telemetryBelow
+                    ? 'origin-top-left top-full mt-1.5'
+                    : 'origin-bottom-left bottom-full mb-1.5'
+                }`}
               >
-                <div className="pt-2 flex flex-wrap gap-1.5">
-                  {webSources.map((src, sIdx) => {
-                    const safeUrl = sanitizeHttpUrl(src.url);
-                    if (!safeUrl) return null;
-                    const domain = src.siteName || extractDomain(safeUrl);
-                    return (
-                      <a
-                        key={`${safeUrl}-${sIdx}`}
-                        href={safeUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title={src.snippet ? `${src.title}\n${src.snippet}` : src.title}
-                        className="fm-pressable inline-flex items-center gap-1.5 max-w-full px-2 py-1 rounded-[7px] border text-[11.5px] hover:bg-[var(--bg-subtle)] transition-colors"
-                        style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-secondary)',
-                        }}
-                      >
-                        <span
-                          className="font-mono-tabular text-[10px] font-semibold px-1 py-[0.5px] rounded shrink-0"
-                          style={{
-                            backgroundColor: 'var(--bg-subtle)',
-                            color: 'var(--text-muted)',
-                          }}
-                        >
-                          {sIdx + 1}
-                        </span>
-                        <span
-                          className="truncate max-w-[160px]"
-                          style={{ color: 'var(--text-primary)' }}
-                        >
-                          {src.title}
-                        </span>
-                        <span
-                          className="text-[10.5px] truncate max-w-[90px] shrink-0"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          {domain}
-                        </span>
-                        <ExternalLink strokeWidth={1.75} className="w-3 h-3 shrink-0 opacity-60" />
-                      </a>
-                    );
-                  })}
-                </div>
+                {statRows.map(([label, value]) => (
+                  <div key={label} className="flex items-baseline justify-between gap-3 py-0.5">
+                    <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+                      {label}
+                    </span>
+                    <span className="font-mono-tabular truncate">{value}</span>
+                  </div>
+                ))}
               </m.div>
             )}
           </AnimatePresence>
-        </div>
-      )}
 
-      {/* Action & telemetry footer */}
-      {!isStreaming && (cleanText || message.status === 'error') && (
-        <div
-          className="mt-3 pt-1 flex items-center justify-between gap-2 text-[12px]"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          <div className="flex items-center gap-1 shrink-0">
-            {cleanText && (
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] whitespace-nowrap hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
-                style={{ color: copied ? 'var(--success)' : 'var(--text-secondary)' }}
-              >
-                {copied ? (
-                  <Check strokeWidth={2} className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <Copy strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span>{copied ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
-              </button>
-            )}
+          <span className="flex-1" />
+
+          {webSources.length > 0 && (
             <button
               type="button"
-              onClick={() => onRegenerate(message.id)}
-              className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] whitespace-nowrap hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
+              onClick={() => setExpandWebSources((v) => !v)}
+              aria-expanded={expandWebSources}
+              className="ui-sub inline-flex items-center gap-1 min-h-[30px] hover:text-[var(--text-primary)] aria-expanded:text-[var(--text-primary)] cursor-pointer"
             >
-              <RotateCcw strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('重试', 'Retry')}</span>
+              {t(`${webSources.length} 个网页来源`, `${webSources.length} web sources`)}
+              <ChevronDown
+                strokeWidth={1.6}
+                className={`w-[13px] h-[13px] transition-transform duration-150 ${
+                  expandWebSources ? 'rotate-180' : ''
+                }`}
+              />
             </button>
-            {hasRichView && (
-              <button
-                type="button"
-                onClick={() => setShowPlainText((v) => !v)}
-                className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] whitespace-nowrap hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-                title={
-                  showPlainText
-                    ? hasIUI
-                      ? t('切回智能视图', 'Switch to Intelligent UI')
-                      : t('切回图文视图', 'Switch to visual view')
-                    : t('切换为纯文本 Markdown', 'Switch to plain Markdown')
-                }
-              >
-                {showPlainText ? (
-                  <LayoutGrid strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <FileText strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span>{showPlainText ? t('视图', 'View') : t('纯文本', 'Text')}</span>
-              </button>
-            )}
-            {cleanText && onShareTelegraph && (
-              <button
-                type="button"
-                onClick={() => onShareTelegraph(message.id)}
-                className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] whitespace-nowrap hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
-                style={{
-                  color: message.telegraph?.url ? 'var(--text-primary)' : 'var(--text-secondary)',
-                }}
-                title={
-                  message.telegraph?.url
-                    ? t(
-                        '已发布到 Telegra.ph，点击查看链接或更新内容',
-                        'Published on Telegra.ph — click to view link or update',
-                      )
-                    : t(
-                        '发布到 Telegra.ph 生成公开分享链接',
-                        'Publish to Telegra.ph for a public share link',
-                      )
-                }
-              >
-                <Share2 strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-                <span>{message.telegraph?.url ? t('已分享', 'Shared') : t('分享', 'Share')}</span>
-                {message.telegraph?.url && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: 'var(--success)' }}
-                  />
-                )}
-              </button>
-            )}
-          </div>
-
-          {hasTelemetry && (
-            <div
-              className="relative shrink-0"
-              onMouseEnter={() => setTelemetryHover(true)}
-              onMouseLeave={() => setTelemetryHover(false)}
-            >
-              <button
-                type="button"
-                onClick={() => setTelemetryPinned((v) => !v)}
-                onFocus={() => setTelemetryHover(true)}
-                onBlur={() => {
-                  setTelemetryHover(false);
-                  setTelemetryPinned(false);
-                }}
-                aria-label={t('查看调用统计', 'View generation stats')}
-                aria-expanded={showTelemetry}
-                className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-                style={{
-                  color: showTelemetry ? 'var(--text-primary)' : 'var(--text-muted)',
-                  backgroundColor: showTelemetry ? 'var(--bg-subtle)' : 'transparent',
-                }}
-              >
-                <Info strokeWidth={1.75} className="w-3.5 h-3.5 shrink-0" />
-              </button>
-
-              <AnimatePresence>
-                {showTelemetry && (
-                  <m.div
-                    key="telemetry-popover"
-                    role="tooltip"
-                    variants={POPOVER_VARIANTS}
-                    initial="initial"
-                    animate="animate"
-                    exit="exit"
-                    className="origin-bottom-right absolute right-0 bottom-full mb-1.5 z-30 min-w-[204px] max-w-[calc(100vw-32px)] rounded-[10px] border px-3 py-2 text-[11.5px] space-y-1.5 pointer-events-none"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-strong)',
-                      boxShadow: 'var(--shadow-popover)',
-                      color: 'var(--text-secondary)',
-                    }}
-                  >
-                  {message.modelLabel && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span style={{ color: 'var(--text-muted)' }}>{t('模型', 'Model')}</span>
-                      <span
-                        className="font-mono-tabular font-medium truncate max-w-[140px]"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {message.modelLabel}
-                      </span>
-                    </div>
-                  )}
-                  {totalTokens !== undefined && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span style={{ color: 'var(--text-muted)' }}>{t('总用量', 'Total')}</span>
-                      <span
-                        className="font-mono-tabular font-medium"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {totalTokens.toLocaleString()} tok
-                      </span>
-                    </div>
-                  )}
-                  {message.usage?.inputTokens !== undefined && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        {t('输入 / 输出', 'In / Out')}
-                      </span>
-                      <span className="font-mono-tabular">
-                        {message.usage.inputTokens.toLocaleString()} /{' '}
-                        {(message.usage.outputTokens || 0).toLocaleString()}
-                      </span>
-                    </div>
-                  )}
-                  {cachedTokens !== undefined && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span style={{ color: 'var(--text-muted)' }}>{t('缓存命中', 'Cache Hit')}</span>
-                      <span
-                        className="font-mono-tabular font-medium"
-                        style={{ color: 'var(--success)' }}
-                      >
-                        {cachedTokens.toLocaleString()} tok
-                        {cacheHitPct !== undefined ? ` (${cacheHitPct}%)` : ''}
-                      </span>
-                    </div>
-                  )}
-                  {message.durationMs !== undefined && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span style={{ color: 'var(--text-muted)' }}>{t('耗时', 'Latency')}</span>
-                      <span
-                        className="font-mono-tabular"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {(message.durationMs / 1000).toFixed(1)}s
-                      </span>
-                    </div>
-                  )}
-                  {tokenSpeed && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span style={{ color: 'var(--text-muted)' }}>{t('生成速度', 'Speed')}</span>
-                      <span
-                        className="font-mono-tabular font-medium"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {tokenSpeed.source === 'estimate' ? '~' : ''}
-                        {formatTokenSpeed(tokenSpeed.tokensPerSec)}
-                      </span>
-                    </div>
-                  )}
-                  </m.div>
-                )}
-              </AnimatePresence>
-            </div>
           )}
         </div>
       )}
+
+      <AnimatePresence initial={false}>
+        {!isStreaming && expandWebSources && webSources.length > 0 && (
+          <m.div
+            key="web-sources-list"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{
+              height: 'auto',
+              opacity: 1,
+              transition: {
+                height: { duration: 0.2, ease: EASE_FUNCTIONAL },
+                opacity: { duration: 0.16, delay: 0.04 },
+              },
+            }}
+            exit={{
+              height: 0,
+              opacity: 0,
+              transition: {
+                opacity: { duration: 0.1 },
+                height: { duration: 0.16, delay: 0.04, ease: EASE_FUNCTIONAL },
+              },
+            }}
+            className="overflow-hidden"
+          >
+            <div className="pt-1">
+              {webSources.map((src, sIdx) => {
+                const safeUrl = sanitizeHttpUrl(src.url)!;
+                return (
+                  <a
+                    key={`${safeUrl}-${sIdx}`}
+                    href={safeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={src.snippet ? `${src.title}\n${src.snippet}` : src.title}
+                    className="flex items-center gap-2 min-h-[38px] text-[13px] border-t hover:underline underline-offset-[3px]"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <span className="min-w-0 truncate">{src.title}</span>
+                    <span className="ui-sub flex-1 min-w-[60px] truncate">
+                      {src.siteName || extractDomain(safeUrl)}
+                    </span>
+                    <ExternalLink
+                      strokeWidth={1.6}
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--text-muted)' }}
+                    />
+                  </a>
+                );
+              })}
+            </div>
+          </m.div>
+        )}
+      </AnimatePresence>
     </m.div>
   );
 });

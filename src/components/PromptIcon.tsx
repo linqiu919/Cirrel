@@ -1,4 +1,4 @@
-import { Code2, FileText, Layers, Wand2, Zap } from 'lucide-react';
+import { Code2, FileText, Layers, PenLine, Zap } from 'lucide-react';
 import type { PromptTemplate } from '../types';
 
 interface PromptIconProps {
@@ -6,60 +6,16 @@ interface PromptIconProps {
   className?: string;
 }
 
+const BUILTIN_ICONS: Record<string, typeof FileText> = {
+  'builtin-tldr': Zap,
+  'builtin-deep': Layers,
+  'builtin-tech': Code2,
+};
+
 export function PromptIcon({
   template,
   className = 'w-[18px] h-[18px] shrink-0',
 }: PromptIconProps) {
-  if (!template.isBuiltin) {
-    return (
-      <Wand2
-        strokeWidth={1.85}
-        className={className}
-        style={{ color: 'var(--icon-custom)' }}
-      />
-    );
-  }
-
-  switch (template.id) {
-    case 'builtin-summary':
-      return (
-        <FileText
-          strokeWidth={1.85}
-          className={className}
-          style={{ color: 'var(--text-primary)' }}
-        />
-      );
-    case 'builtin-tldr':
-      return (
-        <Zap
-          strokeWidth={1.85}
-          className={className}
-          style={{ color: 'var(--icon-tldr)' }}
-        />
-      );
-    case 'builtin-deep':
-      return (
-        <Layers
-          strokeWidth={1.85}
-          className={className}
-          style={{ color: 'var(--icon-deep)' }}
-        />
-      );
-    case 'builtin-tech':
-      return (
-        <Code2
-          strokeWidth={1.85}
-          className={className}
-          style={{ color: 'var(--icon-tech)' }}
-        />
-      );
-    default:
-      return (
-        <FileText
-          strokeWidth={1.85}
-          className={className}
-          style={{ color: 'var(--text-secondary)' }}
-        />
-      );
-  }
+  const Icon = template.isBuiltin ? (BUILTIN_ICONS[template.id] ?? FileText) : PenLine;
+  return <Icon strokeWidth={1.6} className={className} />;
 }

@@ -3,6 +3,8 @@ export type OpenAIApiMode = 'chat' | 'responses';
 export type DisplayMode = 'sidepanel' | 'floating';
 export type FontSizePreset = 'sm' | 'md' | 'lg' | 'xl';
 export type ThemeMode = 'system' | 'light' | 'dark';
+/** Accent colour theme; every accent has its own light and dark values in style.css */
+export type AccentTheme = 'ink' | 'plum' | 'pine' | 'olive';
 export type UILanguageMode = 'system' | 'zh-CN' | 'en';
 export type ResolvedLocale = 'zh-CN' | 'en';
 export type WebSearchProvider = 'auto' | 'exa' | 'tavily' | 'native';
@@ -137,6 +139,7 @@ export interface AppSettings {
   summaryLanguage: string;
   fontSize: FontSizePreset;
   themeMode: ThemeMode;
+  accentTheme: AccentTheme;
   displayMode: DisplayMode;
   autoSummarizeOnOpen: boolean;
   intelligentUIEnabled: boolean;
@@ -257,6 +260,17 @@ export interface PageContext {
   error?: string;
 }
 
+export interface BrowserTabSummary {
+  tabId: number;
+  windowId?: number;
+  url: string;
+  title: string;
+  favIconUrl?: string;
+  active: boolean;
+  discarded: boolean;
+  pinned?: boolean;
+}
+
 export interface TraceStep {
   id: string;
   label: string;
@@ -307,6 +321,8 @@ export interface TabSession {
   title: string;
   favIconUrl?: string;
   pageContext: PageContext | null;
+  /** Additional pages attached in Multi-Tab Chat mode (source 2..N) */
+  extraContexts?: PageContext[];
   messages: ChatMessage[];
   paramsOverride: SessionParamsOverride;
   sessionProtocol?: LLMProtocol;
@@ -326,6 +342,12 @@ export interface SessionIndexEntry {
   title?: string;
   favIconUrl?: string;
   contentType?: 'article' | 'video' | 'discussion';
+  /** True when this session combines multiple browser tabs */
+  isMultiTab?: boolean;
+  /** Total source page count in multi-tab sessions */
+  sourceCount?: number;
+  /** Titles of attached source pages for search & display */
+  sourceTitles?: string[];
   /** Visible message count (assistant replies + non-hidden user questions) */
   messageCount?: number;
   /** Plain-text snippet of the first non-empty assistant summary */
@@ -340,6 +362,9 @@ export interface HistorySessionItem {
   title: string;
   favIconUrl?: string;
   contentType?: 'article' | 'video' | 'discussion';
+  isMultiTab?: boolean;
+  sourceCount?: number;
+  sourceTitles?: string[];
   messageCount: number;
   preview: string;
   contextStripped?: boolean;
@@ -360,12 +385,21 @@ export interface LLMChatMessage {
   images?: LLMImageAttachment[];
 }
 
+export type ExternalWebSearchEngine = 'exa' | 'tavily' | 'bing';
+
+export interface LLMWebSearchFallbackEngine {
+  engine: ExternalWebSearchEngine;
+  apiKey?: string;
+}
+
 export interface LLMWebSearchConfig {
   enabled: boolean;
   native: boolean;
   /** External search engine exposed to the LLM as a standard `web_search` function tool */
-  toolEngine?: 'exa' | 'tavily';
+  toolEngine?: ExternalWebSearchEngine;
   toolApiKey?: string;
+  /** Ordered runtime failover candidates used under 'auto' strategy when the primary engine fails or rate-limits */
+  fallbackEngines?: LLMWebSearchFallbackEngine[];
   maxResults?: number;
 }
 

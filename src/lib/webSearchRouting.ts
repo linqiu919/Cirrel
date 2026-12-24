@@ -5,7 +5,7 @@ import type {
 } from '../types';
 import { isDeepSeekOfficialUrl } from './defaults';
 
-export type NativeWebSearchVendor = 'deepseek' | 'gemini' | 'openrouter' | 'openai';
+export type NativeWebSearchVendor = 'deepseek' | 'gemini' | 'openrouter' | 'openai' | 'magpie';
 
 export interface ResolvedWebSearchRoute {
   mode: 'exa' | 'tavily' | 'native' | 'unconfigured';
@@ -26,12 +26,28 @@ export function isOfficialOpenAIUrl(baseUrl: string): boolean {
   return /^https?:\/\/api\.openai\.com(\/|$)/i.test(baseUrl.trim());
 }
 
+function isMagpieProfileLite(
+  profile: Pick<ProviderProfile, 'id' | 'baseUrl' | 'providerKind'>,
+): boolean {
+  if (profile.providerKind === 'magpie' || profile.id === 'profile-magpie-local') return true;
+  try {
+    const u = new URL(profile.baseUrl.trim());
+    const host = u.hostname.toLowerCase();
+    return (host === '127.0.0.1' || host === 'localhost') && u.port === '3425';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Determine whether the active provider profile supports native server-side web search.
  */
 export function supportsNativeWebSearch(
   profile: ProviderProfile,
 ): NativeWebSearchVendor | null {
+  if (isMagpieProfileLite(profile)) {
+    return 'magpie';
+  }
   if (profile.protocol === 'gemini' && isGoogleGeminiOfficialUrl(profile.baseUrl)) {
     return 'gemini';
   }
@@ -112,6 +128,9 @@ export function getWebSearchRouteLabel(
     }
     if (route.nativeVendor === 'openai') {
       return isZh ? 'OpenAI 原生联网' : 'OpenAI Web Search';
+    }
+    if (route.nativeVendor === 'magpie') {
+      return isZh ? 'Magpie 原生联网' : 'Magpie Native Web';
     }
     return isZh ? '模型原生联网' : 'Model Native';
   }

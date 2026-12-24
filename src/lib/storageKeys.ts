@@ -9,7 +9,7 @@ export const SEEDED_PRESETS_KEY = 'zephyr:seeded-presets:v1';
 export const MAGPIE_ORIGIN_KEY = 'zephyr:magpie-origin:v1';
 export const FLOATING_EXPANDED_KEY = 'zephyr_floating_expanded';
 /**
- * Non-sensitive UI preference mirror (themeMode / uiLanguage) written alongside settings.
+ * Non-sensitive UI preference mirror (themeMode / uiLanguage / accentTheme) written alongside settings.
  * Content scripts must read ONLY this key — never SETTINGS_KEY, which contains API keys.
  */
 export const UI_PREFS_KEY = 'zephyr:ui-prefs:v1';
@@ -17,6 +17,7 @@ export const UI_PREFS_KEY = 'zephyr:ui-prefs:v1';
 export interface UIPrefsMirror {
   themeMode?: 'system' | 'light' | 'dark';
   uiLanguage?: 'system' | 'zh-CN' | 'en';
+  accentTheme?: 'ink' | 'plum' | 'pine' | 'olive';
 }
 
 /** True inside extension pages / background worker; false inside content scripts running on web pages. */

@@ -1,18 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import {
-  AlertTriangle,
-  Check,
-  Copy,
-  ExternalLink,
-  Loader2,
-  Send,
-  X,
-} from 'lucide-react';
+import { Check, Copy, ExternalLink } from 'lucide-react';
 import type { TelegraphPublishInfo } from '../types';
 import { useI18n } from '../lib/i18n';
-import { BACKDROP_VARIANTS, OVERLAY_VARIANTS, POPOVER_VARIANTS } from '../lib/motion';
+import { BACKDROP_VARIANTS, OVERLAY_VARIANTS, SHEET_VARIANTS } from '../lib/motion';
 import { sanitizeHttpUrl } from '../lib/webSearchRouting';
+import { Segmented } from './settings/primitives';
 
 export type TelegraphPublishScope = 'message' | 'conversation';
 
@@ -24,7 +17,6 @@ interface TelegraphPublishModalProps {
   conversationCount: number;
   existingMessagePublish?: TelegraphPublishInfo;
   existingConversationPublish?: TelegraphPublishInfo;
-  hasCustomToken: boolean;
   onClose: () => void;
   onPublish: (opts: {
     scope: TelegraphPublishScope;
@@ -43,12 +35,11 @@ export function TelegraphPublishModal({
   conversationCount,
   existingMessagePublish,
   existingConversationPublish,
-  hasCustomToken,
   onClose,
   onPublish,
   onCopyUrl,
 }: TelegraphPublishModalProps) {
-  const { isZh, t } = useI18n();
+  const { t } = useI18n();
   const [scope, setScope] = useState<TelegraphPublishScope>('message');
   const [title, setTitle] = useState(defaultTitle);
   const [authorName, setAuthorName] = useState(defaultAuthorName);
@@ -145,7 +136,7 @@ export function TelegraphPublishModal({
           initial="initial"
           animate="animate"
           exit="exit"
-          className="fixed inset-0 z-40 flex items-center justify-center p-3"
+          className="fixed inset-0 z-40 flex items-end justify-center overflow-hidden"
         >
           <m.div
             variants={BACKDROP_VARIANTS}
@@ -156,326 +147,181 @@ export function TelegraphPublishModal({
           <m.div
             role="dialog"
             aria-modal="true"
-            aria-label={t('发布到 Telegra.ph', 'Publish to Telegra.ph')}
-            variants={POPOVER_VARIANTS}
-            className="relative w-full max-w-[380px] rounded-[13px] border overflow-hidden"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-strong)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
+            aria-label={t('发布为公开网页', 'Publish as a public page')}
+            variants={SHEET_VARIANTS}
+            className="ui-pop relative w-full max-w-[520px] max-h-full overflow-y-auto !rounded-b-none !rounded-t-[20px] p-5"
           >
-            {/* Header */}
-            <div
-              className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b"
-              style={{ borderColor: 'var(--border-subtle)' }}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <Send
-                  strokeWidth={1.85}
-                  className="w-4 h-4 shrink-0"
-                  style={{ color: 'var(--text-primary)' }}
-                />
-                <span
-                  className="text-[13px] font-semibold truncate"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {t('发布到 Telegra.ph', 'Publish to Telegra.ph')}
-                </span>
-                <span
-                  className="text-[10px] px-1.5 py-[0.5px] rounded font-medium shrink-0"
-                  style={{
-                    backgroundColor: 'var(--bg-subtle)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  {hasCustomToken ? t('自定义 Token', 'Custom Token') : t('免配置', 'Zero-config')}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={publishing}
-                onClick={onClose}
-                className="fm-pressable p-1 rounded-[7px] hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-50"
-                style={{ color: 'var(--text-muted)' }}
-                aria-label={t('关闭', 'Close')}
-              >
-                <X strokeWidth={1.9} className="w-4 h-4" />
-              </button>
-            </div>
-
             {safePublishedUrl ? (
-              <div className="p-3.5 space-y-3">
-                <div className="flex items-center gap-2 text-[12.5px] font-medium" style={{ color: 'var(--success)' }}>
-                  <Check strokeWidth={2.2} className="w-4 h-4 shrink-0" />
-                  <span>{t('已发布并自动复制链接', 'Published & link copied')}</span>
-                </div>
-
+              <>
+                <h2 className="text-[17px] font-semibold flex items-center gap-2">
+                  <Check
+                    strokeWidth={2.2}
+                    className="w-5 h-5 shrink-0"
+                    style={{ color: 'var(--success)' }}
+                  />
+                  {t('已发布，链接已复制', 'Published, link copied')}
+                </h2>
                 <a
                   href={safePublishedUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="block rounded-[9px] border px-2.5 py-2 text-[12px] font-mono-tabular break-all hover:bg-[var(--bg-subtle)] transition-colors"
-                  style={{
-                    backgroundColor: 'var(--bg-canvas)',
-                    borderColor: 'var(--border-subtle)',
-                    color: 'var(--cite-fg)',
-                  }}
+                  className="ui-note mt-4 break-all hover:underline"
                 >
                   {safePublishedUrl}
                 </a>
-
-                <div className="flex items-center gap-2 pt-0.5">
+                <div className="mt-5 flex gap-2.5">
                   <button
                     type="button"
                     onClick={() => handleCopy(safePublishedUrl)}
-                    className="fm-pressable flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[8px] border text-[12px] font-medium hover:bg-[var(--bg-subtle)] cursor-pointer"
-                    style={{
-                      borderColor: 'var(--border-strong)',
-                      color: copiedUrl ? 'var(--success)' : 'var(--text-primary)',
-                    }}
+                    className="ui-btn fm-pressable flex-1 !px-3"
                   >
-                    {copiedUrl ? (
-                      <Check strokeWidth={2} className="w-3.5 h-3.5" />
-                    ) : (
-                      <Copy strokeWidth={1.85} className="w-3.5 h-3.5" />
-                    )}
-                    <span>{copiedUrl ? t('已复制', 'Copied') : t('复制链接', 'Copy Link')}</span>
+                    {copiedUrl ? t('已复制', 'Copied') : t('再复制一次', 'Copy again')}
                   </button>
                   <a
                     href={safePublishedUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="fm-pressable flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[8px] text-[12px] font-medium hover:opacity-90"
-                    style={{
-                      backgroundColor: 'var(--btn-primary-bg)',
-                      color: 'var(--btn-primary-fg)',
-                    }}
+                    className="ui-btn ui-btn-pri fm-pressable flex-1 !px-3"
                   >
-                    <ExternalLink strokeWidth={1.9} className="w-3.5 h-3.5" />
-                    <span>{t('打开页面', 'Open Page')}</span>
+                    {t('打开网页', 'Open page')}
                   </a>
                 </div>
-              </div>
+              </>
             ) : (
-              <div className="p-3.5 space-y-3">
-                {/* Publish Scope */}
-                {hasMultipleTurns && (
-                  <div className="space-y-1">
-                    <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      {t('发布范围', 'Publish Scope')}
-                    </div>
-                    <div
-                      className="grid grid-cols-2 p-0.5 rounded-[8px]"
-                      style={{ backgroundColor: 'var(--bg-subtle)' }}
-                    >
-                      {(
-                        [
-                          { id: 'message', label: t('仅本条总结', 'This reply only') },
-                          {
-                            id: 'conversation',
-                            label: isZh
-                              ? `整段对话 (${conversationCount} 条)`
-                              : `Full chat (${conversationCount})`,
-                          },
-                        ] as const
-                      ).map((opt) => {
-                        const active = scope === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            disabled={publishing}
-                            onClick={() => {
-                              setScope(opt.id);
-                              setErrorMsg(null);
-                            }}
-                            className="py-1 rounded-[6px] text-[12px] font-medium cursor-pointer transition-colors"
-                            style={{
-                              backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
-                              color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                              boxShadow: active ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-                            }}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
+              <>
+                <h2 className="text-[17px] font-semibold">
+                  {t('发布为公开网页', 'Publish as a public page')}
+                </h2>
+                <p className="mt-1 text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                  {t(
+                    '发布到 Telegra.ph，知道链接的人都能看。发布后不能删除，只能覆盖更新，请不要放私密内容。',
+                    'Goes to Telegra.ph, where anyone with the link can read it. Pages cannot be deleted, only overwritten, so leave out anything private.',
+                  )}
+                </p>
 
-                {/* Existing Published Link Bar */}
-                {safeExistingUrl && (
-                  <div
-                    className="rounded-[9px] border px-2.5 py-2 flex items-center justify-between gap-2 text-[11.5px]"
-                    style={{
-                      backgroundColor: 'var(--bg-canvas)',
-                      borderColor: 'var(--border-subtle)',
-                    }}
-                  >
-                    <a
-                      href={safeExistingUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="min-w-0 flex-1 truncate hover:underline font-mono-tabular"
-                      style={{ color: 'var(--cite-fg)' }}
-                      title={safeExistingUrl}
-                    >
-                      {safeExistingUrl.replace(/^https?:\/\//, '')}
-                    </a>
-                    <div className="flex items-center gap-1 shrink-0">
+                <div className="mt-4 space-y-4">
+                  {hasMultipleTurns && (
+                    <Segmented<TelegraphPublishScope>
+                      label={t('发布范围', 'What to publish')}
+                      disabled={publishing}
+                      value={scope}
+                      onChange={(next) => {
+                        setScope(next);
+                        setErrorMsg(null);
+                      }}
+                      options={[
+                        { value: 'message', label: t('这条回答', 'This answer') },
+                        {
+                          value: 'conversation',
+                          label: t(
+                            `整段对话，${conversationCount} 条`,
+                            `Whole chat, ${conversationCount}`,
+                          ),
+                        },
+                      ]}
+                    />
+                  )}
+
+                  {safeExistingUrl && (
+                    <div className="ui-note !py-1.5 !pr-1.5 !gap-0.5">
+                      <span className="min-w-0 flex-1 truncate" title={safeExistingUrl}>
+                        <span style={{ color: 'var(--text-muted)' }}>{t('已发布 ', 'Published ')}</span>
+                        {safeExistingUrl.replace(/^https?:\/\//, '')}
+                      </span>
                       <button
                         type="button"
                         onClick={() => handleCopy(safeExistingUrl)}
-                        className="fm-pressable p-1 rounded hover:bg-[var(--bg-subtle)] cursor-pointer"
-                        style={{ color: copiedUrl ? 'var(--success)' : 'var(--text-muted)' }}
-                        title={t('复制已发布链接', 'Copy existing link')}
+                        title={t('复制链接', 'Copy link')}
+                        aria-label={t('复制链接', 'Copy link')}
+                        className="ui-ib ui-ib-sm hover:!bg-[var(--bg-hover)]"
                       >
                         {copiedUrl ? (
-                          <Check strokeWidth={2} className="w-3.5 h-3.5" />
+                          <Check
+                            strokeWidth={2.2}
+                            className="w-4 h-4"
+                            style={{ color: 'var(--success)' }}
+                          />
                         ) : (
-                          <Copy strokeWidth={1.85} className="w-3.5 h-3.5" />
+                          <Copy strokeWidth={1.6} className="w-4 h-4" />
                         )}
                       </button>
                       <a
                         href={safeExistingUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="fm-pressable p-1 rounded hover:bg-[var(--bg-subtle)]"
-                        style={{ color: 'var(--text-muted)' }}
-                        title={t('打开已发布页面', 'Open existing page')}
+                        title={t('打开网页', 'Open page')}
+                        aria-label={t('打开网页', 'Open page')}
+                        className="ui-ib ui-ib-sm hover:!bg-[var(--bg-hover)]"
                       >
-                        <ExternalLink strokeWidth={1.85} className="w-3.5 h-3.5" />
+                        <ExternalLink strokeWidth={1.6} className="w-4 h-4" />
                       </a>
                     </div>
-                  </div>
-                )}
-
-                {/* Title */}
-                <div className="space-y-1">
-                  <label className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {t('文章标题', 'Page Title')}
-                  </label>
-                  <input
-                    type="text"
-                    value={title}
-                    disabled={publishing}
-                    maxLength={256}
-                    onChange={(e) => setTitle(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                        e.preventDefault();
-                        handleSubmit(false);
-                      }
-                    }}
-                    placeholder={t('输入分享标题...', 'Enter share title...')}
-                    className="w-full rounded-[8px] border px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[var(--accent-border)]"
-                    style={{
-                      backgroundColor: 'var(--bg-canvas)',
-                      borderColor: 'var(--border-subtle)',
-                      color: 'var(--text-primary)',
-                    }}
-                  />
-                </div>
-
-                {/* Author */}
-                <div className="space-y-1">
-                  <label className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {t('署名（可选）', 'Author Name (Optional)')}
-                  </label>
-                  <input
-                    type="text"
-                    value={authorName}
-                    disabled={publishing}
-                    maxLength={128}
-                    onChange={(e) => setAuthorName(e.target.value)}
-                    placeholder="Cirrel"
-                    className="w-full rounded-[8px] border px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[var(--accent-border)]"
-                    style={{
-                      backgroundColor: 'var(--bg-canvas)',
-                      borderColor: 'var(--border-subtle)',
-                      color: 'var(--text-primary)',
-                    }}
-                  />
-                </div>
-
-                {/* Public privacy notice */}
-                <div
-                  className="rounded-[8px] border px-2.5 py-2 flex items-start gap-2 text-[11px] leading-relaxed"
-                  style={{
-                    backgroundColor: 'color-mix(in srgb, var(--warning) 8%, transparent)',
-                    borderColor: 'color-mix(in srgb, var(--warning) 24%, transparent)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  <AlertTriangle
-                    strokeWidth={1.85}
-                    className="w-3.5 h-3.5 shrink-0 mt-0.5"
-                    style={{ color: 'var(--warning)' }}
-                  />
-                  <span>
-                    {t(
-                      '内容将发布为 Telegra.ph 公开网页且不支持彻底删除（仅可覆盖更新），请勿发布私密或内部敏感内容。',
-                      'Published pages on Telegra.ph are public and cannot be deleted (only overwritten). Avoid sensitive or private content.',
-                    )}
-                  </span>
-                </div>
-
-                {errorMsg && (
-                  <div
-                    className="rounded-[8px] border px-2.5 py-1.5 text-[11.5px] break-words"
-                    style={{
-                      backgroundColor: 'var(--danger-soft)',
-                      borderColor: 'var(--border-subtle)',
-                      color: 'var(--danger)',
-                    }}
-                  >
-                    {errorMsg}
-                  </div>
-                )}
-
-                {/* Actions */}
-                <div className="flex items-center gap-2 pt-0.5">
-                  {activeExisting && (
-                    <button
-                      type="button"
-                      disabled={publishing}
-                      onClick={() => handleSubmit(true)}
-                      className="fm-pressable px-2.5 py-1.5 rounded-[8px] border text-[12px] font-medium hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-55 shrink-0"
-                      style={{
-                        borderColor: 'var(--border-strong)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      {t('另发新页', 'New Page')}
-                    </button>
                   )}
+
+                  <label className="block">
+                    <span className="ui-label">{t('标题', 'Title')}</span>
+                    <input
+                      type="text"
+                      value={title}
+                      disabled={publishing}
+                      maxLength={256}
+                      onChange={(e) => setTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          handleSubmit(false);
+                        }
+                      }}
+                      className="ui-input"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="ui-label">
+                      {t('署名', 'Author')}
+                      <span className="ui-sub">{t('可不填', 'Optional')}</span>
+                    </span>
+                    <input
+                      type="text"
+                      value={authorName}
+                      disabled={publishing}
+                      maxLength={128}
+                      onChange={(e) => setAuthorName(e.target.value)}
+                      placeholder="Cirrel"
+                      className="ui-input"
+                    />
+                  </label>
+
+                  {errorMsg && (
+                    <div role="alert" className="ui-note ui-note-error break-words">
+                      {errorMsg}
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-5 flex gap-2.5">
+                  <button
+                    type="button"
+                    disabled={publishing}
+                    onClick={activeExisting ? () => handleSubmit(true) : onClose}
+                    className="ui-btn fm-pressable flex-1 !px-3"
+                  >
+                    {activeExisting ? t('另发新页', 'New page') : t('取消', 'Cancel')}
+                  </button>
                   <button
                     type="button"
                     disabled={publishing || !title.trim()}
                     onClick={() => handleSubmit(false)}
-                    className="fm-pressable flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[8px] text-[12px] font-medium cursor-pointer hover:opacity-90 disabled:opacity-55"
-                    style={{
-                      backgroundColor: 'var(--btn-primary-bg)',
-                      color: 'var(--btn-primary-fg)',
-                    }}
+                    className="ui-btn ui-btn-pri fm-pressable flex-[1.4] !px-3"
                   >
-                    {publishing ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Send strokeWidth={1.9} className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {publishing
-                        ? t('发布中...', 'Publishing...')
-                        : activeExisting
-                          ? t('覆盖更新原页', 'Update Existing Page')
-                          : t('发布并复制链接', 'Publish & Copy Link')}
-                    </span>
+                    {publishing
+                      ? t('发布中', 'Publishing')
+                      : activeExisting
+                        ? t('覆盖更新', 'Update page')
+                        : t('发布并复制链接', 'Publish and copy link')}
                   </button>
                 </div>
-              </div>
+              </>
             )}
           </m.div>
         </m.div>

@@ -1,25 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  AppWindow,
-  Check,
-  ChevronDown,
-  ClipboardPaste,
-  Copy,
-  Download,
-  ExternalLink,
-  Globe,
-  Keyboard,
-  Languages,
-  Monitor,
-  Moon,
-  Palette,
-  PanelRight,
-  ShieldAlert,
-  Sun,
-  Upload,
-} from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import type { AppSettings, DisplayMode } from '../../types';
 import {
+  ACCENT_THEME_OPTIONS,
   DISPLAY_MODE_OPTIONS,
   FONT_SIZE_OPTIONS,
   LANGUAGE_OPTIONS,
@@ -34,6 +17,7 @@ import {
 } from '../../lib/settingsTransfer';
 import { useI18n } from '../../lib/i18n';
 import {
+  CIRREL_WEBSITE_URL,
   getBrowserDisplayName,
   getShortcutsManageUrl,
 } from '../../lib/browserEnv';
@@ -43,7 +27,14 @@ import {
   loadResolvedShortcuts,
   type ResolvedShortcuts,
 } from '../../lib/shortcuts';
-import { Segmented, SettingsGroup } from './primitives';
+import {
+  DisclosureRow,
+  RowText,
+  Segmented,
+  SelectRow,
+  SettingsGroup,
+  SettingsToggleRow,
+} from './primitives';
 import { type NotifyFn } from './shared';
 
 interface GeneralTabProps {
@@ -264,342 +255,192 @@ export function GeneralTab({
     });
   };
 
-  return (
-    <div className="space-y-4">
-      {/* Group 1: Appearance & Window */}
-      <SettingsGroup
-        title={t('外观与窗口', 'Appearance & Window')}
-        icon={<Palette strokeWidth={1.85} className="w-3.5 h-3.5" />}
-      >
-        {/* Display Mode */}
-        <div className="px-3 py-2.5 space-y-2">
-          <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-            {t('显示方式', 'Display Mode')}
-          </div>
-          <Segmented
-            className="grid grid-cols-2 gap-1.5"
-            buttonClassName="fm-pressable inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[7px] text-[12px] border cursor-pointer"
-            value={settings.displayMode || 'sidepanel'}
-            onChange={onChangeDisplayMode}
-            options={DISPLAY_MODE_OPTIONS.map((opt) => ({
-              value: opt.id,
-              label: (
-                <>
-                  {opt.id === 'sidepanel' ? (
-                    <PanelRight strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <AppWindow strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>{isZh ? opt.label : opt.labelEn}</span>
-                </>
-              ),
-            }))}
-          />
-        </div>
+  const accentTheme =
+    ACCENT_THEME_OPTIONS.find((o) => o.id === settings.accentTheme) || ACCENT_THEME_OPTIONS[0];
 
-        {/* Theme Mode */}
-        <div className="px-3 py-2.5 space-y-2">
-          <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-            {t('外观主题', 'Theme')}
-          </div>
+  const shortcutRows = [
+    { label: t('打开或关闭面板', 'Open or close the panel'), keys: shortcuts.togglePanel },
+    { label: t('总结当前页', 'Summarize this page'), keys: shortcuts.summarizePage },
+  ];
+
+  const handleClearHistory = async () => {
+    if (
+      !window.confirm(
+        t(
+          '清除全部历史总结和对话吗？清除后无法恢复。',
+          'Delete all saved summaries and chats? This cannot be undone.',
+        ),
+      )
+    ) {
+      return;
+    }
+    await clearAllSessions();
+    onNotify('success', t('历史已清除', 'History cleared'));
+  };
+
+  return (
+    <>
+      <SettingsGroup title={t('外观', 'Appearance')}>
+        <div className="ui-row">
+          <RowText title={t('明暗', 'Mode')} />
           <Segmented
-            className="grid grid-cols-3 gap-1.5"
-            buttonClassName="fm-pressable inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[7px] text-[12px] border cursor-pointer"
+            label={t('明暗', 'Mode')}
             value={settings.themeMode || 'system'}
             onChange={(themeMode) => onUpdateSettings({ ...settings, themeMode })}
             options={THEME_MODE_OPTIONS.map((opt) => ({
               value: opt.id,
-              label: (
-                <>
-                  {opt.id === 'system' ? (
-                    <Monitor strokeWidth={1.85} className="w-3.5 h-3.5" />
-                  ) : opt.id === 'light' ? (
-                    <Sun strokeWidth={1.85} className="w-3.5 h-3.5" />
-                  ) : (
-                    <Moon strokeWidth={1.85} className="w-3.5 h-3.5" />
-                  )}
-                  <span>{isZh ? opt.label : opt.labelEn}</span>
-                </>
-              ),
+              label: opt.id === 'system' ? t('跟随', 'Auto') : isZh ? opt.label : opt.labelEn,
             }))}
           />
         </div>
-
-        {/* Reading Font Size */}
-        <div className="px-3 py-2.5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-              {t('阅读字体大小', 'Reading Font Size')}
-            </span>
-            <span
-              className="font-mono-tabular text-[11.5px]"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              {(
-                FONT_SIZE_OPTIONS.find((o) => o.id === settings.fontSize) ||
-                FONT_SIZE_OPTIONS[1]
-              ).px}
-              px
-            </span>
+        <div className="ui-row">
+          <RowText
+            title={t('主题', 'Theme')}
+            description={isZh ? accentTheme.label : accentTheme.labelEn}
+          />
+          <div role="group" aria-label={t('主题', 'Theme')} className="flex gap-3 pr-1">
+            {ACCENT_THEME_OPTIONS.map((opt) => {
+              const name = isZh ? opt.label : opt.labelEn;
+              const selected = accentTheme.id === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-accent={opt.id}
+                  aria-pressed={selected}
+                  aria-label={name}
+                  title={name}
+                  onClick={() => onUpdateSettings({ ...settings, accentTheme: opt.id })}
+                  className="fm-pressable w-6 h-6 rounded-full cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--fill)',
+                    boxShadow: selected
+                      ? '0 0 0 2px var(--bg-subtle), 0 0 0 4px var(--fill)'
+                      : undefined,
+                  }}
+                />
+              );
+            })}
           </div>
+        </div>
+        <div className="ui-row">
+          <RowText title={t('显示方式', 'Open as')} />
           <Segmented
-            className="grid grid-cols-4 gap-1.5"
-            buttonClassName="fm-pressable py-1.5 rounded-[7px] text-[12px] border cursor-pointer"
+            label={t('显示方式', 'Open as')}
+            value={settings.displayMode || 'sidepanel'}
+            onChange={onChangeDisplayMode}
+            options={DISPLAY_MODE_OPTIONS.map((opt) => ({
+              value: opt.id,
+              label:
+                opt.id === 'floating' ? t('悬浮窗', 'Window') : isZh ? opt.label : opt.labelEn,
+            }))}
+          />
+        </div>
+        <div className="ui-row">
+          <RowText title={t('阅读字号', 'Text size')} />
+          <Segmented
+            label={t('阅读字号', 'Text size')}
             value={settings.fontSize}
             onChange={(fontSize) => onUpdateSettings({ ...settings, fontSize })}
             options={FONT_SIZE_OPTIONS.map((opt) => ({
               value: opt.id,
-              label: isZh ? opt.label : opt.labelEn,
+              label: opt.id === 'md' ? t('中', 'M') : isZh ? opt.label : opt.labelEn,
             }))}
           />
         </div>
       </SettingsGroup>
 
-      {/* Group 2: Languages */}
-      <SettingsGroup
-        title={t('语言', 'Languages')}
-        icon={<Languages strokeWidth={1.85} className="w-3.5 h-3.5" />}
-      >
-        {/* Interface Language */}
-        <div className="px-3 py-2.5 space-y-2">
-          <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-            {t('界面语言', 'Interface Language')}
-          </div>
-          <Segmented
-            className="grid grid-cols-3 gap-1.5"
-            buttonClassName="fm-pressable inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[7px] text-[12px] border cursor-pointer"
-            value={settings.uiLanguage || 'system'}
-            onChange={(uiLanguage) => onUpdateSettings({ ...settings, uiLanguage })}
-            options={UI_LANGUAGE_OPTIONS.map((opt) => ({
-              value: opt.id,
-              label: (
-                <>
-                  {opt.id === 'system' && (
-                    <Globe strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span className="truncate">{isZh ? opt.label : opt.labelEn}</span>
-                </>
-              ),
-            }))}
-          />
-        </div>
-
-        {/* Summary Output Language */}
-        <div className="px-3 py-2.5 space-y-2">
-          <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-            {t('默认总结输出语言', 'Default Summary Language')}
-          </div>
-          <Segmented
-            className="flex flex-wrap gap-1.5"
-            buttonClassName="fm-pressable px-2.5 py-1 rounded-[7px] text-[12px] border cursor-pointer"
-            inactiveWeight={400}
-            value={settings.summaryLanguage}
-            onChange={(summaryLanguage) =>
-              onUpdateSettings({ ...settings, summaryLanguage })
-            }
-            options={LANGUAGE_OPTIONS.map((lang) => ({ value: lang, label: lang }))}
-          />
-        </div>
+      <SettingsGroup title={t('语言', 'Language')}>
+        <SelectRow
+          title={t('界面', 'Interface')}
+          value={settings.uiLanguage || 'system'}
+          onChange={(uiLanguage) => onUpdateSettings({ ...settings, uiLanguage })}
+          options={UI_LANGUAGE_OPTIONS.map((opt) => ({
+            value: opt.id,
+            label: isZh ? opt.label : opt.labelEn,
+          }))}
+        />
+        <SelectRow<string>
+          title={t('总结输出', 'Summaries')}
+          value={settings.summaryLanguage}
+          onChange={(summaryLanguage) => onUpdateSettings({ ...settings, summaryLanguage })}
+          options={LANGUAGE_OPTIONS.map((lang) => ({ value: lang, label: lang }))}
+        />
       </SettingsGroup>
 
-      {/* Group 3: Shortcuts & Local Data */}
-      <SettingsGroup
-        title={t('快捷键与数据', 'Shortcuts & Data')}
-        icon={<Keyboard strokeWidth={1.85} className="w-3.5 h-3.5" />}
-      >
-        {/* Keyboard Shortcuts */}
-        <div className="px-3 py-2.5 space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                {t('快捷键唤起', 'Keyboard Shortcuts')}
-              </span>
-              <span
-                className="text-[10.5px] font-mono-tabular px-1.5 py-[1px] rounded"
-                style={{
-                  backgroundColor: 'var(--bg-subtle)',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                {shortcuts.osLabel}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={openBrowserShortcuts}
-              className="fm-pressable inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer hover:underline"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {t('自定义', 'Customize')}
-              <ExternalLink strokeWidth={1.85} className="w-3 h-3" />
-            </button>
-          </div>
-          <div className="space-y-2 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-            {(
-              [
-                {
-                  label: t('打开 / 关闭面板', 'Toggle panel'),
-                  keys: shortcuts.togglePanel,
-                },
-                {
-                  label: t('唤起并立即总结当前页', 'Open & summarize page'),
-                  keys: shortcuts.summarizePage,
-                },
-              ] as const
-            ).map((row) => (
-              <div key={row.label} className="flex items-center justify-between gap-2">
-                <span>{row.label}</span>
-                {row.keys && row.keys.length > 0 ? (
-                  <span className="inline-flex items-center gap-1">
-                    {row.keys.map((key, kIdx) => (
-                      <React.Fragment key={`${key}-${kIdx}`}>
-                        {shortcuts.os !== 'mac' && kIdx > 0 && (
-                          <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                            +
-                          </span>
-                        )}
-                        <kbd
-                          className="font-mono-tabular text-[11.5px] min-w-[22px] text-center px-1.5 py-0.5 rounded-[6px] border"
-                          style={{
-                            backgroundColor: 'var(--bg-subtle)',
-                            borderColor: 'var(--border-strong)',
-                            color: 'var(--text-primary)',
-                          }}
-                        >
-                          {key}
-                        </kbd>
-                      </React.Fragment>
-                    ))}
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={openBrowserShortcuts}
-                    title={t(
-                      `默认快捷键可能与其他扩展冲突，点击前往 ${browserName} 快捷方式设置`,
-                      `Default shortcut may conflict with another extension; click to assign in ${browserName}`,
-                    )}
-                    className="fm-pressable inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] border text-[11px] hover:bg-[var(--bg-subtle)] cursor-pointer"
-                    style={{
-                      borderColor: 'var(--border-strong)',
-                      color: 'var(--text-secondary)',
-                    }}
-                  >
-                    <span>{t('未绑定 · 去设置', 'Unbound · Set')}</span>
-                  </button>
-                )}
-              </div>
-            ))}
-            {(!shortcuts.togglePanel || !shortcuts.summarizePage) && (
-              <div className="text-[11px] pt-0.5" style={{ color: 'var(--text-muted)' }}>
-                {t(
-                  `若默认快捷键被其他扩展占用，${browserName} 会自动跳过绑定，点击右侧即可手动指定。`,
-                  `${browserName} skips default shortcuts if already taken. Click Customize to assign manually.`,
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Cross-browser full configuration migration (collapsible) */}
-        <div className="px-3 py-2.5 space-y-2.5">
-          <button
-            type="button"
-            onClick={() => setExpandMigration((v) => !v)}
-            className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
-          >
-            <div className="min-w-0">
-              <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                {t('跨浏览器配置迁移', 'Cross-Browser Config Migration')}
-              </div>
-              <div className="text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--text-muted)' }}>
-                {t(
-                  '复制或导出全部模型渠道、提示词与偏好设置',
-                  'Copy or export all profiles, prompts & preferences',
-                )}
-              </div>
-            </div>
-            <ChevronDown
-              strokeWidth={1.85}
-              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
-                expandMigration ? 'rotate-180' : ''
-              }`}
-              style={{ color: 'var(--text-muted)' }}
-            />
+      <section>
+        <div className="ui-cap">
+          <span>{t('快捷键', 'Shortcuts')}</span>
+          <button type="button" onClick={openBrowserShortcuts} className="ui-link">
+            {t('修改', 'Change')}
           </button>
+        </div>
+        <div className="ui-group">
+          {shortcutRows.map((row) => (
+            <div key={row.label} className="ui-row">
+              <RowText title={row.label} />
+              <kbd className="font-[inherit] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                {row.keys && row.keys.length > 0
+                  ? row.keys.join(shortcuts.os === 'mac' ? ' ' : ' + ')
+                  : t('未设置', 'Not set')}
+              </kbd>
+            </div>
+          ))}
+        </div>
+        {(!shortcuts.togglePanel || !shortcuts.summarizePage) && (
+          <p className="ui-sub mt-2">
+            {t(
+              `默认按键可能被其他扩展占用，可以在 ${browserName} 里重新指定。`,
+              `Another extension may be using the default keys. Set them again in ${browserName}.`,
+            )}
+          </p>
+        )}
+      </section>
 
+      <SettingsGroup title={t('数据', 'Data')}>
+        <div>
+          <DisclosureRow
+            title={t('迁移到其他浏览器', 'Move to another browser')}
+            description={t('复制或导入全部配置', 'Copy or import all settings')}
+            open={expandMigration}
+            onToggle={() => setExpandMigration((v) => !v)}
+          />
           {expandMigration && (
-            <div className="space-y-2.5 pt-1">
-              {/* Explicit opt-in for API keys */}
-              <label className="flex items-start gap-2 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={includeSecrets}
-                  onChange={(e) => setIncludeSecrets(e.target.checked)}
-                  className="mt-0.5 rounded cursor-pointer accent-[var(--btn-primary-bg)]"
-                />
-                <span className="text-[11.5px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                  {t(
-                    '包含 API 密钥与 Token（仅用于本机跨浏览器迁移）',
-                    'Include API keys & tokens (for local cross-browser migration only)',
-                  )}
-                </span>
-              </label>
-
+            <div className="pb-3.5 space-y-3">
+              <SettingsToggleRow
+                title={t('包含 API Key', 'Include API keys')}
+                checked={includeSecrets}
+                onChange={setIncludeSecrets}
+              />
               {includeSecrets && (
-                <div
-                  className="flex items-start gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[11px] leading-snug"
-                  style={{
-                    backgroundColor: 'var(--warning-soft)',
-                    color: 'var(--warning)',
-                  }}
-                >
-                  <ShieldAlert strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                  <span>
-                    {t(
-                      '导出内容含明文 API 密钥，切勿发给他人或上传公开仓库，迁移后建议清空剪贴板并删除临时文件。',
-                      'Exported data contains plaintext API keys. Do not share publicly; clear clipboard or delete file after migrating.',
-                    )}
-                  </span>
+                <div className="ui-note ui-note-warn">
+                  {t(
+                    '导出内容里的 Key 是明文，不要发给别人。用完清空剪贴板、删掉文件。',
+                    'Keys are exported as plain text. Do not share them; clear the clipboard and delete the file afterwards.',
+                  )}
                 </div>
               )}
 
-              {/* Primary 1-click clipboard migration buttons */}
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={handleCopyConfig}
-                  className="fm-pressable inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[8px] text-[12px] font-medium cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--btn-primary-bg)',
-                    color: 'var(--btn-primary-fg)',
-                  }}
+                  className="ui-btn ui-btn-pri fm-pressable flex-1 !px-3"
                 >
-                  {copiedConfig ? (
-                    <Check strokeWidth={2} className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <Copy strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>{copiedConfig ? t('已复制', 'Copied') : t('复制配置', 'Copy Config')}</span>
+                  {copiedConfig ? t('已复制', 'Copied') : t('复制配置', 'Copy settings')}
                 </button>
-
                 <button
                   type="button"
                   onClick={handlePasteImportClick}
-                  className="fm-pressable inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[8px] border text-[12px] font-medium hover:bg-[var(--bg-subtle)] cursor-pointer"
-                  style={{
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-primary)',
-                  }}
+                  className="ui-btn fm-pressable flex-1 !px-3"
                 >
-                  <ClipboardPaste strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('粘贴导入', 'Paste Import')}</span>
+                  {t('粘贴导入', 'Paste to import')}
                 </button>
               </div>
 
-              {/* Inline paste box (auto-opens on Firefox or when clipboard read is blocked) */}
+              {/* Opens on its own when the clipboard cannot be read, e.g. in Firefox */}
               {showPasteBox && (
-                <div className="space-y-1.5 pt-0.5">
+                <div>
                   <textarea
                     ref={pasteAreaRef}
                     value={pasteValue}
@@ -614,25 +455,19 @@ export function GeneralTab({
                     }}
                     rows={3}
                     placeholder={t(
-                      '在此按 ⌘V / Ctrl+V 粘贴从另一浏览器复制的配置 JSON，粘贴后将自动识别导入...',
-                      'Press ⌘V / Ctrl+V here to paste the copied config JSON...',
+                      '把另一个浏览器复制的配置粘贴到这里',
+                      'Paste the settings copied from the other browser',
                     )}
-                    className="w-full rounded-[8px] border px-2.5 py-1.5 text-[11.5px] font-mono leading-relaxed resize-none focus:outline-none"
-                    style={{
-                      backgroundColor: 'var(--bg-canvas)',
-                      borderColor: 'var(--border-strong)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className="ui-input !text-[13px]"
                   />
-                  <div className="flex items-center justify-end gap-1.5">
+                  <div className="mt-2 flex justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => {
                         setShowPasteBox(false);
                         setPasteValue('');
                       }}
-                      className="fm-pressable px-2.5 py-1 rounded-[7px] text-[11.5px] hover:bg-[var(--bg-subtle)] cursor-pointer"
-                      style={{ color: 'var(--text-secondary)' }}
+                      className="ui-btn ui-btn-sm fm-pressable"
                     >
                       {t('取消', 'Cancel')}
                     </button>
@@ -640,93 +475,60 @@ export function GeneralTab({
                       type="button"
                       disabled={!pasteValue.trim()}
                       onClick={() => applyImportedConfig(pasteValue)}
-                      className="fm-pressable px-2.5 py-1 rounded-[7px] text-[11.5px] font-medium cursor-pointer disabled:opacity-45"
-                      style={{
-                        backgroundColor: 'var(--btn-primary-bg)',
-                        color: 'var(--btn-primary-fg)',
-                      }}
+                      className="ui-btn ui-btn-sm ui-btn-pri fm-pressable"
                     >
-                      {t('确认导入', 'Import')}
+                      {t('导入', 'Import')}
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* Secondary JSON file export / import */}
-              <div className="flex items-center justify-between gap-2 pt-0.5 text-[11.5px]">
-                <span style={{ color: 'var(--text-muted)' }}>
-                  {t('或使用文件备份：', 'Or use a file:')}
-                </span>
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={handleExportConfigFile}
-                    className="fm-pressable inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    <Download strokeWidth={1.85} className="w-3 h-3" />
-                    <span>{t('导出 JSON', 'Export JSON')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => importFileRef.current?.click()}
-                    className="fm-pressable inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    <Upload strokeWidth={1.85} className="w-3 h-3" />
-                    <span>{t('导入文件', 'Import File')}</span>
-                  </button>
-                  <input
-                    ref={importFileRef}
-                    type="file"
-                    accept="application/json,.json"
-                    className="hidden"
-                    onChange={handleImportConfigFile}
-                  />
-                </div>
+              <div className="flex items-center gap-4">
+                <span className="ui-sub flex-1">{t('也可以用文件', 'Or use a file')}</span>
+                <button type="button" onClick={handleExportConfigFile} className="ui-link">
+                  {t('导出文件', 'Export')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => importFileRef.current?.click()}
+                  className="ui-link"
+                >
+                  {t('导入文件', 'Import')}
+                </button>
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={handleImportConfigFile}
+                />
               </div>
             </div>
           )}
         </div>
-
-        {/* Clear cached sessions & history */}
-        <div className="px-3 py-2.5 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-              {t('历史记录与对话缓存', 'History & Session Cache')}
-            </div>
-            <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              {t(
-                '清除全部历史总结与本地对话记录（保留模型配置与密钥）',
-                'Clear all saved summaries and chat history (keeps profiles & keys)',
-              )}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={async () => {
-              if (
-                !window.confirm(
-                  isZh
-                    ? '确定清除全部历史总结与对话记录吗？此操作无法撤销。'
-                    : 'Clear all saved summaries and chat history? This cannot be undone.',
-                )
-              ) {
-                return;
-              }
-              await clearAllSessions();
-              onNotify('success', t('已清除全部历史记录', 'All saved history cleared'));
-            }}
-            className="fm-pressable px-2.5 py-1.5 rounded-[8px] border text-[12px] font-medium shrink-0 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
-            style={{
-              borderColor: 'var(--border-strong)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            {t('清除全部', 'Clear all')}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleClearHistory}
+          className="ui-row w-full text-left font-medium cursor-pointer"
+          style={{ color: 'var(--danger)' }}
+        >
+          {t('清除全部历史', 'Delete all history')}
+        </button>
       </SettingsGroup>
-    </div>
+
+      <SettingsGroup title={t('关于', 'About')}>
+        <a href={CIRREL_WEBSITE_URL} target="_blank" rel="noreferrer" className="ui-row">
+          <RowText title={t('官网', 'Website')} />
+          <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+            cirrel.app
+          </span>
+          <ExternalLink
+            strokeWidth={1.6}
+            className="w-4 h-4 shrink-0"
+            style={{ color: 'var(--text-muted)' }}
+          />
+        </a>
+      </SettingsGroup>
+    </>
   );
 }

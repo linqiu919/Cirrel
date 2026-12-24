@@ -8,6 +8,13 @@ export interface TokenSpeedStats {
   streaming: boolean;
 }
 
+export interface ContextPageBreakdownItem {
+  title: string;
+  url: string;
+  tokens: number;
+  isPrimary?: boolean;
+}
+
 export interface ContextUsageStats {
   usedTokens: number;
   contextWindow: number;
@@ -16,6 +23,8 @@ export interface ContextUsageStats {
   percent: number; // 0..100+
   source: 'api' | 'estimate';
   pageTokens: number;
+  sourceCount: number;
+  pageBreakdown?: ContextPageBreakdownItem[];
   historyTokens: number;
   systemTokens: number;
   draftTokens: number;
@@ -162,6 +171,7 @@ export function computeContextUsage(params: {
   globalSystemPrompt: string;
   intelligentUIEnabled: boolean;
   pageContext: PageContext | null;
+  extraPages?: PageContext[];
   messages: ChatMessage[];
   draftText: string;
 }): ContextUsageStats {
@@ -173,6 +183,7 @@ export function computeContextUsage(params: {
     globalSystemPrompt,
     intelligentUIEnabled,
     pageContext,
+    extraPages = [],
     messages,
     draftText,
   } = params;
@@ -187,10 +198,30 @@ export function computeContextUsage(params: {
     estimateTokens(globalSystemPrompt) +
     (intelligentUIEnabled ? estimateTokens(INTELLIGENT_UI_SYSTEM_PROMPT) : 0);
 
-  const pageTokens =
-    pageContext && !pageContext.restricted && pageContext.content
-      ? estimateTokens(pageContext.content)
-      : 0;
+  const pageBreakdown: ContextPageBreakdownItem[] = [];
+  let pageTokens = 0;
+  if (pageContext && !pageContext.restricted && pageContext.content) {
+    const tok = estimateTokens(pageContext.content);
+    pageTokens += tok;
+    pageBreakdown.push({
+      title: pageContext.title || pageContext.url,
+      url: pageContext.url,
+      tokens: tok,
+      isPrimary: true,
+    });
+  }
+  for (const extra of extraPages) {
+    if (!extra || extra.restricted || !extra.content) continue;
+    const tok = estimateTokens(extra.content);
+    pageTokens += tok;
+    pageBreakdown.push({
+      title: extra.title || extra.url,
+      url: extra.url,
+      tokens: tok,
+      isPrimary: false,
+    });
+  }
+  const sourceCount = pageBreakdown.length;
 
   const draftTokens = estimateTokens(draftText.trim());
 
@@ -248,6 +279,8 @@ export function computeContextUsage(params: {
     percent,
     source,
     pageTokens,
+    sourceCount,
+    pageBreakdown: sourceCount > 1 ? pageBreakdown : undefined,
     historyTokens,
     systemTokens,
     draftTokens,

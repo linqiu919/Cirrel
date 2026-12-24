@@ -1,21 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { createContext, useContext, useMemo, useState } from 'react';
 import { m } from 'motion/react';
 import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
-  ArrowUpDown,
   Check,
-  Columns2,
-  LayoutList,
   MessageSquarePlus,
   Minus,
-  Play,
+  Plus,
   Search,
-  ThumbsDown,
-  ThumbsUp,
-  TrendingDown,
-  TrendingUp,
   X,
 } from 'lucide-react';
 import type {
@@ -35,58 +28,51 @@ import type {
 } from '../../types';
 import { EASE_FUNCTIONAL, LIST_ITEM_VARIANTS } from '../../lib/motion';
 import { useI18n } from '../../lib/i18n';
-import { formatTimestamp, parseTimestampToSeconds } from '../../lib/extractors/common';
+import { parseTimestampToSeconds } from '../../lib/extractors/common';
+import { Citation, TimeCitation } from '../Citation';
+import { FeatherMark } from '../FeatherMark';
+
+export interface IUISourceCitationEntry {
+  sourceIndex: number;
+  sourceTitle: string;
+  para: PageParagraph;
+}
+
+const SourceCitationMapContext = createContext<
+  Map<string, IUISourceCitationEntry> | undefined
+>(undefined);
 
 interface SharedWidgetCallbacks {
   messageId: string;
   widgetKeyPrefix: string;
   paragraphMap: Map<number, PageParagraph>;
-  onCiteClick: (index: number, snippet?: string) => void;
+  onCiteClick: (index: number, snippet?: string, sourceIndex?: number) => void;
   onSeekVideo?: (seconds: number) => void;
   onAsk: (question: string) => void;
   onViewStateChange?: (entry: IUIViewStateEntry) => void;
 }
 
-const TONE_MAP: Record<
-  IUISemanticTone,
-  { fg: string; bg: string; solid: string; border: string }
-> = {
-  accent: {
-    fg: 'var(--cite-fg)',
-    bg: 'var(--cite-bg)',
-    solid: 'var(--cite-fg)',
-    border: 'var(--cite-border)',
-  },
-  success: {
-    fg: 'var(--success)',
-    bg: 'var(--success-soft)',
-    solid: 'var(--success)',
-    border: 'var(--border-subtle)',
-  },
-  warning: {
-    fg: 'var(--warning)',
-    bg: 'var(--warning-soft)',
-    solid: 'var(--warning)',
-    border: 'var(--border-subtle)',
-  },
-  danger: {
-    fg: 'var(--danger)',
-    bg: 'var(--danger-soft)',
-    solid: 'var(--danger)',
-    border: 'var(--border-subtle)',
-  },
-  neutral: {
-    fg: 'var(--text-secondary)',
-    bg: 'var(--bg-subtle)',
-    solid: 'var(--text-muted)',
-    border: 'var(--border-subtle)',
-  },
+const TONE_COLOR: Record<IUISemanticTone, string> = {
+  accent: 'var(--ac)',
+  success: 'var(--success)',
+  warning: 'var(--warning)',
+  danger: 'var(--danger)',
+  neutral: 'var(--text-muted)',
 };
 
-const PALETTE_CYCLE: IUISemanticTone[] = ['accent', 'success', 'warning', 'danger', 'neutral'];
+const QUIET_FILL = 'color-mix(in srgb, var(--text-muted) 45%, transparent)';
 
-function getToneStyle(tone?: IUISemanticTone, fallbackIdx = 0) {
-  return TONE_MAP[tone ?? PALETTE_CYCLE[fallbackIdx % PALETTE_CYCLE.length]];
+/** Parts of a whole: the accent first, then quieter steps, so the biggest message stands out. */
+const SERIES_FILLS = [
+  'var(--fill)',
+  'color-mix(in srgb, var(--fill) 52%, var(--bg-canvas))',
+  QUIET_FILL,
+  'color-mix(in srgb, var(--fill) 26%, var(--bg-canvas))',
+  'color-mix(in srgb, var(--text-muted) 24%, transparent)',
+];
+
+function seriesFill(idx: number): string {
+  return SERIES_FILLS[idx % SERIES_FILLS.length];
 }
 
 /* ---------- Shared Primitives ---------- */
@@ -95,60 +81,64 @@ function CitePill({
   index,
   paragraphMap,
   onCiteClick,
+  sourceEntry,
 }: {
   index?: number;
   paragraphMap: Map<number, PageParagraph>;
-  onCiteClick: (index: number, snippet?: string) => void;
+  onCiteClick: (index: number, snippet?: string, sourceIndex?: number) => void;
+  sourceEntry?: IUISourceCitationEntry;
 }) {
-  const { isZh } = useI18n();
-  if (!index) return null;
-  const para = paragraphMap.get(index);
-  const hasTimestamp = typeof para?.startTime === 'number';
-  const tsLabel = hasTimestamp ? formatTimestamp(para!.startTime!) : null;
+  const resolvedIdx = sourceEntry ? sourceEntry.para.index : index;
+  if (!resolvedIdx) return null;
+  return (
+    <Citation
+      index={resolvedIdx}
+      para={sourceEntry ? sourceEntry.para : paragraphMap.get(resolvedIdx)}
+      sourceIndex={sourceEntry?.sourceIndex}
+      sourceTitle={sourceEntry?.sourceTitle}
+      onCiteClick={onCiteClick}
+    />
+  );
+}
+
+function AskButton({
+  label,
+  onClick,
+  className = '',
+}: {
+  label: string;
+  onClick: () => void;
+  className?: string;
+}) {
   return (
     <button
       type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        onCiteClick(index, para?.text);
-      }}
-      title={
-        hasTimestamp && tsLabel
-          ? isZh
-            ? `跳转视频至 ${tsLabel}：${para!.text.slice(0, 80)}`
-            : `Seek video to ${tsLabel}: ${para!.text.slice(0, 80)}`
-          : para
-            ? isZh
-              ? `定位到原网页第 ${index} 段：${para.text.slice(0, 80)}`
-              : `Jump to paragraph ${index}: ${para.text.slice(0, 80)}`
-            : isZh
-              ? `定位到第 ${index} 段`
-              : `Jump to paragraph ${index}`
-      }
-      className={
-        hasTimestamp
-          ? 'fm-pressable zephyr-seek-pill inline-flex items-center justify-center gap-[3px] px-[5.5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-semibold leading-tight cursor-pointer shrink-0 align-baseline'
-          : 'fm-pressable zephyr-cite-pill inline-flex items-center justify-center px-[5.5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-semibold leading-tight cursor-pointer shrink-0 align-baseline'
-      }
+      onClick={onClick}
+      title={label}
+      aria-label={label}
+      className={`ui-ib ui-ib-xs fm-pressable ${className}`}
     >
-      {hasTimestamp && <Play strokeWidth={2.2} className="w-[8px] h-[8px] fill-current shrink-0" />}
-      <span>{tsLabel ?? index}</span>
+      <MessageSquarePlus strokeWidth={1.6} className="w-[15px] h-[15px]" />
     </button>
   );
 }
 
+const REVEAL_ON_HOVER =
+  'opacity-0 group-hover/ask:opacity-100 focus-visible:opacity-100 transition-opacity';
+
 /**
  * Lightweight, safe inline rich-text renderer for IUI widget text:
- * supports **bold**, `inline code`, [n] clickable citations, [mm:ss] video seek pills, and multi-line lists.
+ * supports **bold**, `inline code`, [n] / [s-n] clickable citations, [mm:ss] video seek pills, and multi-line lists.
  */
 function renderInlineTokens(
   text: string,
   paragraphMap: Map<number, PageParagraph>,
-  onCiteClick: (index: number, snippet?: string) => void,
+  onCiteClick: (index: number, snippet?: string, sourceIndex?: number) => void,
   onSeekVideo?: (seconds: number) => void,
   keyPrefix = 'rt',
+  sourceCitationMap?: Map<string, IUISourceCitationEntry>,
 ): React.ReactNode[] {
-  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\[\d{1,2}:\d{2}(?::\d{2})?\]|\[\d{1,4}\])/g;
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\[\d{1,2}:\d{2}(?::\d{2})?\]|\[\d{1,2}-\d{1,3}\]|\[\d{1,4}\])/g;
   const nodes: React.ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -156,7 +146,8 @@ function renderInlineTokens(
 
   while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
+      const before = text.slice(lastIndex, match.index);
+      nodes.push(match[0].startsWith('[') ? before.replace(/ +$/, '\u00a0') : before);
     }
     const token = match[0];
     const k = `${keyPrefix}-${seq++}`;
@@ -170,24 +161,38 @@ function renderInlineTokens(
       nodes.push(
         <code
           key={k}
-          className="px-1 py-[0.5px] rounded-[4px] font-mono-tabular text-[0.9em]"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            color: 'var(--text-primary)',
-          }}
+          className="px-1 py-[0.5px] rounded-[5px] font-mono text-[0.9em]"
+          style={{ backgroundColor: 'var(--bg-subtle)' }}
         >
           {token.slice(1, -1)}
         </code>,
       );
     } else if (token.startsWith('[') && token.endsWith(']')) {
       const inner = token.slice(1, -1);
-      if (/^\d+$/.test(inner)) {
+      if (/^\d{1,2}-\d{1,3}$/.test(inner)) {
+        const entry = sourceCitationMap?.get(inner);
+        if (entry) {
+          nodes.push(
+            <CitePill
+              key={k}
+              paragraphMap={paragraphMap}
+              onCiteClick={onCiteClick}
+              sourceEntry={entry}
+            />,
+          );
+        } else {
+          nodes.push(token);
+        }
+      } else if (/^\d+$/.test(inner)) {
         const idx = Number(inner);
         if (paragraphMap.has(idx)) {
           nodes.push(
-            <span key={k} className="mx-0.5 inline-flex align-baseline">
-              <CitePill index={idx} paragraphMap={paragraphMap} onCiteClick={onCiteClick} />
-            </span>,
+            <CitePill
+              key={k}
+              index={idx}
+              paragraphMap={paragraphMap}
+              onCiteClick={onCiteClick}
+            />,
           );
         } else {
           nodes.push(token);
@@ -196,18 +201,7 @@ function renderInlineTokens(
         const sec = parseTimestampToSeconds(inner);
         if (sec !== null && onSeekVideo) {
           nodes.push(
-            <button
-              key={k}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSeekVideo(sec);
-              }}
-              className="fm-pressable zephyr-seek-pill mx-0.5 inline-flex items-center gap-[3px] px-[5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-semibold leading-tight cursor-pointer align-baseline"
-            >
-              <Play strokeWidth={2.2} className="w-[8px] h-[8px] fill-current shrink-0" />
-              <span>{inner}</span>
-            </button>,
+            <TimeCitation key={k} label={inner} seconds={sec} onSeek={onSeekVideo} />,
           );
         } else {
           nodes.push(token);
@@ -224,20 +218,39 @@ function renderInlineTokens(
 }
 
 function InlineRichText({
-  text,
+  text: rawText,
   paragraphMap,
   onCiteClick,
   onSeekVideo,
   multiline = false,
+  cite,
 }: {
   text: string;
+  /** Shown after the last word, unless the text already cites it */
+  cite?: number;
   paragraphMap: Map<number, PageParagraph>;
-  onCiteClick: (index: number, snippet?: string) => void;
+  onCiteClick: (index: number, snippet?: string, sourceIndex?: number) => void;
   onSeekVideo?: (seconds: number) => void;
   multiline?: boolean;
 }) {
+  const sourceCitationMap = useContext(SourceCitationMapContext);
+  const text =
+    cite && paragraphMap.has(cite) && !rawText.includes(`[${cite}]`)
+      ? `${rawText} [${cite}]`
+      : rawText;
   if (!multiline || !text.includes('\n')) {
-    return <>{renderInlineTokens(text, paragraphMap, onCiteClick, onSeekVideo)}</>;
+    return (
+      <>
+        {renderInlineTokens(
+          text,
+          paragraphMap,
+          onCiteClick,
+          onSeekVideo,
+          'rt',
+          sourceCitationMap,
+        )}
+      </>
+    );
   }
   const lines = text
     .split(/\r?\n/)
@@ -251,40 +264,36 @@ function InlineRichText({
           return (
             <div key={i} className="flex items-start gap-1.5">
               <span
-                className="w-1 h-1 rounded-full shrink-0 mt-[7px]"
+                className="w-1 h-1 rounded-full shrink-0 mt-[9px]"
                 style={{ backgroundColor: 'var(--text-muted)' }}
               />
               <span className="min-w-0 flex-1">
-                {renderInlineTokens(bulletMatch[1], paragraphMap, onCiteClick, onSeekVideo, `l-${i}`)}
+                {renderInlineTokens(
+                  bulletMatch[1],
+                  paragraphMap,
+                  onCiteClick,
+                  onSeekVideo,
+                  `l-${i}`,
+                  sourceCitationMap,
+                )}
               </span>
             </div>
           );
         }
         return (
           <div key={i}>
-            {renderInlineTokens(line, paragraphMap, onCiteClick, onSeekVideo, `l-${i}`)}
+            {renderInlineTokens(
+              line,
+              paragraphMap,
+              onCiteClick,
+              onSeekVideo,
+              `l-${i}`,
+              sourceCitationMap,
+            )}
           </div>
         );
       })}
     </div>
-  );
-}
-
-function SemanticBadge({
-  label,
-  tone = 'neutral',
-}: {
-  label: string;
-  tone?: IUISemanticTone;
-}) {
-  const s = TONE_MAP[tone];
-  return (
-    <span
-      className="inline-flex items-center px-1.5 py-[1px] rounded-[5px] text-[10px] font-medium shrink-0 leading-snug"
-      style={{ backgroundColor: s.bg, color: s.fg }}
-    >
-      {label}
-    </span>
   );
 }
 
@@ -302,59 +311,25 @@ function WidgetShell({
   children: React.ReactNode;
 }) {
   const { t } = useI18n();
-  const hasHeader = Boolean(title || subtitle || right);
   return (
-    <div
-      className="rounded-[12px] border overflow-hidden transition-colors"
-      style={{
-        backgroundColor: 'var(--bg-surface)',
-        borderColor: streaming ? 'var(--accent-border)' : 'var(--border-subtle)',
-      }}
-    >
-      {hasHeader && (
-        <div
-          className="flex items-start justify-between gap-2 px-3 py-2 border-b"
-          style={{ borderColor: 'var(--border-subtle)' }}
-        >
+    <section className="text-[13px] leading-[1.65]">
+      {(title || subtitle || right) && (
+        <header className="flex items-baseline justify-between gap-3 mb-2">
           <div className="min-w-0 flex-1">
-            {title && (
-              <div
-                className="text-[12.5px] font-semibold leading-snug truncate"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {title}
-              </div>
-            )}
-            {subtitle && (
-              <div
-                className="text-[11px] leading-snug mt-0.5 line-clamp-2"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {subtitle}
-              </div>
-            )}
+            {title && <h4 className="text-[14px] font-semibold leading-[1.5]">{title}</h4>}
+            {subtitle && <div className="ui-sub">{subtitle}</div>}
           </div>
-          {right && <div className="shrink-0 flex items-center gap-1.5">{right}</div>}
-        </div>
+          {right && <div className="shrink-0">{right}</div>}
+        </header>
       )}
       {children}
       {streaming && (
-        <div
-          className="px-3 py-1 border-t flex items-center gap-1.5 text-[10.5px]"
-          style={{
-            borderColor: 'var(--border-subtle)',
-            backgroundColor: 'var(--bg-subtle)',
-            color: 'var(--text-muted)',
-          }}
-        >
-          <span
-            className="w-1.5 h-1.5 rounded-full animate-pulse"
-            style={{ backgroundColor: 'var(--cite-fg)' }}
-          />
-          <span>{t('正在生成视图内容…', 'Building interactive view…')}</span>
+        <div className="ui-sub flex items-center gap-1.5 mt-2">
+          <FeatherMark live className="w-3.5 h-3.5" />
+          {t('还在生成', 'Still writing')}
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -407,6 +382,15 @@ function CompareCard({
     }
   };
 
+  const rich = (text: string) => (
+    <InlineRichText
+      text={text}
+      paragraphMap={paragraphMap}
+      onCiteClick={onCiteClick}
+      onSeekVideo={onSeekVideo}
+    />
+  );
+
   return (
     <WidgetShell
       title={widget.title}
@@ -417,80 +401,54 @@ function CompareCard({
           <button
             type="button"
             onClick={() => setMatrixMode((v) => !v)}
-            className="fm-pressable inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[11px] font-medium cursor-pointer transition-colors hover:bg-[var(--bg-subtle)]"
-            style={{
-              color: matrixMode ? 'var(--cite-fg)' : 'var(--text-secondary)',
-              backgroundColor: matrixMode ? 'var(--cite-bg)' : 'transparent',
-            }}
-            title={matrixMode ? t('切回单方案聚焦视图', 'Switch to focused view') : t('并排全览所有方案', 'Compare all side by side')}
+            aria-pressed={matrixMode}
+            className="ui-link"
           >
-            {matrixMode ? (
-              <LayoutList strokeWidth={1.85} className="w-3 h-3" />
-            ) : (
-              <Columns2 strokeWidth={1.85} className="w-3 h-3" />
-            )}
-            <span>{matrixMode ? t('聚焦', 'Focus') : t('全览', 'All')}</span>
+            {matrixMode ? t('逐个看', 'One by one') : t('列成表格', 'As a table')}
           </button>
         ) : undefined
       }
     >
       {matrixMode ? (
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-[11.5px]">
+          <table className="w-full border-collapse leading-[1.5]">
             <thead>
-              <tr style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                <th
-                  className="text-left font-medium px-2.5 py-1.5 border-b whitespace-nowrap"
-                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
-                >
-                  {t('维度', 'Dimension')}
-                </th>
+              <tr>
+                <th />
                 {widget.options.map((opt, idx) => (
                   <th
                     key={`${opt.name}-${idx}`}
-                    className="text-left font-semibold px-2.5 py-1.5 border-b whitespace-nowrap cursor-pointer hover:underline"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      color: idx === safeIdx ? 'var(--cite-fg)' : 'var(--text-primary)',
-                    }}
-                    onClick={() => handleSelectOption(idx)}
+                    className="text-left font-semibold pr-3 pb-2 whitespace-nowrap"
                   >
-                    <span>{opt.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectOption(idx)}
+                      className="cursor-pointer hover:underline underline-offset-[3px]"
+                      style={{ color: idx === safeIdx ? 'var(--ac)' : undefined }}
+                    >
+                      {opt.name}
+                    </button>
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {allSpecLabels.map((label) => (
-                <tr key={label} className="hover:bg-[var(--bg-subtle)] transition-colors">
+                <tr key={label} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
                   <td
-                    className="px-2.5 py-1.5 border-b font-medium whitespace-nowrap"
-                    style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                    className="py-2 pr-3 align-top text-[12px] whitespace-nowrap"
+                    style={{ color: 'var(--text-muted)' }}
                   >
                     {label}
                   </td>
                   {widget.options.map((opt, idx) => {
-                    const matched = opt.specs.find((s) => s.label === label);
+                    const matched = opt.specs.find((spec) => spec.label === label);
                     return (
                       <td
                         key={`${opt.name}-${label}-${idx}`}
-                        className="px-2.5 py-1.5 border-b font-mono-tabular align-top"
-                        style={{
-                          borderColor: 'var(--border-subtle)',
-                          color: idx === safeIdx ? 'var(--text-primary)' : 'var(--text-secondary)',
-                          backgroundColor: idx === safeIdx ? 'var(--accent-soft)' : undefined,
-                        }}
+                        className="py-2 pr-3 align-top font-mono-tabular"
                       >
-                        {matched ? (
-                          <InlineRichText
-                            text={matched.value}
-                            paragraphMap={paragraphMap}
-                            onCiteClick={onCiteClick}
-                            onSeekVideo={onSeekVideo}
-                          />
-                        ) : (
-                          '—'
-                        )}
+                        {matched ? rich(matched.value) : '–'}
                       </td>
                     );
                   })}
@@ -500,179 +458,117 @@ function CompareCard({
           </table>
         </div>
       ) : (
-        <div className="p-2.5 space-y-2.5">
-          {/* Segmented option switcher */}
+        <>
           {widget.options.length > 1 && (
-            <div
-              className="flex flex-wrap gap-1 p-1 rounded-[9px]"
-              style={{ backgroundColor: 'var(--bg-subtle)' }}
-            >
-              {widget.options.map((opt, idx) => {
-                const active = idx === safeIdx;
-                return (
-                  <button
-                    key={`${opt.name}-${idx}`}
-                    type="button"
-                    onClick={() => handleSelectOption(idx)}
-                    className="fm-pressable flex-1 min-w-[82px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[7px] text-[12px] cursor-pointer transition-all"
-                    style={{
-                      backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
-                      color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                      fontWeight: active ? 600 : 500,
-                      boxShadow: active ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
-                    }}
-                  >
-                    <span className="truncate">{opt.name}</span>
+            <div className="grid grid-cols-2 min-[560px]:grid-cols-3 gap-2.5">
+              {widget.options.map((opt, idx) => (
+                <button
+                  key={`${opt.name}-${idx}`}
+                  type="button"
+                  aria-pressed={idx === safeIdx}
+                  onClick={() => handleSelectOption(idx)}
+                  className="fm-pressable flex flex-col justify-start rounded-[14px] px-3.5 py-3 text-left cursor-pointer bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] aria-pressed:bg-[var(--acs)]"
+                >
+                  <span className="w-full flex items-baseline justify-between gap-2">
+                    <span className="text-[14px] font-semibold min-w-0 break-words">{opt.name}</span>
                     {opt.badge && (
-                      <SemanticBadge label={opt.badge} tone={opt.badgeTone || 'accent'} />
+                      <span
+                        className="text-[12px] font-medium shrink-0"
+                        style={{ color: TONE_COLOR[opt.badgeTone || 'accent'] }}
+                      >
+                        {opt.badge}
+                      </span>
                     )}
-                  </button>
-                );
-              })}
+                  </span>
+                  {opt.specs[0] && (
+                    <span className="ui-sub line-clamp-2">
+                      {opt.specs[0].label} {opt.specs[0].value.replace(/\[[\d:-]+\]/g, '')}
+                    </span>
+                  )}
+                </button>
+              ))}
             </div>
           )}
 
-          {/* Focused option card */}
           {current && (
-            <div className="space-y-2.5 px-0.5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1 space-y-1">
-                  {widget.options.length === 1 && (
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className="text-[13px] font-semibold"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {current.name}
-                      </span>
-                      {current.badge && (
-                        <SemanticBadge label={current.badge} tone={current.badgeTone || 'accent'} />
-                      )}
-                    </div>
-                  )}
-                  {current.summary && (
-                    <div
-                      className="text-[12.5px] leading-relaxed"
-                      style={{ color: 'var(--text-primary)' }}
+            <div className={widget.options.length > 1 ? 'mt-3' : ''}>
+              {widget.options.length === 1 && (
+                <div className="flex items-baseline gap-2">
+                  <span className="text-[14px] font-semibold">{current.name}</span>
+                  {current.badge && (
+                    <span
+                      className="text-[12px] font-medium"
+                      style={{ color: TONE_COLOR[current.badgeTone || 'accent'] }}
                     >
-                      <InlineRichText
-                        text={current.summary}
-                        paragraphMap={paragraphMap}
-                        onCiteClick={onCiteClick}
-                        onSeekVideo={onSeekVideo}
-                      />
-                    </div>
+                      {current.badge}
+                    </span>
                   )}
                 </div>
-                <div className="flex items-center gap-1 shrink-0 pt-0.5">
+              )}
+              <div className="flex items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  {current.summary && rich(current.summary)}
                   <CitePill
                     index={current.cite}
                     paragraphMap={paragraphMap}
                     onCiteClick={onCiteClick}
                   />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAsk(
-                        isZh
-                          ? `请针对「${current.name}」详细分析适用场景、优势与潜在风险`
-                          : `Analyze "${current.name}" in more detail — best use cases, strengths, and caveats`,
-                      )
-                    }
-                    title={t('针对此方案追问', 'Ask about this option')}
-                    className="fm-pressable p-1 rounded-[6px] hover:bg-[var(--bg-subtle)] cursor-pointer"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    <MessageSquarePlus strokeWidth={1.85} className="w-3.5 h-3.5" />
-                  </button>
                 </div>
+                <AskButton
+                  label={t(`追问「${current.name}」`, `Ask about ${current.name}`)}
+                  onClick={() =>
+                    onAsk(
+                      isZh
+                        ? `请针对「${current.name}」详细分析适用场景、优势与潜在风险`
+                        : `Analyze "${current.name}" in more detail — best use cases, strengths, and caveats`,
+                    )
+                  }
+                />
               </div>
 
-              {/* Specs grid */}
               {current.specs.length > 0 && (
-                <div
-                  className={`grid gap-1.5 ${
-                    current.specs.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
-                  }`}
-                >
+                <dl className="mt-1">
                   {current.specs.map((spec, sIdx) => (
                     <div
                       key={`${spec.label}-${sIdx}`}
-                      className="rounded-[8px] px-2.5 py-2"
-                      style={{ backgroundColor: 'var(--bg-subtle)' }}
+                      className="flex items-baseline justify-between gap-4 py-1.5 border-t first:border-t-0"
+                      style={{ borderColor: 'var(--border-subtle)' }}
                     >
-                      <div
-                        className="text-[10.5px] leading-tight truncate"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
+                      <dt className="shrink-0 max-w-[45%]" style={{ color: 'var(--text-muted)' }}>
                         {spec.label}
-                      </div>
-                      <div
-                        className="text-[12.5px] font-semibold font-mono-tabular leading-snug mt-0.5 break-words"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        <InlineRichText
-                          text={spec.value}
-                          paragraphMap={paragraphMap}
-                          onCiteClick={onCiteClick}
-                          onSeekVideo={onSeekVideo}
-                        />
-                      </div>
+                      </dt>
+                      <dd className="font-medium font-mono-tabular text-right min-w-0 break-words">
+                        {rich(spec.value)}
+                      </dd>
                     </div>
                   ))}
-                </div>
+                </dl>
               )}
 
-              {/* Highlights */}
               {current.highlights && current.highlights.length > 0 && (
-                <ul className="space-y-1">
+                <ul className="mt-1.5">
                   {current.highlights.map((h, hIdx) => (
-                    <li
-                      key={hIdx}
-                      className="flex items-start gap-1.5 text-[12px] leading-relaxed"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
+                    <li key={hIdx} className="flex items-start gap-2 py-[3px]">
                       <Check
-                        strokeWidth={2.3}
-                        className="w-3.5 h-3.5 shrink-0 mt-[3px]"
+                        strokeWidth={2.2}
+                        className="w-[15px] h-[15px] shrink-0 mt-[3px]"
                         style={{ color: 'var(--success)' }}
                       />
-                      <span className="min-w-0 flex-1">
-                        <InlineRichText
-                          text={h}
-                          paragraphMap={paragraphMap}
-                          onCiteClick={onCiteClick}
-                          onSeekVideo={onSeekVideo}
-                        />
-                      </span>
+                      <span className="min-w-0 flex-1">{rich(h)}</span>
                     </li>
                   ))}
                 </ul>
               )}
 
-              {/* Caveat */}
               {current.caveat && (
-                <div
-                  className="flex items-start gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[11.5px] leading-relaxed"
-                  style={{
-                    backgroundColor: 'var(--warning-soft)',
-                    color: 'var(--warning)',
-                  }}
-                >
-                  <AlertTriangle strokeWidth={1.9} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                  <span className="min-w-0 flex-1">
-                    <InlineRichText
-                      text={current.caveat}
-                      paragraphMap={paragraphMap}
-                      onCiteClick={onCiteClick}
-                      onSeekVideo={onSeekVideo}
-                    />
-                  </span>
+                <div className="flex items-start gap-2 py-[3px]" style={{ color: 'var(--warning)' }}>
+                  <AlertTriangle strokeWidth={1.8} className="w-[15px] h-[15px] shrink-0 mt-[3px]" />
+                  <span className="min-w-0 flex-1">{rich(current.caveat)}</span>
                 </div>
               )}
             </div>
           )}
-        </div>
+        </>
       )}
     </WidgetShell>
   );
@@ -721,112 +617,73 @@ function BreakdownCard({
 
   return (
     <WidgetShell title={widget.title} subtitle={widget.subtitle} streaming={streaming}>
-      <div className="p-3 space-y-2.5">
-        {/* Stacked proportional bar */}
-        <div
-          className="flex h-2.5 w-full rounded-full overflow-hidden gap-[2px]"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        >
-          {widget.segments.map((seg, idx) => {
-            const pct = Math.max(4, (seg.value / total) * 100);
-            const tone = getToneStyle(seg.tone, idx);
-            const active = idx === safeIdx;
-            return (
-              <button
-                key={`${seg.label}-${idx}`}
-                type="button"
-                onClick={() => handleSelectSegment(idx)}
-                title={`${seg.label}: ${seg.value}${unit}`}
-                style={{
-                  width: `${pct}%`,
-                  backgroundColor: tone.solid,
-                  opacity: active ? 1 : 0.42,
-                }}
-                className="h-full transition-all duration-200 cursor-pointer first:rounded-l-full last:rounded-r-full"
-              />
-            );
-          })}
-        </div>
-
-        {/* Interactive legend pills */}
-        <div className="flex flex-wrap gap-1.5">
-          {widget.segments.map((seg, idx) => {
-            const pct = Math.round((seg.value / total) * 100);
-            const tone = getToneStyle(seg.tone, idx);
-            const active = idx === safeIdx;
-            return (
-              <button
-                key={`${seg.label}-${idx}`}
-                type="button"
-                onClick={() => handleSelectSegment(idx)}
-                className="fm-pressable inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] border text-[11.5px] cursor-pointer transition-colors"
-                style={{
-                  backgroundColor: active ? tone.bg : 'transparent',
-                  borderColor: active ? tone.border : 'var(--border-subtle)',
-                  color: active ? tone.fg : 'var(--text-secondary)',
-                  fontWeight: active ? 600 : 500,
-                }}
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: tone.solid }}
-                />
-                <span>{seg.label}</span>
-                <span className="font-mono-tabular opacity-85">
-                  {unit ? `${seg.value}${unit}` : `${pct}%`}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Focused segment detail card */}
-        {focused && (focused.detail || focused.cite) && (
-          <div
-            className="rounded-[9px] px-2.5 py-2 flex items-start justify-between gap-2 text-[12.5px] leading-relaxed"
-            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
-          >
-            <div className="min-w-0 flex-1">
-              {focused.detail && (
-                <InlineRichText
-                  text={focused.detail}
-                  paragraphMap={paragraphMap}
-                  onCiteClick={onCiteClick}
-                  onSeekVideo={onSeekVideo}
-                  multiline
-                />
-              )}
-            </div>
-            <div className="flex items-center gap-1 shrink-0 pt-0.5">
-              <CitePill
-                index={focused.cite}
-                paragraphMap={paragraphMap}
-                onCiteClick={onCiteClick}
-              />
-              <button
-                type="button"
-                onClick={() =>
-                  onAsk(
-                    isZh
-                      ? `请展开说说关于「${focused.label}」的具体论据和代表性细节`
-                      : `Elaborate on the key arguments and details behind "${focused.label}"`,
-                  )
-                }
-                title={t('针对此观点追问', 'Ask about this perspective')}
-                className="fm-pressable p-1 rounded-[6px] hover:bg-[var(--bg-hover)] cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <MessageSquarePlus strokeWidth={1.85} className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
+      <div className="flex h-3.5 w-full rounded-[5px] overflow-hidden gap-[2px]">
+        {widget.segments.map((seg, idx) => (
+          <button
+            key={`${seg.label}-${idx}`}
+            type="button"
+            onClick={() => handleSelectSegment(idx)}
+            title={`${seg.label}: ${seg.value}${unit}`}
+            aria-label={`${seg.label}: ${seg.value}${unit}`}
+            style={{
+              width: `${Math.max(4, (seg.value / total) * 100)}%`,
+              backgroundColor: seriesFill(idx),
+            }}
+            className="h-full cursor-pointer"
+          />
+        ))}
       </div>
+
+      <div className="flex flex-wrap gap-x-3.5 mt-1">
+        {widget.segments.map((seg, idx) => (
+          <button
+            key={`${seg.label}-${idx}`}
+            type="button"
+            onClick={() => handleSelectSegment(idx)}
+            aria-pressed={idx === safeIdx}
+            className="inline-flex items-center gap-1.5 min-h-[28px] text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] aria-pressed:text-[var(--text-primary)] aria-pressed:font-medium cursor-pointer"
+          >
+            <span
+              className="w-2 h-2 rounded-[2px] shrink-0"
+              style={{ backgroundColor: seriesFill(idx) }}
+            />
+            <span>{seg.label}</span>
+            <span className="font-mono-tabular">
+              {unit ? `${seg.value}${unit}` : `${Math.round((seg.value / total) * 100)}%`}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {focused && (focused.detail || focused.cite) && (
+        <div className="flex items-start gap-2 mt-1.5">
+          <div className="min-w-0 flex-1">
+            <InlineRichText
+              text={focused.detail ?? ''}
+              cite={focused.cite}
+              paragraphMap={paragraphMap}
+              onCiteClick={onCiteClick}
+              onSeekVideo={onSeekVideo}
+              multiline
+            />
+          </div>
+          <AskButton
+            label={t(`追问「${focused.label}」`, `Ask about ${focused.label}`)}
+            onClick={() =>
+              onAsk(
+                isZh
+                  ? `请展开说说关于「${focused.label}」的具体论据和代表性细节`
+                  : `Elaborate on the key arguments and details behind "${focused.label}"`,
+              )
+            }
+          />
+        </div>
+      )}
     </WidgetShell>
   );
 }
 
-/* ---------- 3. Metrics Card (Refined Surface Hierarchy) ---------- */
+/* ---------- 3. Metrics Card ---------- */
 
 function MetricsCard({
   widget,
@@ -839,107 +696,62 @@ function MetricsCard({
   const { isZh, t } = useI18n();
   return (
     <WidgetShell title={widget.title} streaming={streaming}>
-      <div
-        className={`grid gap-2 p-2.5 ${
+      <dl
+        className={`grid gap-x-5 gap-y-3.5 ${
           widget.items.length === 1
             ? 'grid-cols-1'
-            : widget.items.length >= 3
-              ? 'grid-cols-2 sm:grid-cols-3'
+            : widget.items.length === 3 || widget.items.length > 4
+              ? 'grid-cols-2 min-[360px]:grid-cols-3'
               : 'grid-cols-2'
         }`}
       >
         {widget.items.map((item, idx) => {
-          const trendColor =
-            item.trend === 'up'
-              ? 'var(--success)'
-              : item.trend === 'down'
-                ? 'var(--danger)'
-                : 'var(--text-muted)';
-          const trendBg =
-            item.trend === 'up'
-              ? 'var(--success-soft)'
-              : item.trend === 'down'
-                ? 'var(--danger-soft)'
-                : 'var(--bg-surface)';
-
+          const TrendIcon = item.trend === 'up' ? ArrowUp : item.trend === 'down' ? ArrowDown : null;
           return (
-            <div
-              key={`${item.label}-${idx}`}
-              className="group/metric relative rounded-[9px] px-2.5 py-2 flex flex-col justify-between gap-1 transition-colors"
-              style={{ backgroundColor: 'var(--bg-subtle)' }}
-            >
-              <div className="flex items-start justify-between gap-1">
-                <span
-                  className="text-[11px] leading-snug line-clamp-2"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  {item.label}
-                </span>
-                <div className="flex items-center gap-1 shrink-0">
-                  <CitePill
-                    index={item.cite}
-                    paragraphMap={paragraphMap}
-                    onCiteClick={onCiteClick}
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAsk(
-                        isZh
-                          ? `请进一步解释「${item.label}（${item.value}）」的背景与依据`
-                          : `Please explain the context and evidence behind "${item.label} (${item.value})"`,
-                      )
-                    }
-                    title={t('针对此指标追问', 'Ask about this metric')}
-                    className="opacity-0 group-hover/metric:opacity-100 transition-opacity p-0.5 rounded hover:bg-[var(--bg-hover)] cursor-pointer"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    <MessageSquarePlus strokeWidth={1.85} className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-baseline justify-between gap-1.5 mt-0.5">
-                <span
-                  className="font-mono-tabular text-[17px] font-semibold tracking-tight truncate"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {item.value}
-                </span>
-                {item.delta && (
-                  <span
-                    className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-[5px] font-mono-tabular text-[10.5px] font-medium shrink-0"
-                    style={{ backgroundColor: trendBg, color: trendColor }}
-                  >
-                    {item.trend === 'up' ? (
-                      <TrendingUp className="w-3 h-3" />
-                    ) : item.trend === 'down' ? (
-                      <TrendingDown className="w-3 h-3" />
-                    ) : (
-                      <Minus className="w-2.5 h-2.5" />
-                    )}
-                    {item.delta}
-                  </span>
-                )}
-              </div>
-
-              {item.note && (
-                <div
-                  className="text-[11px] leading-snug line-clamp-2"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <InlineRichText
-                    text={item.note}
-                    paragraphMap={paragraphMap}
-                    onCiteClick={onCiteClick}
-                    onSeekVideo={onSeekVideo}
-                  />
-                </div>
+            <div key={`${item.label}-${idx}`} className="group/ask relative min-w-0">
+              <dt className="ui-sub pr-5">
+                {item.label}
+                <CitePill index={item.cite} paragraphMap={paragraphMap} onCiteClick={onCiteClick} />
+              </dt>
+              <dd className="font-mono-tabular text-[22px] font-semibold leading-[1.35] tracking-[-0.01em] break-words">
+                {item.value}
+              </dd>
+              {(item.delta || item.note) && (
+                <dd className="ui-sub">
+                  {item.delta && (
+                    <span
+                      className="inline-flex items-center gap-0.5 mr-1.5 font-medium"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {TrendIcon && <TrendIcon strokeWidth={2} className="w-3 h-3" />}
+                      {item.delta}
+                    </span>
+                  )}
+                  {item.note && (
+                    <InlineRichText
+                      text={item.note}
+                      paragraphMap={paragraphMap}
+                      onCiteClick={onCiteClick}
+                      onSeekVideo={onSeekVideo}
+                    />
+                  )}
+                </dd>
               )}
+              <AskButton
+                className={`!absolute -top-0.5 right-0 ${REVEAL_ON_HOVER}`}
+                label={t(`追问「${item.label}」`, `Ask about ${item.label}`)}
+                onClick={() =>
+                  onAsk(
+                    isZh
+                      ? `请进一步解释「${item.label}（${item.value}）」的背景与依据`
+                      : `Please explain the context and evidence behind "${item.label} (${item.value})"`,
+                  )
+                }
+              />
             </div>
           );
         })}
-      </div>
+      </dl>
     </WidgetShell>
   );
 }
@@ -978,74 +790,49 @@ function TabsCard({
 
   return (
     <WidgetShell title={widget.title} streaming={streaming}>
-      <div className="p-2.5 space-y-2.5">
-        <div
-          className="flex flex-wrap gap-1 p-1 rounded-[9px]"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        >
-          {widget.items.map((item, idx) => {
-            const active = idx === safeIndex;
-            return (
-              <button
-                key={`${item.label}-${idx}`}
-                type="button"
-                onClick={() => handleSelectTab(idx)}
-                className="fm-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] text-[12px] cursor-pointer transition-all"
-                style={{
-                  backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
-                  color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  fontWeight: active ? 600 : 500,
-                  boxShadow: active ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
-                }}
-              >
-                <span>{item.label}</span>
-                {item.badge && <SemanticBadge label={item.badge} tone="accent" />}
-              </button>
-            );
-          })}
-        </div>
-
-        {current && (
-          <div className="px-1 space-y-2">
-            <div
-              className="text-[12.5px] leading-relaxed"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <InlineRichText
-                text={current.content}
-                paragraphMap={paragraphMap}
-                onCiteClick={onCiteClick}
-                onSeekVideo={onSeekVideo}
-                multiline
-              />
-            </div>
-            <div className="flex items-center justify-between gap-2 pt-0.5">
-              <div>
-                <CitePill
-                  index={current.cite}
-                  paragraphMap={paragraphMap}
-                  onCiteClick={onCiteClick}
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onAsk(
-                    isZh
-                      ? `请基于当前页面展开讲讲「${current.label}」的更多细节`
-                      : `Tell me more about "${current.label}" based on this page`,
-                  )
-                }
-                className="fm-pressable inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-[6px] hover:bg-[var(--bg-subtle)] cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <MessageSquarePlus strokeWidth={1.85} className="w-3 h-3" />
-                <span>{t('继续深挖', 'Explore')}</span>
-              </button>
-            </div>
-          </div>
-        )}
+      <div className="ui-seg flex-wrap mb-2.5" role="group" aria-label={widget.title}>
+        {widget.items.map((item, idx) => (
+          <button
+            key={`${item.label}-${idx}`}
+            type="button"
+            aria-pressed={idx === safeIndex}
+            onClick={() => handleSelectTab(idx)}
+            className="!basis-auto"
+          >
+            <span className="truncate">{item.label}</span>
+            {item.badge && (
+              <span className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                {item.badge}
+              </span>
+            )}
+          </button>
+        ))}
       </div>
+
+      {current && (
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <InlineRichText
+              text={current.content}
+              cite={current.cite}
+              paragraphMap={paragraphMap}
+              onCiteClick={onCiteClick}
+              onSeekVideo={onSeekVideo}
+              multiline
+            />
+          </div>
+          <AskButton
+            label={t(`追问「${current.label}」`, `Ask about ${current.label}`)}
+            onClick={() =>
+              onAsk(
+                isZh
+                  ? `请基于当前页面展开讲讲「${current.label}」的更多细节`
+                  : `Tell me more about "${current.label}" based on this page`,
+              )
+            }
+          />
+        </div>
+      )}
     </WidgetShell>
   );
 }
@@ -1114,32 +901,22 @@ function TableCard({
       streaming={streaming}
       right={
         showFilter ? (
-          <div className="relative flex items-center">
-            <Search
-              strokeWidth={1.85}
-              className="w-3 h-3 absolute left-2 pointer-events-none"
-              style={{ color: 'var(--text-muted)' }}
-            />
+          <div className="ui-find !w-[116px] !h-[30px] !px-2.5 !gap-1.5 text-[13px]">
+            <Search strokeWidth={1.6} className="w-3.5 h-3.5 shrink-0" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('筛选...', 'Filter...')}
-              className="w-24 focus:w-32 transition-all rounded-[6px] border pl-6 pr-5 py-0.5 text-[11px] focus:outline-none"
-              style={{
-                backgroundColor: 'var(--bg-canvas)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-primary)',
-              }}
+              placeholder={t('筛选', 'Filter')}
+              aria-label={t('筛选表格', 'Filter the table')}
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
-                className="absolute right-1.5 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
+                className="cursor-pointer"
                 aria-label={t('清空筛选', 'Clear filter')}
               >
-                <X className="w-3 h-3" />
+                <X strokeWidth={1.6} className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
@@ -1147,36 +924,30 @@ function TableCard({
       }
     >
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-[12px]">
+        <table className="w-full border-collapse leading-[1.5]">
           <thead>
-            <tr style={{ backgroundColor: 'var(--bg-subtle)' }}>
+            <tr>
               {widget.columns.map((col, cIdx) => {
                 const isSorted = sortCol === cIdx;
+                const SortIcon = sortDir === 'asc' ? ArrowUp : ArrowDown;
                 return (
                   <th
                     key={`${col}-${cIdx}`}
-                    onClick={() => handleHeaderSort(cIdx)}
-                    className="text-left font-medium px-2.5 py-1.5 border-b whitespace-nowrap cursor-pointer select-none hover:text-[var(--text-primary)] transition-colors"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      color:
-                        isSorted || widget.highlightCol === cIdx
-                          ? 'var(--text-primary)'
-                          : 'var(--text-secondary)',
-                    }}
+                    aria-sort={
+                      isSorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined
+                    }
+                    className="text-left font-normal pr-3 pb-2 whitespace-nowrap"
                   >
-                    <span className="inline-flex items-center gap-1">
-                      <span>{col}</span>
-                      {isSorted ? (
-                        sortDir === 'asc' ? (
-                          <ArrowUp className="w-3 h-3 shrink-0" />
-                        ) : (
-                          <ArrowDown className="w-3 h-3 shrink-0" />
-                        )
-                      ) : (
-                        <ArrowUpDown className="w-2.5 h-2.5 shrink-0 opacity-35" />
-                      )}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleHeaderSort(cIdx)}
+                      title={t('点击排序', 'Click to sort')}
+                      className="inline-flex items-center gap-1 text-[12px] cursor-pointer hover:text-[var(--text-primary)]"
+                      style={{ color: isSorted ? 'var(--text-primary)' : 'var(--text-muted)' }}
+                    >
+                      {col}
+                      {isSorted && <SortIcon strokeWidth={2} className="w-3 h-3 shrink-0" />}
+                    </button>
                   </th>
                 );
               })}
@@ -1185,31 +956,22 @@ function TableCard({
           <tbody>
             {displayRows.length === 0 ? (
               <tr>
-                <td
-                  colSpan={widget.columns.length}
-                  className="px-3 py-4 text-center text-[11.5px]"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {isZh ? `未找到包含「${query}」的行` : `No rows matching "${query}"`}
+                <td colSpan={widget.columns.length} className="ui-sub py-3">
+                  {isZh ? `没有包含「${query}」的行` : `No rows matching "${query}"`}
                 </td>
               </tr>
             ) : (
               displayRows.map((row, rIdx) => (
-                <tr key={rIdx} className="hover:bg-[var(--bg-subtle)] transition-colors">
+                <tr key={rIdx} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
                   {row.map((cell, cIdx) => (
                     <td
                       key={cIdx}
-                      className={`px-2.5 py-1.5 border-b align-top leading-snug ${
-                        cIdx === 0 ? 'font-medium' : ''
+                      className={`py-[9px] pr-3 align-top ${
+                        cIdx === 0 || widget.highlightCol === cIdx ? 'font-medium' : ''
                       }`}
                       style={{
-                        borderColor: 'var(--border-subtle)',
                         color:
-                          widget.highlightCol === cIdx || cIdx === 0
-                            ? 'var(--text-primary)'
-                            : 'var(--text-secondary)',
-                        backgroundColor:
-                          widget.highlightCol === cIdx ? 'var(--accent-soft)' : undefined,
+                          widget.highlightCol === cIdx && cIdx !== 0 ? 'var(--ac)' : undefined,
                       }}
                     >
                       <InlineRichText
@@ -1239,73 +1001,59 @@ function TimelineCard({
   onSeekVideo,
   streaming,
 }: { widget: IUITimelineWidget; streaming?: boolean } & SharedWidgetCallbacks) {
-  const { isZh } = useI18n();
+  const { t } = useI18n();
   return (
     <WidgetShell title={widget.title} streaming={streaming}>
-      <div className="p-3 space-y-2.5">
+      <ol>
         {widget.items.map((item, idx) => {
           const isLast = idx === widget.items.length - 1;
           const stepSeconds = item.step ? parseTimestampToSeconds(item.step) : null;
-          const isVideoStep = stepSeconds !== null && Boolean(onSeekVideo);
           return (
-            <div key={`${item.title}-${idx}`} className="flex gap-2.5">
-              <div className="flex flex-col items-center shrink-0">
-                {isVideoStep ? (
+            <li
+              key={`${item.title}-${idx}`}
+              className={`relative grid grid-cols-[minmax(20px,auto)_8px_1fr] gap-x-3 ${isLast ? '' : 'pb-3'}`}
+            >
+              <span
+                className="max-w-[84px] text-right font-mono-tabular"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {stepSeconds !== null && onSeekVideo ? (
                   <button
                     type="button"
-                    onClick={() => onSeekVideo!(stepSeconds!)}
-                    title={
-                      isZh
-                        ? `跳转视频至 ${item.step}`
-                        : `Seek video to ${item.step}`
-                    }
-                    className="fm-pressable zephyr-seek-pill inline-flex items-center justify-center gap-[3px] min-w-[46px] h-[22px] px-1.5 rounded-[6px] font-mono-tabular text-[10px] font-semibold cursor-pointer"
+                    onClick={() => onSeekVideo(stepSeconds)}
+                    title={t('从这里播放', 'Play from here')}
+                    className="ui-link"
                   >
-                    <Play strokeWidth={2.2} className="w-[8px] h-[8px] fill-current shrink-0" />
-                    <span>{item.step}</span>
+                    {item.step}
                   </button>
                 ) : (
-                  <span
-                    className="min-w-[22px] h-[22px] px-1 rounded-full flex items-center justify-center font-mono-tabular text-[10.5px] font-semibold"
-                    style={{
-                      backgroundColor: 'var(--cite-bg)',
-                      color: 'var(--cite-fg)',
-                    }}
-                  >
-                    {item.step || idx + 1}
-                  </span>
+                  item.step || idx + 1
                 )}
+              </span>
+              <span className="relative">
+                <span
+                  className="block w-2 h-2 rounded-full mt-[7px]"
+                  style={{ backgroundColor: idx === 0 ? 'var(--fill)' : QUIET_FILL }}
+                />
                 {!isLast && (
                   <span
-                    className="w-[1.5px] flex-1 my-1 rounded-full"
-                    style={{ backgroundColor: 'var(--border-subtle)' }}
+                    className="absolute left-[3.5px] top-[19px] -bottom-[15px] w-px"
+                    style={{ backgroundColor: 'var(--border-strong)' }}
                   />
                 )}
-              </div>
-              <div className={`min-w-0 flex-1 ${isLast ? '' : 'pb-1'}`}>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span
-                    className="text-[12.5px] font-semibold leading-snug"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    <InlineRichText
-                      text={item.title}
-                      paragraphMap={paragraphMap}
-                      onCiteClick={onCiteClick}
-                      onSeekVideo={onSeekVideo}
-                    />
-                  </span>
-                  <CitePill
-                    index={item.cite}
+              </span>
+              <div className="min-w-0">
+                <span className={item.detail ? 'font-medium' : ''}>
+                  <InlineRichText
+                    text={item.title}
                     paragraphMap={paragraphMap}
                     onCiteClick={onCiteClick}
+                    onSeekVideo={onSeekVideo}
                   />
-                </div>
+                </span>
+                <CitePill index={item.cite} paragraphMap={paragraphMap} onCiteClick={onCiteClick} />
                 {item.detail && (
-                  <div
-                    className="text-[12px] leading-relaxed mt-0.5"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
+                  <div style={{ color: 'var(--text-muted)' }}>
                     <InlineRichText
                       text={item.detail}
                       paragraphMap={paragraphMap}
@@ -1316,10 +1064,10 @@ function TimelineCard({
                   </div>
                 )}
               </div>
-            </div>
+            </li>
           );
         })}
-      </div>
+      </ol>
     </WidgetShell>
   );
 }
@@ -1335,116 +1083,63 @@ function ProsConsCard({
   streaming,
 }: { widget: IUIProsConsWidget; streaming?: boolean } & SharedWidgetCallbacks) {
   const { isZh, t } = useI18n();
-  const total = Math.max(widget.pros.length + widget.cons.length, 1);
-  const prosPct = Math.round((widget.pros.length / total) * 100);
+  const sides = [
+    {
+      key: 'pros',
+      title: widget.prosTitle || t('优点', 'Pros'),
+      items: widget.pros,
+      Icon: Plus,
+      color: 'var(--success)',
+      ask: (text: string) =>
+        isZh ? `请进一步说明这条优势：「${text}」` : `Elaborate on this pro: "${text}"`,
+    },
+    {
+      key: 'cons',
+      title: widget.consTitle || t('局限', 'Cons'),
+      items: widget.cons,
+      Icon: Minus,
+      color: 'var(--danger)',
+      ask: (text: string) =>
+        isZh ? `请进一步说明这条局限/风险：「${text}」` : `Elaborate on this con/risk: "${text}"`,
+    },
+  ].filter((side) => side.items.length > 0);
 
   return (
-    <WidgetShell
-      title={widget.title}
-      streaming={streaming}
-      right={
-        widget.pros.length > 0 && widget.cons.length > 0 ? (
-          <div className="flex items-center gap-1.5 text-[10.5px] font-mono-tabular">
-            <span style={{ color: 'var(--success)' }}>+{widget.pros.length}</span>
-            <div className="w-12 h-1.5 rounded-full overflow-hidden flex" style={{ backgroundColor: 'var(--danger-soft)' }}>
-              <div style={{ width: `${prosPct}%`, backgroundColor: 'var(--success)' }} />
-              <div style={{ width: `${100 - prosPct}%`, backgroundColor: 'var(--danger)' }} />
-            </div>
-            <span style={{ color: 'var(--danger)' }}>-{widget.cons.length}</span>
-          </div>
-        ) : undefined
-      }
-    >
-      <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x" style={{ borderColor: 'var(--border-subtle)' }}>
-        <div className="p-2.5 space-y-1.5">
-          <div
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] text-[11px] font-semibold"
-            style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success)' }}
-          >
-            <ThumbsUp strokeWidth={2} className="w-3 h-3" />
-            <span>{widget.prosTitle || t('优势 / 亮点', 'Pros')}</span>
-          </div>
-          <ul className="space-y-1.5 pt-0.5">
-            {widget.pros.map((p, idx) => (
-              <li
-                key={idx}
-                className="group/pc text-[12px] leading-relaxed flex items-start gap-1.5"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full shrink-0 mt-[6px]"
-                  style={{ backgroundColor: 'var(--success)' }}
-                />
-                <span className="min-w-0 flex-1">
-                  <InlineRichText
-                    text={p}
-                    paragraphMap={paragraphMap}
-                    onCiteClick={onCiteClick}
-                    onSeekVideo={onSeekVideo}
+    <WidgetShell title={widget.title} streaming={streaming}>
+      <div
+        className={`grid gap-x-5 gap-y-3 ${
+          sides.length > 1 ? 'grid-cols-1 min-[360px]:grid-cols-2' : 'grid-cols-1'
+        }`}
+      >
+        {sides.map(({ key, title, items, Icon, color, ask }) => (
+          <div key={key} className="min-w-0">
+            <div className="ui-sub mb-0.5">{title}</div>
+            <ul>
+              {items.map((text, idx) => (
+                <li key={idx} className="group/ask relative flex items-start gap-[7px] py-[3px]">
+                  <Icon
+                    strokeWidth={2.2}
+                    className="w-[15px] h-[15px] shrink-0 mt-[3px]"
+                    style={{ color }}
                   />
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onAsk(
-                      isZh ? `请进一步说明这条优势：「${p}」` : `Elaborate on this pro: "${p}"`,
-                    )
-                  }
-                  title={t('追问此项', 'Ask about this point')}
-                  className="opacity-0 group-hover/pc:opacity-100 transition-opacity p-0.5 rounded hover:bg-[var(--bg-subtle)] cursor-pointer shrink-0"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <MessageSquarePlus strokeWidth={1.85} className="w-3 h-3" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="p-2.5 space-y-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
-          <div
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] text-[11px] font-semibold"
-            style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
-          >
-            <ThumbsDown strokeWidth={2} className="w-3 h-3" />
-            <span>{widget.consTitle || t('局限 / 风险', 'Cons')}</span>
-          </div>
-          <ul className="space-y-1.5 pt-0.5">
-            {widget.cons.map((c, idx) => (
-              <li
-                key={idx}
-                className="group/pc text-[12px] leading-relaxed flex items-start gap-1.5"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full shrink-0 mt-[6px]"
-                  style={{ backgroundColor: 'var(--danger)' }}
-                />
-                <span className="min-w-0 flex-1">
-                  <InlineRichText
-                    text={c}
-                    paragraphMap={paragraphMap}
-                    onCiteClick={onCiteClick}
-                    onSeekVideo={onSeekVideo}
+                  <span className="min-w-0 flex-1 break-words">
+                    <InlineRichText
+                      text={text}
+                      paragraphMap={paragraphMap}
+                      onCiteClick={onCiteClick}
+                      onSeekVideo={onSeekVideo}
+                    />
+                  </span>
+                  <AskButton
+                    className={`!absolute top-[2px] right-0 !bg-[var(--bg-subtle)] ${REVEAL_ON_HOVER}`}
+                    label={t('追问这一条', 'Ask about this')}
+                    onClick={() => onAsk(ask(text))}
                   />
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onAsk(
-                      isZh ? `请进一步说明这条局限/风险：「${c}」` : `Elaborate on this con/risk: "${c}"`,
-                    )
-                  }
-                  title={t('追问此项', 'Ask about this point')}
-                  className="opacity-0 group-hover/pc:opacity-100 transition-opacity p-0.5 rounded hover:bg-[var(--bg-subtle)] cursor-pointer shrink-0"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <MessageSquarePlus strokeWidth={1.85} className="w-3 h-3" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
       </div>
     </WidgetShell>
   );
@@ -1478,23 +1173,28 @@ function ChartCard({
     [widget.items],
   );
 
+  // One bar carries the accent: the one the model marked, otherwise the largest
+  const highlightIdx = useMemo(() => {
+    const marked = widget.items.findIndex((it) => it.tone && it.tone !== 'neutral');
+    if (marked >= 0) return marked;
+    return widget.items.reduce(
+      (best, it, idx) => (it.value > widget.items[best].value ? idx : best),
+      0,
+    );
+  }, [widget.items]);
+
   return (
     <WidgetShell
       title={widget.title}
       streaming={streaming}
       right={
         unit ? (
-          <span
-            className="text-[10.5px] font-mono-tabular px-1.5 py-0.5 rounded"
-            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-muted)' }}
-          >
-            {unit}
-          </span>
+          <span className="ui-sub">{unit}</span>
         ) : undefined
       }
     >
       {widget.kind === 'donut' ? (
-        <div className="p-3 flex flex-wrap items-center justify-center sm:justify-start gap-3.5">
+        <div className="flex flex-wrap items-center gap-5">
           {(() => {
             const size = 104;
             const radius = 38;
@@ -1514,7 +1214,6 @@ function ChartCard({
                       const segLen = Math.max(2, frac * circumference - 2);
                       const dashOffset = -offsetAcc;
                       offsetAcc += frac * circumference;
-                      const tone = getToneStyle(item.tone, idx);
                       const active = hoveredIdx === null || hoveredIdx === idx;
                       return (
                         <circle
@@ -1523,12 +1222,12 @@ function ChartCard({
                           cy={size / 2}
                           r={radius}
                           fill="none"
-                          stroke={tone.solid}
-                          strokeWidth={hoveredIdx === idx ? 14 : 11}
+                          stroke={seriesFill(idx)}
+                          strokeWidth={12}
                           strokeDasharray={`${segLen} ${circumference}`}
                           strokeDashoffset={dashOffset}
                           opacity={active ? 1 : 0.35}
-                          className="transition-all duration-200 cursor-pointer"
+                          className="transition-opacity duration-200"
                           onMouseEnter={() => setHoveredIdx(idx)}
                           onMouseLeave={() => setHoveredIdx(null)}
                         />
@@ -1536,46 +1235,31 @@ function ChartCard({
                     })}
                   </svg>
                   <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2 pointer-events-none">
-                    <span
-                      className="font-mono-tabular text-[14px] font-semibold leading-none"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {focused ? `${focused.value}${unit}` : ''}
-                    </span>
-                    <span
-                      className="text-[10px] font-mono-tabular mt-0.5"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
+                    <span className="font-mono-tabular text-[14px] font-semibold leading-none">
                       {focusedPct}%
                     </span>
+                    <span className="ui-sub max-w-full truncate">{focused?.label}</span>
                   </div>
                 </div>
 
-                <div className="min-w-[140px] flex-1 space-y-1.5">
+                <div className="min-w-[140px] flex-1">
                   {widget.items.map((item, idx) => {
-                    const tone = getToneStyle(item.tone, idx);
                     const pct = Math.round((Math.max(0, item.value) / totalPositive) * 100);
                     return (
                       <div
                         key={`${item.label}-${idx}`}
                         onMouseEnter={() => setHoveredIdx(idx)}
                         onMouseLeave={() => setHoveredIdx(null)}
-                        className="flex items-center justify-between gap-2 px-1.5 py-0.5 rounded-[6px] text-[11.5px] transition-colors cursor-default"
-                        style={{
-                          backgroundColor: hoveredIdx === idx ? 'var(--bg-subtle)' : 'transparent',
-                        }}
+                        className="flex items-center justify-between gap-2 min-h-[28px]"
                       >
-                        <span className="flex items-center gap-1.5 min-w-0 truncate" style={{ color: 'var(--text-primary)' }}>
+                        <span className="flex items-center gap-2 min-w-0">
                           <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: tone.solid }}
+                            className="w-2 h-2 rounded-[2px] shrink-0"
+                            style={{ backgroundColor: seriesFill(idx) }}
                           />
                           <span className="truncate">{item.label}</span>
                         </span>
-                        <span
-                          className="font-mono-tabular text-[11px] shrink-0"
-                          style={{ color: 'var(--text-secondary)' }}
-                        >
+                        <span className="font-mono-tabular font-medium shrink-0">
                           {item.value}
                           {unit}
                           {!unit && ` (${pct}%)`}
@@ -1589,7 +1273,7 @@ function ChartCard({
           })()}
         </div>
       ) : widget.kind === 'line' && widget.items.length >= 2 ? (
-        <div className="p-3 space-y-2">
+        <div className="space-y-2">
           {(() => {
             const W = 320;
             const H = 112;
@@ -1611,11 +1295,11 @@ function ChartCard({
             return (
               <>
                 <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[112px] overflow-visible">
-                  <path d={areaPath} fill="var(--cite-bg)" opacity="0.65" />
+                  <path d={areaPath} fill="var(--acs)" opacity="0.6" />
                   <path
                     d={linePath}
                     fill="none"
-                    stroke="var(--cite-fg)"
+                    stroke="var(--fill)"
                     strokeWidth="2"
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -1625,26 +1309,25 @@ function ChartCard({
                       key={idx}
                       onMouseEnter={() => setHoveredIdx(idx)}
                       onMouseLeave={() => setHoveredIdx(null)}
-                      className="cursor-pointer"
-                    >
+                      >
                       <circle cx={p.x} cy={p.y} r="10" fill="transparent" />
                       <circle
                         cx={p.x}
                         cy={p.y}
                         r={hoveredIdx === idx ? 4.5 : 3}
-                        fill={hoveredIdx === idx ? 'var(--cite-fg)' : 'var(--bg-surface)'}
-                        stroke="var(--cite-fg)"
+                        fill={hoveredIdx === idx ? 'var(--fill)' : 'var(--bg-canvas)'}
+                        stroke="var(--fill)"
                         strokeWidth="2"
                       />
                     </g>
                   ))}
                 </svg>
-                <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular">
-                  <span style={{ color: 'var(--text-secondary)' }} className="truncate">
+                <div className="flex items-center justify-between gap-2 font-mono-tabular">
+                  <span style={{ color: 'var(--text-muted)' }} className="truncate">
                     {activePt.item.label}
                     {activePt.item.note ? ` · ${activePt.item.note}` : ''}
                   </span>
-                  <span className="font-semibold shrink-0" style={{ color: 'var(--text-primary)' }}>
+                  <span className="font-medium shrink-0">
                     {activePt.item.value}
                     {unit}
                   </span>
@@ -1655,123 +1338,96 @@ function ChartCard({
         </div>
       ) : widget.series && widget.series.length > 0 ? (
         /* Multi-series grouped bar chart */
-        <div className="p-3 space-y-2.5">
-          <div className="flex flex-wrap gap-3 text-[11px]">
-            {widget.series.map((s, sIdx) => {
-              const tone = getToneStyle(s.tone, sIdx);
-              return (
-                <span key={`${s.name}-${sIdx}`} className="inline-flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  <span className="w-2.5 h-2.5 rounded-[3px]" style={{ backgroundColor: tone.solid }} />
-                  <span>{s.name}</span>
-                </span>
-              );
-            })}
+        <div>
+          <div className="flex flex-wrap gap-x-3.5 gap-y-1 mb-2">
+            {widget.series.map((ser, sIdx) => (
+              <span
+                key={`${ser.name}-${sIdx}`}
+                className="ui-sub inline-flex items-center gap-1.5"
+              >
+                <span
+                  className="w-2 h-2 rounded-[2px]"
+                  style={{ backgroundColor: seriesFill(sIdx) }}
+                />
+                {ser.name}
+              </span>
+            ))}
           </div>
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             {widget.items.map((item, idx) => (
-              <div key={`${item.label}-${idx}`} className="space-y-1">
-                <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                  {item.label}
-                </div>
-                <div className="space-y-1">
-                  {widget.series!.map((s, sIdx) => {
-                    const hasVal = idx < s.values.length;
-                    const val = hasVal ? s.values[idx] : 0;
-                    const pct = hasVal ? Math.max(4, Math.min(100, (Math.abs(val) / maxVal) * 100)) : 0;
-                    const tone = getToneStyle(s.tone, sIdx);
-                    return (
-                      <div key={`${s.name}-${sIdx}`} className="flex items-center gap-2">
-                        <div
-                          className="flex-1 h-2 rounded-full overflow-hidden"
-                          style={{ backgroundColor: 'var(--bg-subtle)' }}
-                        >
-                          {hasVal && (
-                            <m.div
-                              initial={{ scaleX: 0 }}
-                              animate={{ scaleX: 1 }}
-                              transition={{ duration: 0.3, ease: EASE_FUNCTIONAL }}
-                              className="h-full rounded-full origin-left"
-                              style={{ width: `${pct}%`, backgroundColor: tone.solid }}
-                            />
-                          )}
-                        </div>
-                        <span
-                          className="w-12 text-right font-mono-tabular text-[11px] shrink-0"
-                          style={{ color: 'var(--text-secondary)' }}
-                        >
-                          {hasVal ? `${val}${unit}` : '—'}
-                        </span>
+              <div key={`${item.label}-${idx}`}>
+                <div className="truncate">{item.label}</div>
+                {widget.series!.map((ser, sIdx) => {
+                  const hasVal = idx < ser.values.length;
+                  const val = hasVal ? ser.values[idx] : 0;
+                  return (
+                    <div key={`${ser.name}-${sIdx}`} className="flex items-center gap-2.5 h-5">
+                      <div className="flex-1">
+                        {hasVal && (
+                          <Bar pct={(Math.abs(val) / maxVal) * 100} fill={seriesFill(sIdx)} />
+                        )}
                       </div>
-                    );
-                  })}
-                </div>
+                      <span className="min-w-[44px] text-right font-mono-tabular font-medium shrink-0">
+                        {hasVal ? `${val}${unit}` : '–'}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             ))}
           </div>
         </div>
       ) : (
         /* Single-series bar chart */
-        <div className="p-3 space-y-2">
-          {widget.items.map((item, idx) => {
-            const pct = Math.max(4, Math.min(100, (Math.abs(item.value) / maxVal) * 100));
-            const tone = getToneStyle(item.tone, 0);
-            return (
-              <div
-                key={`${item.label}-${idx}`}
-                className="group/bar space-y-1"
-              >
-                <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                  <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
-                    {item.label}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 font-mono-tabular shrink-0">
-                    {item.note && (
-                      <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                        {item.note}
-                      </span>
-                    )}
-                    <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      {item.value}
-                      {unit}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onAsk(
-                          isZh
-                            ? `请解读数据项「${item.label}：${item.value}${unit}」背后的原因`
-                            : `Explain the context behind "${item.label}: ${item.value}${unit}"`,
-                        )
-                      }
-                      title={t('追问此数据', 'Ask about this data point')}
-                      className="opacity-0 group-hover/bar:opacity-100 transition-opacity p-0.5 rounded hover:bg-[var(--bg-subtle)] cursor-pointer"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      <MessageSquarePlus strokeWidth={1.85} className="w-3 h-3" />
-                    </button>
-                  </span>
-                </div>
-                <div
-                  className="h-2 rounded-full overflow-hidden"
-                  style={{ backgroundColor: 'var(--bg-subtle)' }}
-                >
-                  <m.div
-                    initial={{ scaleX: 0 }}
-                    animate={{ scaleX: 1 }}
-                    transition={{ duration: 0.34, delay: idx * 0.03, ease: EASE_FUNCTIONAL }}
-                    className="h-full rounded-full origin-left"
-                    style={{
-                      width: `${pct}%`,
-                      backgroundColor: tone.solid,
-                    }}
-                  />
-                </div>
-              </div>
-            );
-          })}
+        <div>
+          {widget.items.map((item, idx) => (
+            <div
+              key={`${item.label}-${idx}`}
+              className="group/ask grid grid-cols-[minmax(0,92px)_1fr_auto] items-center gap-x-2.5 min-h-[30px]"
+            >
+              <span className="truncate" title={item.label}>
+                {item.label}
+              </span>
+              <Bar
+                pct={(Math.abs(item.value) / maxVal) * 100}
+                fill={idx === highlightIdx ? 'var(--fill)' : QUIET_FILL}
+                delay={idx * 0.03}
+              />
+              <span className="inline-flex items-center gap-1">
+                <AskButton
+                  className={REVEAL_ON_HOVER}
+                  label={t(`追问「${item.label}」`, `Ask about ${item.label}`)}
+                  onClick={() =>
+                    onAsk(
+                      isZh
+                        ? `请解读数据项「${item.label}：${item.value}${unit}」背后的原因`
+                        : `Explain the context behind "${item.label}: ${item.value}${unit}"`,
+                    )
+                  }
+                />
+                <span className="min-w-[36px] text-right font-mono-tabular font-medium">
+                  {item.value}
+                  {unit}
+                </span>
+              </span>
+              {item.note && <span className="ui-sub col-span-3 -mt-0.5 pb-1">{item.note}</span>}
+            </div>
+          ))}
         </div>
       )}
     </WidgetShell>
+  );
+}
+
+function Bar({ pct, fill, delay = 0 }: { pct: number; fill: string; delay?: number }) {
+  return (
+    <m.div
+      initial={{ scaleX: 0 }}
+      animate={{ scaleX: 1 }}
+      transition={{ duration: 0.34, delay, ease: EASE_FUNCTIONAL }}
+      className="h-2.5 rounded-[3px] origin-left"
+      style={{ width: `${Math.max(2, Math.min(100, pct))}%`, backgroundColor: fill }}
+    />
   );
 }
 
@@ -1795,7 +1451,6 @@ function ChecklistCard({
     overrides[idx] !== undefined ? overrides[idx] : Boolean(widget.items[idx]?.checked);
 
   const doneCount = widget.items.filter((_, i) => isItemChecked(i)).length;
-  const pct = widget.items.length > 0 ? Math.round((doneCount / widget.items.length) * 100) : 0;
 
   const toggleItem = (idx: number) => {
     const nextVal = !isItemChecked(idx);
@@ -1822,86 +1477,54 @@ function ChecklistCard({
       title={widget.title || t('行动清单', 'Checklist')}
       streaming={streaming}
       right={
-        <span
-          className="font-mono-tabular text-[11px]"
-          style={{ color: doneCount === widget.items.length && widget.items.length > 0 ? 'var(--success)' : 'var(--text-muted)' }}
-        >
-          {doneCount}/{widget.items.length}
+        <span className="ui-sub font-mono-tabular">
+          {doneCount} / {widget.items.length}
         </span>
       }
     >
-      {/* Subtle progress hairline */}
-      <div className="h-[2px] w-full" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-        <div
-          className="h-full transition-all duration-200"
-          style={{
-            width: `${pct}%`,
-            backgroundColor: pct === 100 ? 'var(--success)' : 'var(--cite-fg)',
-          }}
-        />
-      </div>
-
-      <div className="p-2 space-y-1">
+      <div>
         {widget.items.map((item, idx) => {
           const checked = isItemChecked(idx);
           return (
-            <button
+            // A div, not a button: the text can hold citation buttons
+            <div
               key={`${item.text}-${idx}`}
-              type="button"
+              role="checkbox"
+              aria-checked={checked}
+              tabIndex={0}
               onClick={() => toggleItem(idx)}
-              className="fm-pressable w-full flex items-start gap-2 rounded-[8px] px-2 py-1.5 text-left hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget || (e.key !== ' ' && e.key !== 'Enter')) return;
+                e.preventDefault();
+                toggleItem(idx);
+              }}
+              className="flex items-start gap-2.5 py-1.5 rounded-[8px] cursor-pointer"
             >
-              <span
-                className="w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 mt-0.5 transition-colors"
-                style={
-                  checked
-                    ? {
-                        backgroundColor: 'var(--btn-primary-bg)',
-                        borderColor: 'var(--btn-primary-bg)',
-                        color: 'var(--btn-primary-fg)',
-                      }
-                    : {
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border-strong)',
-                      }
-                }
-              >
-                {checked && <Check strokeWidth={2.5} className="w-3 h-3" />}
+              <span className="ui-check mt-px" data-checked={checked}>
+                <Check strokeWidth={2.6} className="w-3.5 h-3.5" />
               </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5 flex-wrap">
-                  <span
-                    className={`text-[12.5px] leading-snug ${checked ? 'line-through opacity-60' : ''}`}
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    <InlineRichText
-                      text={item.text}
-                      paragraphMap={paragraphMap}
-                      onCiteClick={onCiteClick}
-                      onSeekVideo={onSeekVideo}
-                    />
-                  </span>
-                  <CitePill
-                    index={item.cite}
+              <div className="min-w-0 flex-1">
+                <span style={{ color: checked ? 'var(--text-muted)' : undefined }}>
+                  <InlineRichText
+                    text={item.text}
                     paragraphMap={paragraphMap}
                     onCiteClick={onCiteClick}
+                    onSeekVideo={onSeekVideo}
                   />
                 </span>
+                <CitePill index={item.cite} paragraphMap={paragraphMap} onCiteClick={onCiteClick} />
                 {item.detail && (
-                  <span
-                    className="block text-[11px] leading-snug mt-0.5"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
+                  <div className="ui-sub">
                     <InlineRichText
                       text={item.detail}
                       paragraphMap={paragraphMap}
                       onCiteClick={onCiteClick}
                       onSeekVideo={onSeekVideo}
                     />
-                  </span>
+                  </div>
                 )}
-              </span>
-            </button>
+              </div>
+            </div>
           );
         })}
       </div>
@@ -1918,7 +1541,8 @@ interface IntelligentUIBlockProps {
   isClosed: boolean;
   hasPartialTail?: boolean;
   paragraphMap: Map<number, PageParagraph>;
-  onCiteClick: (index: number, snippet?: string) => void;
+  sourceCitationMap?: Map<string, IUISourceCitationEntry>;
+  onCiteClick: (index: number, snippet?: string, sourceIndex?: number) => void;
   onSeekVideo?: (seconds: number) => void;
   onAsk: (question: string) => void;
   onViewStateChange?: (entry: IUIViewStateEntry) => void;
@@ -1931,6 +1555,7 @@ export function IntelligentUIBlock({
   isClosed,
   hasPartialTail = false,
   paragraphMap,
+  sourceCitationMap,
   onCiteClick,
   onSeekVideo,
   onAsk,
@@ -1939,25 +1564,16 @@ export function IntelligentUIBlock({
   const { t } = useI18n();
   if (widgets.length === 0 && !isClosed) {
     return (
-      <div
-        className="rounded-[12px] border px-3 py-2.5 flex items-center gap-2 text-[12px]"
-        style={{
-          backgroundColor: 'var(--bg-subtle)',
-          borderColor: 'var(--border-subtle)',
-          color: 'var(--text-secondary)',
-        }}
-      >
-        <span
-          className="w-2 h-2 rounded-full animate-pulse"
-          style={{ backgroundColor: 'var(--cite-fg)' }}
-        />
-        <span>{t('正在生成交互视图...', 'Building interactive view...')}</span>
+      <div className="flex items-center gap-2 text-[13px]" style={{ color: 'var(--text-muted)' }}>
+        <FeatherMark live className="w-4 h-4" />
+        {t('正在生成视图', 'Building the view')}
       </div>
     );
   }
 
   return (
-    <div className="space-y-2.5 my-1">
+    <SourceCitationMapContext.Provider value={sourceCitationMap}>
+    <div className="space-y-6">
       {widgets.map((widget, idx) => {
         const isPartialThis = !isClosed && hasPartialTail && idx === widgets.length - 1;
         const shared: SharedWidgetCallbacks = {
@@ -2007,5 +1623,6 @@ export function IntelligentUIBlock({
         );
       })}
     </div>
+    </SourceCitationMapContext.Provider>
   );
 }

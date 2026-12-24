@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
+import { AlertCircle, Check, Info, X } from 'lucide-react';
 import type { ToastItem } from '../types';
 import { useI18n } from '../lib/i18n';
 import { EASE_FUNCTIONAL, SPRING_SNAPPY } from '../lib/motion';
@@ -16,6 +16,8 @@ interface ToastStackProps {
  * - Hovering expands all toasts and explicitly pauses auto-dismiss timers.
  * - Swiping upward dismisses a toast with spatial consistency (lightweight pointer gesture).
  */
+const TOAST_AUTO_DISMISS_MS = 3000;
+
 export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
   const { t } = useI18n();
   const [hovered, setHovered] = useState(false);
@@ -23,10 +25,16 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
   const dragStartRef = useRef<{ id: string; startY: number; startTime: number } | null>(null);
 
   useEffect(() => {
-    if (hovered || toasts.length === 0) return;
+    if (toasts.length === 0) {
+      setHovered(false);
+      setDragOffset(null);
+      dragStartRef.current = null;
+      return;
+    }
+    if (hovered) return;
     const timers = toasts.map((toast) => {
       const elapsed = Date.now() - toast.createdAt;
-      const remaining = Math.max(800, 3200 - elapsed);
+      const remaining = Math.max(400, TOAST_AUTO_DISMISS_MS - elapsed);
       return window.setTimeout(() => onDismiss(toast.id), remaining);
     });
     return () => {
@@ -42,12 +50,12 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
     <div
       role="status"
       aria-live="polite"
-      className="fixed top-2.5 left-3 right-3 z-50 pointer-events-none flex flex-col items-center"
+      className="fixed top-[60px] left-3 right-3 z-50 pointer-events-none flex flex-col items-center"
     >
       <div
         className="relative w-full max-w-[380px] pointer-events-auto"
         style={{
-          height: hovered ? `${Math.max(52, visible.length * 64)}px` : `${52 + (visible.length - 1) * 8}px`,
+          height: hovered ? `${Math.max(48, visible.length * 62)}px` : `${48 + (visible.length - 1) * 8}px`,
         }}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
@@ -55,7 +63,7 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
         <AnimatePresence initial={false}>
           {visible.map((toast, idx) => {
             const depth = visible.length - 1 - idx; // 0 = front-most (newest)
-            const baseOffsetY = hovered ? depth * 64 : depth * 8;
+            const baseOffsetY = hovered ? depth * 62 : depth * 8;
             const activeDragY = dragOffset?.id === toast.id ? dragOffset.y : 0;
             const offsetY = baseOffsetY + activeDragY;
             const scale = hovered ? 1 : 1 - depth * 0.04;
@@ -109,46 +117,26 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
                   scale: 0.94,
                   transition: { duration: 0.16, ease: EASE_FUNCTIONAL },
                 }}
-                className="absolute top-0 left-0 right-0 flex items-center gap-2 px-3 py-2 rounded-[10px] border cursor-grab active:cursor-grabbing touch-none"
+                className="absolute top-0 left-0 right-0 mx-auto w-max max-w-full flex items-center gap-2.5 pl-3.5 pr-2 py-2 rounded-[12px] text-[13px] leading-[1.45] cursor-grab active:cursor-grabbing touch-none"
                 style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-strong)',
-                  boxShadow: 'var(--shadow-toast)',
+                  backgroundColor: toast.type === 'error' ? 'var(--danger)' : 'var(--text-primary)',
+                  color: 'var(--bg-canvas)',
+                  boxShadow: 'var(--shadow-popover)',
                 }}
               >
                 {toast.type === 'success' ? (
-                  <CheckCircle2
-                    strokeWidth={1.85}
-                    className="w-[18px] h-[18px] shrink-0"
-                    style={{ color: 'var(--success)' }}
-                  />
+                  <Check strokeWidth={2.2} className="w-4 h-4 shrink-0" />
                 ) : toast.type === 'error' ? (
-                  <AlertCircle
-                    strokeWidth={1.85}
-                    className="w-[18px] h-[18px] shrink-0"
-                    style={{ color: 'var(--danger)' }}
-                  />
+                  <AlertCircle strokeWidth={1.8} className="w-4 h-4 shrink-0" />
                 ) : (
-                  <Info
-                    strokeWidth={1.85}
-                    className="w-[18px] h-[18px] shrink-0"
-                    style={{ color: 'var(--text-primary)' }}
-                  />
+                  <Info strokeWidth={1.8} className="w-4 h-4 shrink-0" />
                 )}
                 <div className="min-w-0 flex-1">
-                  <div
-                    className="text-[12.5px] font-medium truncate"
-                    style={{ color: 'var(--text-primary)' }}
-                    title={toast.title}
-                  >
+                  <div className="font-medium truncate" title={toast.title}>
                     {toast.title}
                   </div>
                   {toast.description && (
-                    <div
-                      className="text-[11.5px] truncate"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title={toast.description}
-                    >
+                    <div className="text-[12px] opacity-80 truncate" title={toast.description}>
                       {toast.description}
                     </div>
                   )}
@@ -156,11 +144,10 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
                 <button
                   type="button"
                   onClick={() => onDismiss(toast.id)}
-                  className="p-1 rounded-[6px] hover:bg-[var(--bg-subtle)] cursor-pointer"
-                  style={{ color: 'var(--text-muted)' }}
-                  aria-label={t('关闭提示', 'Dismiss notification')}
+                  className="flex items-center justify-center w-6 h-6 shrink-0 rounded-[7px] opacity-70 hover:opacity-100 cursor-pointer"
+                  aria-label={t('关闭提示', 'Dismiss')}
                 >
-                  <X strokeWidth={1.85} className="w-4 h-4" />
+                  <X strokeWidth={1.8} className="w-3.5 h-3.5" />
                 </button>
               </m.div>
             );

@@ -25,6 +25,7 @@ import {
   UI_PREFS_KEY,
   type UIPrefsMirror,
 } from './storageKeys';
+import { isMultiTabSessionKey } from './multiTab';
 const MAX_HOT_SESSIONS = 15;
 const MAX_HISTORY_SESSIONS = 200;
 const MAX_SESSIONS_STORAGE_BYTES = 5 * 1024 * 1024; // 5 MB cap for sessions (hot + cold history), preserving 5 MB headroom for settings within 10 MB quota
@@ -219,7 +220,8 @@ export async function loadSettings(): Promise<AppSettings> {
     await saveSettings(resolved);
   } else if (
     mirror?.themeMode !== resolved.themeMode ||
-    mirror?.uiLanguage !== resolved.uiLanguage
+    mirror?.uiLanguage !== resolved.uiLanguage ||
+    mirror?.accentTheme !== resolved.accentTheme
   ) {
     // Backfill the non-sensitive UI mirror for installs that predate it
     await chrome.storage.local.set({ [UI_PREFS_KEY]: buildUIPrefsMirror(resolved) }).catch(() => {});
@@ -229,7 +231,11 @@ export async function loadSettings(): Promise<AppSettings> {
 }
 
 function buildUIPrefsMirror(settings: AppSettings): UIPrefsMirror {
-  return { themeMode: settings.themeMode, uiLanguage: settings.uiLanguage };
+  return {
+    themeMode: settings.themeMode,
+    uiLanguage: settings.uiLanguage,
+    accentTheme: settings.accentTheme,
+  };
 }
 
 function isQuotaError(err: unknown): boolean {
@@ -373,8 +379,8 @@ export function extractSessionPreview(messages: ChatMessage[]): string {
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, '')
     // Convert markdown links [label](url) -> label
     .replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1')
-    // Strip inline citation & timestamp pills like [1] / [01:23]
-    .replace(/\[(?:\d{1,3}|\d{1,2}:\d{2}(?::\d{2})?)\]/g, '')
+    // Strip inline citation & timestamp pills like [1] / [1-3] / [01:23]
+    .replace(/\[(?:\d{1,2}-\d{1,3}|\d{1,3}|\d{1,2}:\d{2}(?::\d{2})?)\]/g, '')
     // Strip emphasis / code punctuation
     .replace(/[*_`~]/g, '')
     .replace(/\s+/g, ' ')
@@ -385,10 +391,25 @@ export function extractSessionPreview(messages: ChatMessage[]): string {
 }
 
 function buildSessionIndexEntry(session: TabSession, bytes: number): SessionIndexEntry {
-  const url = session.url || session.pageContext?.url || '';
-  const title = (session.title || session.pageContext?.title || '').trim();
-  const favIconUrl = session.favIconUrl || session.pageContext?.favIconUrl;
-  const contentType = session.pageContext?.contentType;
+  const extraList = Array.isArray(session.extraContexts) ? session.extraContexts : [];
+  const allSources = [
+    ...(session.pageContext && !session.pageContext.restricted ? [session.pageContext] : []),
+    ...extraList.filter((p) => p && !p.restricted),
+  ];
+  const isMultiTab = allSources.length > 1;
+  const primaryReadable = allSources[0];
+  const url = primaryReadable?.url || session.url || session.pageContext?.url || '';
+  const title = (primaryReadable?.title || session.title || session.pageContext?.title || '').trim();
+  const favIconUrl =
+    primaryReadable?.favIconUrl || session.favIconUrl || session.pageContext?.favIconUrl;
+  const contentType = isMultiTab ? undefined : primaryReadable?.contentType ?? session.pageContext?.contentType;
+  const sourceTitles = isMultiTab
+    ? allSources
+        .map((s) => (s.title || s.url || '').trim())
+        .filter(Boolean)
+        .slice(0, 6)
+    : undefined;
+  const sourceCount = isMultiTab ? allSources.length : undefined;
   const messageCount = countVisibleMessages(session.messages);
   const preview = extractSessionPreview(session.messages);
   return {
@@ -398,6 +419,8 @@ function buildSessionIndexEntry(session: TabSession, bytes: number): SessionInde
     ...(title ? { title } : {}),
     ...(favIconUrl ? { favIconUrl } : {}),
     ...(contentType ? { contentType } : {}),
+    ...(isMultiTab ? { isMultiTab: true, sourceCount } : {}),
+    ...(sourceTitles && sourceTitles.length > 0 ? { sourceTitles } : {}),
     messageCount,
     ...(preview ? { preview } : {}),
     ...(session.contextStripped ? { contextStripped: true } : {}),
@@ -408,16 +431,29 @@ function indexToHistoryItems(index: SessionIndex): HistorySessionItem[] {
   const items: HistorySessionItem[] = [];
   for (const [key, entry] of Object.entries(index)) {
     if (!entry || typeof entry !== 'object') continue;
+    const inferredMultiTab =
+      entry.isMultiTab !== undefined
+        ? Boolean(entry.isMultiTab)
+        : isMultiTabSessionKey(key) &&
+          ((entry.sourceCount ?? 0) > 1 || (entry.sourceTitles?.length ?? 0) > 1);
+    const isMultiTab = inferredMultiTab;
     const url = entry.url || (/^https?:\/\//i.test(key) ? key : '');
-    if (!url) continue;
+    if (!url && !isMultiTab) continue;
     const messageCount = typeof entry.messageCount === 'number' ? entry.messageCount : 0;
     if (messageCount <= 0) continue;
     items.push({
       key,
       url,
-      title: entry.title || url,
+      title: entry.title || entry.sourceTitles?.[0] || url || key,
       favIconUrl: entry.favIconUrl,
       contentType: entry.contentType,
+      ...(isMultiTab
+        ? {
+            isMultiTab: true,
+            sourceCount: entry.sourceCount ?? Math.max(entry.sourceTitles?.length || 0, 2),
+            sourceTitles: entry.sourceTitles,
+          }
+        : {}),
       messageCount,
       preview: entry.preview || '',
       contextStripped: entry.contextStripped,
@@ -429,21 +465,32 @@ function indexToHistoryItems(index: SessionIndex): HistorySessionItem[] {
   return items;
 }
 
+function stripPageContextBody(pc: NonNullable<TabSession['pageContext']>): NonNullable<TabSession['pageContext']> {
+  return {
+    ...pc,
+    content: '',
+    paragraphs: [],
+    images: undefined,
+    video: pc.video ? { ...pc.video, hdStreamUrl: undefined } : undefined,
+  };
+}
+
 function stripSessionPageContext(session: TabSession): TabSession {
+  const strippedExtras = Array.isArray(session.extraContexts)
+    ? session.extraContexts.map((extra) => (extra ? stripPageContextBody(extra) : extra))
+    : undefined;
   if (!session.pageContext) {
-    return { ...session, contextStripped: true };
+    return {
+      ...session,
+      ...(strippedExtras ? { extraContexts: strippedExtras } : {}),
+      contextStripped: true,
+    };
   }
-  const pc = session.pageContext;
   return {
     ...session,
     contextStripped: true,
-    pageContext: {
-      ...pc,
-      content: '',
-      paragraphs: [],
-      images: undefined,
-      video: pc.video ? { ...pc.video, hdStreamUrl: undefined } : undefined,
-    },
+    pageContext: stripPageContextBody(session.pageContext),
+    ...(strippedExtras ? { extraContexts: strippedExtras } : {}),
   };
 }
 
@@ -523,7 +570,7 @@ function ensureSessionsMigrated(): Promise<void> {
 
           const resolvedUrl =
             rawSession.url || rawSession.pageContext?.url || (legacyMatch ? legacyMatch[1] : oldKey);
-          const nextKey = makeSessionKey(resolvedUrl);
+          const nextKey = isMultiTabSessionKey(oldKey) ? oldKey : makeSessionKey(resolvedUrl);
           const candUpdatedAt = rawSession.updatedAt || index[oldKey]?.updatedAt || 0;
           validEntries.push({ oldKey, rawSession, nextKey, resolvedUrl, candUpdatedAt });
         }
@@ -631,41 +678,78 @@ async function evictOldestSessions(fraction: number): Promise<number> {
   });
 }
 
+function compactPageContextForStorage(
+  pc: NonNullable<TabSession['pageContext']>,
+  maxContentChars: number,
+  maxParagraphs: number,
+  maxParagraphTotalChars: number,
+): NonNullable<TabSession['pageContext']> {
+  const compactParagraphs: typeof pc.paragraphs = [];
+  let totalParagraphChars = 0;
+  for (const para of pc.paragraphs.slice(0, maxParagraphs)) {
+    const text = para.text.slice(0, MAX_STORED_PARAGRAPH_CHARS);
+    if (totalParagraphChars + text.length > maxParagraphTotalChars) break;
+    totalParagraphChars += text.length;
+    compactParagraphs.push({ ...para, text });
+  }
+  // Strip large inline data:image/* Base64 URLs before persisting to chrome.storage.local
+  const compactImages = Array.isArray(pc.images)
+    ? pc.images.filter((img) => /^https?:\/\//i.test(img.url)).slice(0, 8)
+    : undefined;
+
+  const compactVideo = pc.video ? { ...pc.video, hdStreamUrl: undefined } : undefined;
+
+  return {
+    ...pc,
+    content: pc.content.slice(0, maxContentChars),
+    paragraphs: compactParagraphs,
+    images: compactImages,
+    video: compactVideo,
+  };
+}
+
 function compactSessionForStorage(session: TabSession, preserveUpdatedAt = false): TabSession {
-  let compactPage = session.pageContext;
+  const rawExtras = Array.isArray(session.extraContexts) ? session.extraContexts : [];
+  const totalPages = (session.pageContext ? 1 : 0) + rawExtras.length;
+  const perPageContentLimit =
+    totalPages > 1
+      ? Math.max(8000, Math.floor((MAX_STORED_PAGE_CONTENT_CHARS * 1.4) / totalPages))
+      : MAX_STORED_PAGE_CONTENT_CHARS;
+  const perPageParaLimit =
+    totalPages > 1
+      ? Math.max(30, Math.floor((MAX_STORED_PARAGRAPHS * 1.4) / totalPages))
+      : MAX_STORED_PARAGRAPHS;
+  const perPageParaTotalChars =
+    totalPages > 1
+      ? Math.max(6000, Math.floor((MAX_STORED_PARAGRAPHS_TOTAL_CHARS * 1.4) / totalPages))
+      : MAX_STORED_PARAGRAPHS_TOTAL_CHARS;
+
+  const compactPage = session.pageContext
+    ? compactPageContextForStorage(
+        session.pageContext,
+        perPageContentLimit,
+        perPageParaLimit,
+        perPageParaTotalChars,
+      )
+    : null;
+  const compactExtras =
+    rawExtras.length > 0
+      ? rawExtras.map((extra) =>
+          compactPageContextForStorage(
+            extra,
+            perPageContentLimit,
+            perPageParaLimit,
+            perPageParaTotalChars,
+          ),
+        )
+      : undefined;
+
   const hasFullPageBody = Boolean(
-    compactPage && (compactPage.content.trim().length > 0 || compactPage.paragraphs.length > 0),
+    (compactPage && (compactPage.content.trim().length > 0 || compactPage.paragraphs.length > 0)) ||
+      (compactExtras &&
+        compactExtras.some((p) => p.content.trim().length > 0 || p.paragraphs.length > 0)),
   );
   const contextStripped = hasFullPageBody ? undefined : session.contextStripped || undefined;
-
-  if (compactPage) {
-    const compactParagraphs: typeof compactPage.paragraphs = [];
-    let totalParagraphChars = 0;
-    for (const para of compactPage.paragraphs.slice(0, MAX_STORED_PARAGRAPHS)) {
-      const text = para.text.slice(0, MAX_STORED_PARAGRAPH_CHARS);
-      if (totalParagraphChars + text.length > MAX_STORED_PARAGRAPHS_TOTAL_CHARS) break;
-      totalParagraphChars += text.length;
-      compactParagraphs.push({ ...para, text });
-    }
-    // Strip large inline data:image/* Base64 URLs before persisting to chrome.storage.local
-    const compactImages = Array.isArray(compactPage.images)
-      ? compactPage.images
-          .filter((img) => /^https?:\/\//i.test(img.url))
-          .slice(0, 8)
-      : undefined;
-
-    const compactVideo = compactPage.video
-      ? { ...compactPage.video, hdStreamUrl: undefined }
-      : undefined;
-
-    compactPage = {
-      ...compactPage,
-      content: compactPage.content.slice(0, MAX_STORED_PAGE_CONTENT_CHARS),
-      paragraphs: compactParagraphs,
-      images: compactImages,
-      video: compactVideo,
-    };
-  }
 
   const compactMessages = session.messages.slice(-MAX_STORED_MESSAGES).map((m) => ({
     ...m,
@@ -688,6 +772,7 @@ function compactSessionForStorage(session: TabSession, preserveUpdatedAt = false
   return {
     ...session,
     pageContext: compactPage,
+    ...(compactExtras ? { extraContexts: compactExtras } : { extraContexts: undefined }),
     messages: compactMessages,
     contextStripped,
     updatedAt: preserveUpdatedAt && session.updatedAt ? session.updatedAt : Date.now(),

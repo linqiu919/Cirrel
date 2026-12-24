@@ -2,14 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
 import {
   ArrowUp,
-  Brain,
+  AtSign,
   ChevronDown,
   Globe,
-  SlidersHorizontal,
+  Loader2,
   Square,
-  LayoutGrid,
+  SquareSlash,
+  X,
 } from 'lucide-react';
 import type {
+  BrowserTabSummary,
   ChatMessage,
   LLMProtocol,
   PageContext,
@@ -17,26 +19,20 @@ import type {
   ProviderProfile,
   SessionParamsOverride,
 } from '../types';
-import {
-  PROTOCOL_META,
-  isLocalEndpoint,
-  isProfileConfigured,
-} from '../lib/defaults';
+import { PROTOCOL_META, isLocalEndpoint, isProfileConfigured } from '../lib/defaults';
 import { isMagpieProfile } from '../lib/magpie';
-import {
-  computeContextUsage,
-  formatCompactTokens,
-  formatTokenSpeed,
-  formatWindowLabel,
-} from '../lib/contextUsage';
+import { computeContextUsage, type ContextUsageStats } from '../lib/contextUsage';
 import { scoreFuzzyModelMatch } from '../lib/fuzzyMatch';
 import { localizePromptDisplay, useI18n } from '../lib/i18n';
-import { FineTunePopover } from './FineTunePopover';
-import { PromptIcon } from './PromptIcon';
 import { ModelIcon } from './ModelIcon';
+import { FineTunePopover } from './FineTunePopover';
+import { Favicon } from './Favicon';
 import { SlashPromptPopover } from './prompt/SlashPromptPopover';
 import { ModelPickerPopover } from './prompt/ModelPickerPopover';
-import { ContextUsagePopover } from './prompt/ContextUsagePopover';
+import { TabMentionPopover } from './prompt/TabMentionPopover';
+import { MAX_MULTI_TAB_PAGES } from '../lib/multiTab';
+import { normalizeComparableUrl } from '../lib/storage';
+import { EASE_FUNCTIONAL } from '../lib/motion';
 
 export interface PendingProtocolSwitch {
   profileId: string;
@@ -50,9 +46,18 @@ interface PromptBarProps {
   profiles: ProviderProfile[];
   activeProfile: ProviderProfile;
   allPrompts: PromptTemplate[];
-  activePrompt: PromptTemplate;
   globalSystemPrompt: string;
   pageContext: PageContext | null;
+  extraPages?: PageContext[];
+  availableTabs?: BrowserTabSummary[];
+  loadingTabs?: boolean;
+  attachingTabIds?: Set<number>;
+  multiTabEnabled?: boolean;
+  onRequestTabs?: () => void;
+  onToggleAttachTab?: (tab: BrowserTabSummary) => void;
+  onRemoveExtraPage?: (tabId: number, url: string) => void;
+  onPreviewSource?: (sourceIdx: number) => void;
+  onOpenSourceUrl?: (url: string) => void;
   messages: ChatMessage[];
   conversationProtocol: LLMProtocol | null;
   pendingProtocolSwitch: PendingProtocolSwitch | null;
@@ -67,6 +72,9 @@ interface PromptBarProps {
   placeholder?: string;
   refreshingProfileId?: string | null;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  /** Written here, read by the top bar's menu */
+  usageRef: React.RefObject<ContextUsageStats | null>;
+  onShowUsage: () => void;
   onSelectModel: (profileId: string, modelId: string) => void;
   onConfirmProtocolSwitch: () => void;
   onCancelProtocolSwitch: () => void;
@@ -79,6 +87,7 @@ interface PromptBarProps {
   onSubmitText: (text: string) => void;
   onTriggerPromptTemplate: (template: PromptTemplate) => void;
   onManagePrompts?: () => void;
+  onManageModels?: () => void;
   onAbort: () => void;
 }
 
@@ -86,9 +95,18 @@ export function PromptBar({
   profiles,
   activeProfile,
   allPrompts,
-  activePrompt,
   globalSystemPrompt,
   pageContext,
+  extraPages = [],
+  availableTabs = [],
+  loadingTabs = false,
+  attachingTabIds,
+  multiTabEnabled = true,
+  onRequestTabs,
+  onToggleAttachTab,
+  onRemoveExtraPage,
+  onPreviewSource,
+  onOpenSourceUrl,
   messages,
   conversationProtocol,
   pendingProtocolSwitch,
@@ -103,6 +121,8 @@ export function PromptBar({
   placeholder,
   refreshingProfileId = null,
   inputRef,
+  usageRef,
+  onShowUsage,
   onSelectModel,
   onConfirmProtocolSwitch,
   onCancelProtocolSwitch,
@@ -115,25 +135,29 @@ export function PromptBar({
   onSubmitText,
   onTriggerPromptTemplate,
   onManagePrompts,
+  onManageModels,
   onAbort,
 }: PromptBarProps) {
-  const { locale, isZh, t } = useI18n();
+  const { locale, t } = useI18n();
   const effectivePlaceholder =
-    placeholder ??
-    t(
-      '针对当前网页继续提问，或输入 / 选择提示词...',
-      'Ask about this page, or type / to choose a prompt...',
-    );
-  const activePromptDisplay = localizePromptDisplay(activePrompt, locale);
+    placeholder ?? t('继续提问', 'Ask a follow-up');
   const [value, setValue] = useState('');
-  const [openMenu, setOpenMenu] = useState<'none' | 'model' | 'finetune' | 'slash' | 'context'>('none');
+  const [cursorPos, setCursorPos] = useState(0);
+  const [openMenu, setOpenMenu] = useState<'none' | 'prompts' | 'model' | 'finetune' | 'tabs'>('none');
   const [slashIndex, setSlashIndex] = useState(0);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [tabMenuSearch, setTabMenuSearch] = useState('');
+  const [dismissedMentionAt, setDismissedMentionAt] = useState<number | null>(null);
   const [modelSearch, setModelSearch] = useState('');
+  const onRequestTabsRef = useRef(onRequestTabs);
+  onRequestTabsRef.current = onRequestTabs;
   const autoFetchedRef = useRef<Set<string>>(new Set());
   const lastMagpieSyncAtRef = useRef<number>(0);
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = inputRef ?? internalRef;
   const barRef = useRef<HTMLDivElement | null>(null);
+  const chipsScrollRef = useRef<HTMLDivElement | null>(null);
+  const prevChipCountRef = useRef(0);
 
   // Close popovers on outside click
   useEffect(() => {
@@ -183,7 +207,84 @@ export function PromptBar({
     return value.slice(1).trim().toLowerCase();
   }, [value]);
 
-  const showSlashPopover = openMenu === 'slash' || slashQuery !== null;
+  // Detect `@query` at start of input or after whitespace for quick multi-tab attaching
+  const mentionState = useMemo(() => {
+    if (!multiTabEnabled || !onToggleAttachTab) return null;
+    if (slashQuery !== null) return null;
+    const pos = Math.min(cursorPos, value.length);
+    const beforeCursor = value.slice(0, pos);
+    const match = beforeCursor.match(/(?:^|\s)@([^\s@]*)$/);
+    if (!match) return null;
+    const query = match[1];
+    const start = pos - query.length - 1; // index of '@'
+    if (dismissedMentionAt !== null && dismissedMentionAt === start) return null;
+    return { start, end: pos, query: query.toLowerCase() };
+  }, [multiTabEnabled, onToggleAttachTab, slashQuery, value, cursorPos, dismissedMentionAt]);
+
+  const showMentionPopover = mentionState !== null;
+  const showTabsPopover = showMentionPopover || (openMenu === 'tabs' && multiTabEnabled && Boolean(onToggleAttachTab));
+  const showSlashPopover = !showTabsPopover && (slashQuery !== null || openMenu === 'prompts');
+
+  // Refresh open window tabs once on rising edge when `@` mention or bottom tabs popover opens
+  const tabsPopoverActiveRef = useRef(false);
+  useEffect(() => {
+    if (showTabsPopover && !tabsPopoverActiveRef.current) {
+      tabsPopoverActiveRef.current = true;
+      onRequestTabsRef.current?.();
+    } else if (!showTabsPopover) {
+      tabsPopoverActiveRef.current = false;
+      setTabMenuSearch('');
+    }
+  }, [showTabsPopover]);
+
+  const filteredTabs = useMemo(() => {
+    if (!showTabsPopover) return [];
+    const q = (mentionState ? mentionState.query : tabMenuSearch).trim().toLowerCase();
+    if (!q) return availableTabs;
+    return availableTabs.filter((tab) => {
+      const hay = `${tab.title} ${tab.url}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [availableTabs, showTabsPopover, mentionState, tabMenuSearch]);
+
+  const attachedTabIds = useMemo(() => new Set(extraPages.map((p) => p.tabId)), [extraPages]);
+  const attachedComparableUrls = useMemo(
+    () => new Set(extraPages.map((p) => normalizeComparableUrl(p.url))),
+    [extraPages],
+  );
+  const primaryComparableUrl = useMemo(
+    () => (pageContext?.url ? normalizeComparableUrl(pageContext.url) : undefined),
+    [pageContext?.url],
+  );
+  const activeSources = useMemo(() => {
+    const list: Array<{ page: PageContext; isPrimary: boolean }> = [];
+    if (pageContext && !pageContext.restricted) {
+      list.push({ page: pageContext, isPrimary: true });
+    }
+    for (const extra of extraPages) {
+      if (extra && !extra.restricted) {
+        list.push({ page: extra, isPrimary: false });
+      }
+    }
+    return list;
+  }, [pageContext, extraPages]);
+  const totalSourceCount = activeSources.length;
+  const attachingCount = attachingTabIds?.size ?? 0;
+  const showAttachedStrip = extraPages.length > 0 || attachingCount > 0;
+
+  // Auto-scroll horizontal chip strip to the newly added tab or loading indicator
+  useEffect(() => {
+    const el = chipsScrollRef.current;
+    const nextCount = activeSources.length + attachingCount;
+    if (el && nextCount > prevChipCountRef.current) {
+      el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
+    }
+    prevChipCountRef.current = nextCount;
+  }, [activeSources.length, attachingCount]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mentionState?.query, filteredTabs.length]);
 
   const filteredPrompts = useMemo(() => {
     const q = slashQuery ?? '';
@@ -267,7 +368,6 @@ export function PromptBar({
   }, [openMenu, activeProfile, profiles, onRefreshModels]);
 
   const effectiveTemp = paramsOverride.temperature ?? activeProfile.temperature;
-  const effectiveMaxTokens = paramsOverride.maxTokens ?? activeProfile.maxTokens;
   const hasParamOverride =
     paramsOverride.temperature !== undefined ||
     paramsOverride.maxTokens !== undefined ||
@@ -283,6 +383,7 @@ export function PromptBar({
         globalSystemPrompt,
         intelligentUIEnabled,
         pageContext,
+        extraPages,
         messages,
         draftText: value,
       }),
@@ -294,31 +395,58 @@ export function PromptBar({
       globalSystemPrompt,
       intelligentUIEnabled,
       pageContext,
+      extraPages,
       messages,
       value,
     ],
   );
 
-  const ringRadius = 7.25;
-  const ringCircumference = 2 * Math.PI * ringRadius;
-  const visualRatio =
-    contextUsage.usedTokens > 0 ? Math.max(0.04, contextUsage.ratio) : 0;
-  const ringDashOffset = ringCircumference * (1 - visualRatio);
-  const ringStrokeColor =
-    contextUsage.ratio >= 0.85
-      ? 'var(--danger)'
-      : contextUsage.ratio >= 0.65
-        ? 'var(--warning)'
-        : 'var(--cite-fg)';
-  const percentLabel =
-    contextUsage.percent > 0 && contextUsage.percent < 1
-      ? `${contextUsage.percent.toFixed(1)}%`
-      : `${Math.round(contextUsage.percent)}%`;
+  useEffect(() => {
+    usageRef.current = contextUsage;
+  }, [contextUsage, usageRef]);
 
   const handleSelectSlashPrompt = (tpl: PromptTemplate) => {
-    setValue('');
+    // Opened from the button, the draft is the user's own text: keep it
+    if (slashQuery !== null) {
+      setValue('');
+      setCursorPos(0);
+    }
     setOpenMenu('none');
     onTriggerPromptTemplate(tpl);
+  };
+
+  const handleSelectMentionTab = (tab: BrowserTabSummary) => {
+    const normUrl = normalizeComparableUrl(tab.url);
+    const isPrimary =
+      (pageContext && !pageContext.restricted && tab.tabId === pageContext.tabId) ||
+      Boolean(pageContext && !pageContext.restricted && primaryComparableUrl && normUrl === primaryComparableUrl);
+    const isAttached =
+      !isPrimary &&
+      (attachedTabIds.has(tab.tabId) || attachedComparableUrls.has(normUrl));
+    const isBusy = Boolean(attachingTabIds?.has(tab.tabId));
+    const limitReached = totalSourceCount >= MAX_MULTI_TAB_PAGES;
+    if (isPrimary || isBusy || (!isAttached && limitReached)) {
+      return;
+    }
+
+    if (mentionState) {
+      const nextVal = `${value.slice(0, mentionState.start)}${value.slice(mentionState.end)}`.replace(
+        /^\s+/,
+        '',
+      );
+      setValue(nextVal);
+      const nextCursor = Math.min(mentionState.start, nextVal.length);
+      setCursorPos(nextCursor);
+      setDismissedMentionAt(null);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+    }
+    onToggleAttachTab?.(tab);
   };
 
   const handleSend = () => {
@@ -338,6 +466,8 @@ export function PromptBar({
     }
 
     setValue('');
+    setCursorPos(0);
+    setDismissedMentionAt(null);
     setOpenMenu('none');
     onSubmitText(trimmed);
   };
@@ -358,7 +488,37 @@ export function PromptBar({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
 
-    if (showSlashPopover && filteredPrompts.length > 0) {
+    if (showMentionPopover && filteredTabs.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setMentionIndex((i) => (i + 1) % filteredTabs.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMentionIndex((i) => (i - 1 + filteredTabs.length) % filteredTabs.length);
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        e.preventDefault();
+        const chosen = filteredTabs[mentionIndex];
+        if (chosen) handleSelectMentionTab(chosen);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (mentionState) setDismissedMentionAt(mentionState.start);
+        return;
+      }
+    } else if (showMentionPopover && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (mentionState) setDismissedMentionAt(mentionState.start);
+      return;
+    }
+
+    if (showSlashPopover && slashQuery !== null && filteredPrompts.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSlashIndex((i) => (i + 1) % filteredPrompts.length);
@@ -389,461 +549,400 @@ export function PromptBar({
     }
   };
 
+  const attaching = attachingCount > 0;
+  const canSend = Boolean(value.trim()) && !disabled;
+  const modelMenuOpen = openMenu === 'model' || openMenu === 'finetune';
+  const toggleMenu = (menu: typeof openMenu) => setOpenMenu((cur) => (cur === menu ? 'none' : menu));
+
   return (
-    <div
-      ref={barRef}
-      className="relative shrink-0 px-3 pb-3 pt-1.5 border-t"
-      style={{
-        backgroundColor: 'var(--bg-canvas)',
-        borderColor: 'var(--border-subtle)',
-      }}
-    >
-      <div className="w-full">
-      {/* Cross-protocol switch guard banner (staggered height/opacity Functional Motion) */}
-      <AnimatePresence initial={false}>
-        {pendingProtocolSwitch && (
-          <m.div
-            key="protocol-switch-guard"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{
-              height: 'auto',
-              opacity: 1,
-              transition: {
-                height: { duration: 0.2, ease: [0.16, 1, 0.3, 1] },
-                opacity: { duration: 0.16, delay: 0.04 },
-              },
-            }}
-            exit={{
-              height: 0,
-              opacity: 0,
-              transition: {
-                opacity: { duration: 0.11 },
-                height: { duration: 0.18, delay: 0.04, ease: [0.16, 1, 0.3, 1] },
-              },
-            }}
-            className="overflow-hidden"
-          >
-          <div
-            className="mb-2 rounded-[11px] border px-3 py-2.5 space-y-2"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-strong)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <div className="text-[12px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
-              {isZh ? (
-                <>
-                  当前对话使用{' '}
-                  <span className="font-semibold font-mono-tabular">
-                    {PROTOCOL_META[pendingProtocolSwitch.fromProtocol].shortLabel}
-                  </span>
-                  ，暂不支持中途切换为{' '}
-                  <span className="font-semibold font-mono-tabular">
-                    {PROTOCOL_META[pendingProtocolSwitch.toProtocol].shortLabel}
-                  </span>
-                  （<span className="font-mono-tabular">{pendingProtocolSwitch.modelId}</span>）。
-                </>
-              ) : (
-                <>
-                  This chat uses{' '}
-                  <span className="font-semibold font-mono-tabular">
-                    {PROTOCOL_META[pendingProtocolSwitch.fromProtocol].shortLabel}
-                  </span>{' '}
-                  and cannot switch mid-thread to{' '}
-                  <span className="font-semibold font-mono-tabular">
-                    {PROTOCOL_META[pendingProtocolSwitch.toProtocol].shortLabel}
-                  </span>{' '}
-                  (<span className="font-mono-tabular">{pendingProtocolSwitch.modelId}</span>).
-                </>
+    <div ref={barRef} className="relative shrink-0 px-3 pt-2 pb-3">
+      <div className="ui-col !max-w-[704px]">
+        {/* Cross-protocol switch guard */}
+        <AnimatePresence initial={false}>
+          {pendingProtocolSwitch && (
+            <m.div
+              key="protocol-switch-guard"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{
+                height: 'auto',
+                opacity: 1,
+                transition: {
+                  height: { duration: 0.2, ease: EASE_FUNCTIONAL },
+                  opacity: { duration: 0.16, delay: 0.04 },
+                },
+              }}
+              exit={{
+                height: 0,
+                opacity: 0,
+                transition: {
+                  opacity: { duration: 0.11 },
+                  height: { duration: 0.18, delay: 0.04, ease: EASE_FUNCTIONAL },
+                },
+              }}
+              className="overflow-hidden"
+            >
+              <div className="ui-note !block !py-3 mb-2">
+                <div>
+                  {t(
+                    `${pendingProtocolSwitch.modelId} 用的是 ${PROTOCOL_META[pendingProtocolSwitch.toProtocol].shortLabel} 接口，和这段对话的 ${PROTOCOL_META[pendingProtocolSwitch.fromProtocol].shortLabel} 不同，需要开始新对话。`,
+                    `${pendingProtocolSwitch.modelId} uses the ${PROTOCOL_META[pendingProtocolSwitch.toProtocol].shortLabel} API while this chat uses ${PROTOCOL_META[pendingProtocolSwitch.fromProtocol].shortLabel}, so it needs a new chat.`,
+                  )}
+                </div>
+                <div className="flex gap-2 mt-2.5">
+                  <button
+                    type="button"
+                    onClick={onConfirmProtocolSwitch}
+                    className="ui-btn ui-btn-pri ui-btn-sm fm-pressable"
+                  >
+                    {t('开始新对话', 'Start a new chat')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onCancelProtocolSwitch}
+                    className="ui-btn ui-btn-sm fm-pressable !bg-[var(--bg-hover)]"
+                  >
+                    {t('不换了', 'Keep this one')}
+                  </button>
+                </div>
+              </div>
+            </m.div>
+          )}
+        </AnimatePresence>
+
+        {contextUsage.ratio >= 0.85 && !pendingProtocolSwitch && (
+          <div className="ui-note mb-2">
+            <span className="flex-1">
+              {t(
+                `上下文已用 ${Math.round(contextUsage.percent)}%，回答质量可能下降`,
+                `Context is ${Math.round(contextUsage.percent)}% full; answers may get worse`,
               )}
-            </div>
-            <div className="flex items-center justify-end gap-1.5">
-              <button
-                type="button"
-                onClick={onCancelProtocolSwitch}
-                className="fm-pressable px-2.5 py-1 rounded-[7px] text-[12px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                {t('保持当前对话', 'Keep current chat')}
-              </button>
-              <button
-                type="button"
-                onClick={onConfirmProtocolSwitch}
-                className="fm-pressable px-2.5 py-1 rounded-[7px] text-[12px] font-medium cursor-pointer hover:opacity-90"
-                style={{
-                  backgroundColor: 'var(--btn-primary-bg)',
-                  color: 'var(--btn-primary-fg)',
-                }}
-              >
-                {t('从头开始并切换', 'Start fresh & switch')}
-              </button>
-            </div>
+            </span>
+            <button type="button" onClick={onShowUsage} className="ui-link">
+              {t('查看用量', 'View usage')}
+            </button>
           </div>
-          </m.div>
         )}
-      </AnimatePresence>
 
-      <div className="relative">
-      {/* Slash Command Search Popover */}
-      <AnimatePresence>
-        {showSlashPopover && (
-          <SlashPromptPopover
-            prompts={filteredPrompts}
-            selectedIndex={slashIndex}
-            onHoverIndex={setSlashIndex}
-            onSelect={handleSelectSlashPrompt}
-            onManagePrompts={
-              onManagePrompts
-                ? () => {
-                    setOpenMenu('none');
-                    if (value.startsWith('/')) setValue('');
-                    onManagePrompts();
-                  }
-                : undefined
-            }
-          />
-        )}
-      </AnimatePresence>
-
-      {/* Model Switcher Popover */}
-      <AnimatePresence>
-        {openMenu === 'model' && (
-          <ModelPickerPopover
-            modelGroups={modelGroups}
-            totalAvailableModels={totalAvailableModels}
-            modelSearch={modelSearch}
-            activeProfile={activeProfile}
-            conversationProtocol={conversationProtocol}
-            refreshingProfileId={refreshingProfileId}
-            onChangeSearch={setModelSearch}
-            onRefreshModels={onRefreshModels}
-            onClose={() => setOpenMenu('none')}
-            onSelectModel={(profileId, modelId) => {
-              onSelectModel(profileId, modelId);
-              setOpenMenu('none');
-            }}
-          />
-        )}
-      </AnimatePresence>
-
-      {/* Fine-tune Popover */}
-      <AnimatePresence>
-        {openMenu === 'finetune' && (
-          <FineTunePopover
-            key="finetune-popover"
-            profile={activeProfile}
-            override={paramsOverride}
-            onChangeOverride={onChangeParamsOverride}
-            onSaveToProfile={() => {
-              onSaveOverrideToProfile();
-              setOpenMenu('none');
-            }}
-          />
-        )}
-      </AnimatePresence>
-
-      {/* Composite Composer Box */}
-      <div
-        className="rounded-[13px] border transition-colors focus-within:border-[var(--border-strong)]"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)',
-        }}
-      >
-        <textarea
-          ref={textareaRef}
-          rows={2}
-          value={value}
-          disabled={disabled}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={effectivePlaceholder}
-          className="block w-full min-h-[64px] max-h-[184px] overflow-y-auto resize-none bg-transparent px-3.5 pt-3 pb-2 text-[13.5px] leading-relaxed outline-none placeholder:text-[var(--text-muted)]"
-          style={{ color: 'var(--text-primary)' }}
-        />
-
-        <div className="relative flex items-center justify-between gap-1.5 px-2.5 pb-2.5 pt-1">
-          {/* Context Usage Popover anchored directly above the bottom toolbar */}
+        <div className="relative">
           <AnimatePresence>
-            {openMenu === 'context' && (
-              <ContextUsagePopover
-                contextUsage={contextUsage}
-                activeProfile={activeProfile}
-                effectiveMaxTokens={effectiveMaxTokens}
-                ringStrokeColor={ringStrokeColor}
-                percentLabel={percentLabel}
+            {showTabsPopover && (
+              <TabMentionPopover
+                tabs={filteredTabs}
+                loading={loadingTabs}
+                selectedIndex={mentionIndex}
+                primaryTabId={
+                  pageContext && !pageContext.restricted ? pageContext.tabId : undefined
+                }
+                primaryComparableUrl={
+                  pageContext && !pageContext.restricted ? primaryComparableUrl : undefined
+                }
+                attachedTabIds={attachedTabIds}
+                attachedComparableUrls={attachedComparableUrls}
+                attachingTabIds={attachingTabIds ?? new Set<number>()}
+                totalSourceCount={totalSourceCount}
+                normalizeUrl={normalizeComparableUrl}
+                showSearch={!showMentionPopover}
+                searchQuery={tabMenuSearch}
+                onChangeSearch={setTabMenuSearch}
+                onRefresh={() => onRequestTabsRef.current?.()}
+                onClose={() => setOpenMenu('none')}
+                onHoverIndex={setMentionIndex}
+                onSelect={handleSelectMentionTab}
               />
             )}
           </AnimatePresence>
-          <div className="flex items-center gap-1 min-w-0 flex-1">
-            {/* Active prompt template trigger (shows active template icon) */}
-            <button
-              type="button"
-              onClick={() => setOpenMenu((m) => (m === 'slash' ? 'none' : 'slash'))}
-              title={
-                isZh
-                  ? `当前提示词：${activePromptDisplay.name}（点击切换或输入 / 调用）`
-                  : `Active prompt: ${activePromptDisplay.name} (click or type /)`
-              }
-              aria-label={t('切换提示词模板', 'Switch prompt template')}
-              aria-expanded={openMenu === 'slash'}
-              className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer shrink-0"
-              style={{
-                backgroundColor: openMenu === 'slash' ? 'var(--accent-soft)' : 'transparent',
-                borderColor: openMenu === 'slash' ? 'var(--accent-border)' : 'transparent',
-              }}
-            >
-              <PromptIcon template={activePrompt} className="w-[15.5px] h-[15.5px] shrink-0" />
-            </button>
 
-            {/* Model selector */}
-            <button
-              type="button"
-              onClick={() => setOpenMenu((m) => (m === 'model' ? 'none' : 'model'))}
-              aria-label={t('切换模型', 'Switch model')}
-              aria-expanded={openMenu === 'model'}
-              className="fm-pressable inline-flex items-center gap-1 px-1.5 h-7 rounded-[7px] border text-[12px] hover:bg-[var(--bg-subtle)] min-w-0 max-w-[205px] cursor-pointer"
-              style={{
-                color: openMenu === 'model' ? 'var(--text-primary)' : 'var(--text-secondary)',
-                backgroundColor: openMenu === 'model' ? 'var(--accent-soft)' : 'transparent',
-                borderColor: openMenu === 'model' ? 'var(--accent-border)' : 'transparent',
-              }}
-              title={
-                activeProfile.model.trim()
-                  ? `${activeProfile.name} (${activeProfile.model})`
-                  : isZh
-                    ? `${activeProfile.name}（未配置模型）`
-                    : `${activeProfile.name} (no model configured)`
-              }
-            >
-              <ModelIcon
-                model={activeProfile.model}
-                protocol={activeProfile.protocol}
-                profileName={activeProfile.name}
-                className="w-4 h-4 shrink-0"
+          <AnimatePresence>
+            {showSlashPopover && (
+              <SlashPromptPopover
+                prompts={filteredPrompts}
+                selectedIndex={slashIndex}
+                onHoverIndex={setSlashIndex}
+                onSelect={handleSelectSlashPrompt}
+                onManagePrompts={
+                  onManagePrompts
+                    ? () => {
+                        if (slashQuery !== null) setValue('');
+                        setOpenMenu('none');
+                        onManagePrompts();
+                      }
+                    : undefined
+                }
               />
-              <span className="truncate font-medium">
-                {activeProfile.model.trim() || t('未配置模型', 'No model')}
-              </span>
-              <ChevronDown strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0 opacity-65" />
-            </button>
-          </div>
+            )}
+          </AnimatePresence>
 
-          <div className="flex items-center gap-0.5 shrink-0">
-            {/* Context usage ring indicator */}
-            <button
-              type="button"
-              onClick={() => setOpenMenu((m) => (m === 'context' ? 'none' : 'context'))}
-              title={
-                (() => {
-                  const speedText = contextUsage.lastTokenSpeed
-                    ? ` · ${contextUsage.lastTokenSpeed.source === 'estimate' ? '~' : ''}${formatTokenSpeed(contextUsage.lastTokenSpeed.tokensPerSec)}`
-                    : '';
-                  return isZh
-                    ? `上下文占用 ${percentLabel}（${formatCompactTokens(contextUsage.usedTokens)} / ${formatWindowLabel(contextUsage.contextWindow)} tok${speedText}），点击查看明细`
-                    : `Context usage ${percentLabel} (${formatCompactTokens(contextUsage.usedTokens)} / ${formatWindowLabel(contextUsage.contextWindow)} tok${speedText})`;
-                })()
-              }
-              className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer"
-              style={{
-                backgroundColor: openMenu === 'context' ? 'var(--accent-soft)' : 'transparent',
-                borderColor: openMenu === 'context' ? 'var(--accent-border)' : 'transparent',
+          <div
+            className="ui-field rounded-[18px] px-2 pb-2"
+            style={{ backgroundColor: 'var(--bg-subtle)' }}
+          >
+            {/* Attached tabs */}
+            <AnimatePresence initial={false}>
+              {showAttachedStrip && (
+                <m.div
+                  key="composer-multi-tab-strip"
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{
+                    height: 'auto',
+                    opacity: 1,
+                    transition: {
+                      height: { duration: 0.16, ease: EASE_FUNCTIONAL },
+                      opacity: { duration: 0.12, delay: 0.02 },
+                    },
+                  }}
+                  exit={{
+                    height: 0,
+                    opacity: 0,
+                    transition: {
+                      opacity: { duration: 0.09 },
+                      height: { duration: 0.14, delay: 0.02, ease: EASE_FUNCTIONAL },
+                    },
+                  }}
+                  className="overflow-hidden"
+                >
+                  <div
+                    ref={chipsScrollRef}
+                    onWheel={(e) => {
+                      const el = e.currentTarget;
+                      if (
+                        el.scrollWidth > el.clientWidth &&
+                        Math.abs(e.deltaY) > Math.abs(e.deltaX)
+                      ) {
+                        e.preventDefault();
+                        el.scrollLeft += e.deltaY;
+                      }
+                    }}
+                    className="flex gap-1.5 pt-2 overflow-x-auto no-scrollbar"
+                  >
+                    {activeSources.map(({ page: srcPage, isPrimary }, idx) => {
+                      const title = srcPage.title || srcPage.url;
+                      return (
+                        <div
+                          key={`${srcPage.tabId}-${srcPage.url}-${idx}`}
+                          className="flex-1 min-w-[92px] max-w-[180px] flex items-center h-[30px] rounded-[9px] pr-1 bg-[var(--bg-canvas)] text-[12.5px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (srcPage.paragraphs.length > 0 && onPreviewSource) {
+                                onPreviewSource(idx);
+                              } else if (!multiTabEnabled && onOpenSourceUrl) {
+                                onOpenSourceUrl(srcPage.url);
+                              }
+                            }}
+                            title={t(
+                              `${title}（点击查看正文）`,
+                              `${title} (click to view the text)`,
+                            )}
+                            className="flex-1 min-w-0 h-full flex items-center gap-1.5 pl-2 pr-1 cursor-pointer"
+                          >
+                            <Favicon
+                              url={srcPage.url}
+                              favIconUrl={srcPage.favIconUrl}
+                              className="w-4 h-4"
+                            />
+                            <span className="truncate">{title}</span>
+                          </button>
+                          {multiTabEnabled && !isPrimary && onRemoveExtraPage && (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveExtraPage(srcPage.tabId, srcPage.url)}
+                              title={t('移出对话', 'Remove')}
+                              aria-label={t('移出对话', 'Remove')}
+                              className="ui-ib ui-ib-xs !w-5 !h-5"
+                            >
+                              <X strokeWidth={1.8} className="w-[13px] h-[13px]" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {attaching && (
+                      <span className="ui-sub shrink-0 flex items-center gap-1.5 px-2">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        {t('读取中', 'Loading')}
+                      </span>
+                    )}
+                  </div>
+                </m.div>
+              )}
+            </AnimatePresence>
+
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={value}
+              disabled={disabled}
+              onChange={(e) => {
+                setValue(e.target.value);
+                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                setDismissedMentionAt(null);
+                if (openMenu === 'prompts') setOpenMenu('none');
               }}
-              aria-label={isZh ? `上下文占用 ${percentLabel}` : `Context usage ${percentLabel}`}
-            >
-              <svg
-                viewBox="0 0 20 20"
-                className="w-[15px] h-[15px] -rotate-90"
-                aria-hidden="true"
-              >
-                <circle
-                  cx="10"
-                  cy="10"
-                  r={ringRadius}
-                  fill="none"
-                  stroke="var(--border-strong)"
-                  strokeWidth="1.65"
-                />
-                {visualRatio > 0 && (
-                  <circle
-                    cx="10"
-                    cy="10"
-                    r={ringRadius}
-                    fill="none"
-                    stroke={ringStrokeColor}
-                    strokeWidth="1.85"
-                    strokeLinecap="round"
-                    strokeDasharray={ringCircumference}
-                    strokeDashoffset={ringDashOffset}
-                    style={{
-                      transition: 'stroke-dashoffset 280ms cubic-bezier(0.16, 1, 0.3, 1), stroke 200ms ease',
+              onSelect={(e) => {
+                setCursorPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+              }}
+              onKeyDown={handleKeyDown}
+              placeholder={effectivePlaceholder}
+              aria-label={effectivePlaceholder}
+              className="block w-full min-h-[64px] max-h-[184px] overflow-y-auto resize-none bg-transparent px-2 pt-3 pb-2.5 text-[14px] leading-[22px] outline-none placeholder:text-[var(--text-muted)] placeholder:whitespace-nowrap"
+            />
+
+            <div className="relative flex items-center gap-0.5">
+              <AnimatePresence>
+                {openMenu === 'finetune' && (
+                  <FineTunePopover
+                    key="finetune-popover"
+                    profile={activeProfile}
+                    override={paramsOverride}
+                    onChangeOverride={onChangeParamsOverride}
+                    onBack={() => setOpenMenu('model')}
+                    onSaveToProfile={() => {
+                      onSaveOverrideToProfile();
+                      setOpenMenu('none');
                     }}
                   />
                 )}
-              </svg>
-            </button>
+              </AnimatePresence>
 
-            {/* Web Search quick toggle (default ON, user decides) */}
-            <button
-              type="button"
-              onClick={onToggleWebSearch}
-              aria-label={t('切换联网搜索', 'Toggle web search')}
-              aria-pressed={webSearchEnabled}
-              title={
-                webSearchEnabled
-                  ? webSearchReady
-                    ? isZh
-                      ? `联网搜索已开启（${webSearchRouteLabel}），点击关闭`
-                      : `Web search ON (${webSearchRouteLabel}) — click to turn off`
-                    : t(
-                        '联网搜索已开启（暂未配置 Exa/Tavily Key 且当前模型不支持原生联网，请前往「设置 → 功能」配置）',
-                        'Web search ON (add a free Exa/Tavily key in Settings → Features or use a native-search model)',
-                      )
-                  : t('联网搜索已关闭，点击开启', 'Web search OFF — click to enable')
-              }
-              className="fm-pressable relative inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
-              style={{
-                color: webSearchEnabled ? 'var(--tool-web-fg)' : 'var(--text-muted)',
-                backgroundColor: webSearchEnabled ? 'var(--tool-web-bg)' : 'transparent',
-                borderColor: webSearchEnabled ? 'var(--tool-web-border)' : 'transparent',
-              }}
-            >
-              <Globe strokeWidth={1.5} className="w-[15px] h-[15px]" />
-              {webSearchEnabled && !webSearchReady && (
-                <span
-                  className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
-                  style={{ backgroundColor: 'var(--warning)' }}
-                />
+              <AnimatePresence>
+                {openMenu === 'model' && (
+                  <ModelPickerPopover
+                    modelGroups={modelGroups}
+                    totalAvailableModels={totalAvailableModels}
+                    modelSearch={modelSearch}
+                    activeProfile={activeProfile}
+                    conversationProtocol={conversationProtocol}
+                    refreshingProfileId={refreshingProfileId}
+                    onChangeSearch={setModelSearch}
+                    onRefreshModels={onRefreshModels}
+                    thinkingEnabled={thinkingEnabled}
+                    onToggleThinking={onToggleThinking}
+                    intelligentUIEnabled={intelligentUIEnabled}
+                    onToggleIntelligentUI={onToggleIntelligentUI}
+                    temperature={effectiveTemp}
+                    hasParamOverride={hasParamOverride}
+                    onOpenParams={() => setOpenMenu('finetune')}
+                    onManageModels={
+                      onManageModels
+                        ? () => {
+                            setOpenMenu('none');
+                            onManageModels();
+                          }
+                        : undefined
+                    }
+                    onClose={() => setOpenMenu('none')}
+                    onSelectModel={(profileId, modelId) => {
+                      onSelectModel(profileId, modelId);
+                      setOpenMenu('none');
+                    }}
+                  />
+                )}
+              </AnimatePresence>
+
+              {multiTabEnabled && onToggleAttachTab && (
+                <button
+                  type="button"
+                  onClick={() => toggleMenu('tabs')}
+                  title={t('引用标签页 (@)', 'Add tabs (@)')}
+                  aria-label={t('引用标签页', 'Add tabs')}
+                  aria-haspopup="menu"
+                  aria-expanded={showTabsPopover}
+                  className="ui-ib fm-pressable"
+                >
+                  <AtSign strokeWidth={1.6} className="w-[18px] h-[18px]" />
+                </button>
               )}
-            </button>
 
-            {/* Thinking quick toggle (default OFF, user can opt in) */}
-            <button
-              type="button"
-              onClick={onToggleThinking}
-              aria-label={t('切换深度思考', 'Toggle deep thinking')}
-              aria-pressed={thinkingEnabled}
-              title={
-                thinkingEnabled
-                  ? t('深度思考已开启，点击关闭', 'Deep thinking ON — click to turn off')
-                  : t('深度思考已关闭（默认），点击手动开启', 'Deep thinking OFF (default) — click to enable')
-              }
-              className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
-              style={{
-                color: thinkingEnabled ? 'var(--tool-think-fg)' : 'var(--text-muted)',
-                backgroundColor: thinkingEnabled ? 'var(--tool-think-bg)' : 'transparent',
-                borderColor: thinkingEnabled ? 'var(--tool-think-border)' : 'transparent',
-              }}
-            >
-              <Brain strokeWidth={1.5} className="w-[15px] h-[15px]" />
-            </button>
-
-            {/* Intelligent UI quick toggle */}
-            <button
-              type="button"
-              onClick={onToggleIntelligentUI}
-              aria-label={t('切换智能视图', 'Toggle Intelligent UI')}
-              aria-pressed={intelligentUIEnabled}
-              title={
-                intelligentUIEnabled
-                  ? t(
-                      '智能视图已开启（按需生成卡片/图表/对比表），点击切回纯文本',
-                      'Intelligent UI ON (cards, tables & charts) — click for plain text',
-                    )
-                  : t(
-                      '智能视图已关闭（纯文本模式），点击开启',
-                      'Intelligent UI OFF (plain Markdown) — click to enable',
-                    )
-              }
-              className="fm-pressable inline-flex items-center justify-center w-7 h-7 rounded-[7px] border hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
-              style={{
-                color: intelligentUIEnabled ? 'var(--tool-iui-fg)' : 'var(--text-muted)',
-                backgroundColor: intelligentUIEnabled ? 'var(--tool-iui-bg)' : 'transparent',
-                borderColor: intelligentUIEnabled ? 'var(--tool-iui-border)' : 'transparent',
-              }}
-            >
-              <LayoutGrid strokeWidth={1.5} className="w-[15px] h-[15px]" />
-            </button>
-
-            {/* Fine-tune button */}
-            <button
-              type="button"
-              onClick={() => setOpenMenu((m) => (m === 'finetune' ? 'none' : 'finetune'))}
-              aria-label={t('微调会话参数', 'Fine-tune session parameters')}
-              aria-expanded={openMenu === 'finetune'}
-              title={t('微调当前会话温度等参数', 'Fine-tune session parameters')}
-              className="fm-pressable relative inline-flex items-center gap-1 px-1.5 h-7 rounded-[7px] border text-[12px] font-mono-tabular hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
-              style={{
-                color:
-                  openMenu === 'finetune' || hasParamOverride
-                    ? 'var(--tool-tune-fg)'
-                    : 'var(--text-secondary)',
-                backgroundColor:
-                  openMenu === 'finetune' || hasParamOverride
-                    ? 'var(--tool-tune-bg)'
-                    : 'transparent',
-                borderColor:
-                  openMenu === 'finetune' || hasParamOverride
-                    ? 'var(--tool-tune-border)'
-                    : 'transparent',
-              }}
-            >
-              <SlidersHorizontal strokeWidth={1.5} className="w-[14px] h-[14px]" />
-              <span>{effectiveTemp.toFixed(1)}</span>
-              {hasParamOverride && (
-                <span
-                  className="w-1.5 h-1.5 rounded-full"
-                  style={{ backgroundColor: 'var(--tool-tune-fg)' }}
-                />
-              )}
-            </button>
-
-            {/* Send / Abort button */}
-            {isStreaming ? (
               <button
                 type="button"
-                onClick={onAbort}
-                title={t('停止生成', 'Stop generating')}
-                aria-label={t('停止生成', 'Stop generating')}
-                className="fm-pressable ml-0.5 inline-flex items-center justify-center w-[30px] h-[30px] rounded-[8px] cursor-pointer hover:opacity-90"
-                style={{
-                  backgroundColor: 'var(--btn-primary-bg)',
-                  color: 'var(--btn-primary-fg)',
-                }}
+                onClick={() => toggleMenu('prompts')}
+                disabled={disabled || isStreaming}
+                title={t('提示词 (/)', 'Prompts (/)')}
+                aria-label={t('提示词', 'Prompts')}
+                aria-haspopup="menu"
+                aria-expanded={showSlashPopover}
+                className="ui-ib fm-pressable"
               >
-                <Square className="w-3 h-3 fill-current" />
+                <SquareSlash strokeWidth={1.6} className="w-[18px] h-[18px]" />
               </button>
-            ) : (
+
               <button
                 type="button"
-                onClick={handleSend}
-                disabled={!value.trim() || disabled}
-                title={t('发送 (Enter)', 'Send (Enter)')}
-                aria-label={t('发送消息', 'Send message')}
-                className="fm-pressable ml-0.5 inline-flex items-center justify-center w-[30px] h-[30px] rounded-[8px] cursor-pointer disabled:cursor-not-allowed hover:opacity-90 disabled:hover:opacity-100"
-                style={
-                  !value.trim() || disabled
-                    ? {
-                        backgroundColor: 'var(--bg-subtle)',
-                        color: 'var(--text-muted)',
-                      }
-                    : {
-                        backgroundColor: 'var(--btn-primary-bg)',
-                        color: 'var(--btn-primary-fg)',
-                      }
+                onClick={onToggleWebSearch}
+                aria-label={t('联网搜索', 'Web search')}
+                aria-pressed={webSearchEnabled}
+                title={
+                  webSearchEnabled
+                    ? webSearchReady
+                      ? t(`联网搜索：开（${webSearchRouteLabel}）`, `Web search: on (${webSearchRouteLabel})`)
+                      : t(
+                          '联网搜索：开，但还没有可用的搜索引擎，去「设置 › 功能」配置',
+                          'Web search: on, but no search engine is set up. See Settings › Features',
+                        )
+                    : t('联网搜索：关', 'Web search: off')
                 }
+                className="ui-ib fm-pressable"
               >
-                <ArrowUp strokeWidth={2.2} className="w-4 h-4" />
+                <Globe strokeWidth={1.6} className="w-[18px] h-[18px]" />
+                {webSearchEnabled && !webSearchReady && (
+                  <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[var(--warning)]" />
+                )}
               </button>
-            )}
+
+              <span className="flex-1 min-w-1" />
+
+              <button
+                type="button"
+                onClick={() => setOpenMenu(modelMenuOpen ? 'none' : 'model')}
+                aria-label={t('模型与回答参数', 'Model and answer settings')}
+                aria-haspopup="menu"
+                aria-expanded={modelMenuOpen}
+                title={`${activeProfile.name} · ${activeProfile.model.trim() || t('未配置', 'not set')}`}
+                className="fm-pressable relative inline-flex items-center gap-[3px] min-w-0 h-[34px] px-1 mr-1 rounded-[10px] text-[13px] text-[var(--text-muted)] hover:text-[var(--text-primary)] aria-expanded:text-[var(--text-primary)] cursor-pointer"
+              >
+                {activeProfile.model.trim() && (
+                  <ModelIcon
+                    model={activeProfile.model}
+                    protocol={activeProfile.protocol}
+                    profileName={activeProfile.name}
+                    className="w-[15px] h-[15px] shrink-0 mr-0.5"
+                  />
+                )}
+                <span className="truncate">
+                  {activeProfile.model.trim() || t('未配置', 'No model')}
+                </span>
+                {hasParamOverride && (
+                  <span className="absolute top-1 right-0.5 w-1.5 h-1.5 rounded-full bg-[var(--ac)]" />
+                )}
+                <ChevronDown strokeWidth={1.6} className="w-3.5 h-3.5 shrink-0" />
+              </button>
+
+              {isStreaming ? (
+                <button
+                  type="button"
+                  onClick={onAbort}
+                  title={t('停止', 'Stop')}
+                  aria-label={t('停止', 'Stop')}
+                  className="fm-pressable shrink-0 inline-flex items-center justify-center w-[34px] h-[34px] rounded-full cursor-pointer bg-[var(--text-primary)] text-[var(--bg-canvas)]"
+                >
+                  <Square className="w-[11px] h-[11px] fill-current" strokeWidth={3.4} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSend}
+                  disabled={!canSend}
+                  title={t('发送 (Enter)', 'Send (Enter)')}
+                  aria-label={t('发送', 'Send')}
+                  className="fm-pressable shrink-0 inline-flex items-center justify-center w-[34px] h-[34px] rounded-full enabled:cursor-pointer bg-[var(--fill)] text-[var(--on-fill)] enabled:hover:bg-[var(--btn-primary-hover)] disabled:bg-[var(--bg-hover)] disabled:text-[var(--text-muted)]"
+                >
+                  <ArrowUp strokeWidth={2} className="w-[18px] h-[18px]" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
-      </div>
-      </div>
       </div>
     </div>
   );

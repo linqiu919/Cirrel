@@ -1,4 +1,5 @@
 import type {
+  ExternalWebSearchEngine,
   LLMWebSearchConfig,
   StreamEvent,
   WebSearchSource,
@@ -24,11 +25,20 @@ export {
 
 export interface WebSearchResult {
   ok: boolean;
-  engine: 'exa' | 'tavily';
+  engine: ExternalWebSearchEngine;
   query: string;
   sources: WebSearchSource[];
   latencyMs: number;
+  rateLimited?: boolean;
   message?: string;
+}
+
+class WebSearchRateLimitError extends Error {
+  readonly rateLimited = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'WebSearchRateLimitError';
+  }
 }
 
 export const WEB_SEARCH_TOOL_NAME = 'web_search';
@@ -63,6 +73,21 @@ export const GEMINI_WEB_SEARCH_TOOL_PARAMETERS = {
 
 const TOOL_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const TOOL_SEARCH_CACHE_NS = 'web_search_tool';
+const ENGINE_COOLDOWN_NS = 'web_search_cooldown';
+const KEYLESS_EXA_COOLDOWN_MS = 90 * 1000;
+const KEYED_ENGINE_COOLDOWN_MS = 45 * 1000;
+
+function makeCooldownKey(engine: ExternalWebSearchEngine, apiKey: string): string {
+  return engine === 'exa' && !apiKey.trim() ? 'exa_keyless' : engine;
+}
+
+function getEngineDisplayName(engine: ExternalWebSearchEngine, apiKey: string): string {
+  if (engine === 'exa') {
+    return apiKey.trim() ? 'Exa' : rt('Exa 免 Key', 'Exa Keyless');
+  }
+  if (engine === 'tavily') return 'Tavily';
+  return rt('Bing 备用搜索', 'Bing Fallback');
+}
 
 export function parseWebSearchToolQuery(rawArgs: unknown): string {
   if (typeof rawArgs === 'string') {
@@ -125,31 +150,132 @@ export async function executeWebSearchToolCall(params: {
 
   await hydrateSessionCache();
   const maxResults = config.maxResults || 5;
-  const cacheKey = `${engine}::${maxResults}::${query.toLowerCase()}`;
-  const cached = getSessionCache<WebSearchResult>(TOOL_SEARCH_CACHE_NS, cacheKey);
-  let res: WebSearchResult;
 
-  if (cached) {
-    res = cached;
-  } else {
-    res = await executeExternalWebSearch({
-      engine,
-      apiKey: config.toolApiKey || '',
-      query,
-      maxResults,
-      signal,
-    });
-    if (res.ok && res.sources.length > 0) {
-      setSessionCache(TOOL_SEARCH_CACHE_NS, cacheKey, res, TOOL_SEARCH_CACHE_TTL_MS);
-    }
+  // Build ordered candidate chain (primary + optional 'auto' failover backups)
+  const rawCandidates: Array<{ engine: ExternalWebSearchEngine; apiKey: string }> = [
+    { engine, apiKey: config.toolApiKey || '' },
+    ...(config.fallbackEngines || []).map((f) => ({
+      engine: f.engine,
+      apiKey: f.apiKey || '',
+    })),
+  ];
+  // Deduplicate identical (engine, hasKey) entries while keeping priority order
+  const candidates: Array<{ engine: ExternalWebSearchEngine; apiKey: string }> = [];
+  const seenKeys = new Set<string>();
+  for (const cand of rawCandidates) {
+    const ck = makeCooldownKey(cand.engine, cand.apiKey);
+    if (seenKeys.has(ck)) continue;
+    seenKeys.add(ck);
+    candidates.push(cand);
   }
 
+  // If primary is in short cooldown (e.g. Exa keyless just rate-limited) and we have backups,
+  // try healthy backups first and keep the cooled-down candidate at the end as last resort.
+  const orderedCandidates =
+    candidates.length > 1
+      ? [
+          ...candidates.filter((c) => !getSessionCache<boolean>(ENGINE_COOLDOWN_NS, makeCooldownKey(c.engine, c.apiKey))),
+          ...candidates.filter((c) => Boolean(getSessionCache<boolean>(ENGINE_COOLDOWN_NS, makeCooldownKey(c.engine, c.apiKey)))),
+        ]
+      : candidates;
+
+  let finalRes: WebSearchResult | null = null;
+  let finalCandidate: { engine: ExternalWebSearchEngine; apiKey: string } = candidates[0];
+  let switchedFromLabel: string | null = null;
+  let switchedToLabel: string | null = null;
+  const primaryCandidate = candidates[0];
+  const primaryCooldownHit = Boolean(
+    candidates.length > 1 &&
+      getSessionCache<boolean>(
+        ENGINE_COOLDOWN_NS,
+        makeCooldownKey(primaryCandidate.engine, primaryCandidate.apiKey),
+      ),
+  );
+
+  for (let i = 0; i < orderedCandidates.length; i++) {
+    if (signal.aborted) break;
+    const cand = orderedCandidates[i];
+    const cacheKey = `${makeCooldownKey(cand.engine, cand.apiKey)}::${maxResults}::${query.toLowerCase()}`;
+    const cached = getSessionCache<WebSearchResult>(TOOL_SEARCH_CACHE_NS, cacheKey);
+    const res =
+      cached ??
+      (await executeExternalWebSearch({
+        engine: cand.engine,
+        apiKey: cand.apiKey,
+        query,
+        maxResults,
+        signal,
+      }));
+
+    if (!cached && res.ok && res.sources.length > 0) {
+      setSessionCache(TOOL_SEARCH_CACHE_NS, cacheKey, res, TOOL_SEARCH_CACHE_TTL_MS);
+    }
+
+    if (res.ok && (res.sources.length > 0 || i === orderedCandidates.length - 1)) {
+      finalRes = res;
+      finalCandidate = cand;
+      const usedPrimary =
+        cand.engine === primaryCandidate.engine &&
+        Boolean(cand.apiKey.trim()) === Boolean(primaryCandidate.apiKey.trim());
+      if (!usedPrimary && (i > 0 || primaryCooldownHit)) {
+        switchedFromLabel = getEngineDisplayName(primaryCandidate.engine, primaryCandidate.apiKey);
+        switchedToLabel = getEngineDisplayName(cand.engine, cand.apiKey);
+      }
+      break;
+    }
+
+    // Record short cooldown when an engine hits rate-limit or network block so follow-ups switch immediately
+    if (!res.ok && (res.rateLimited || /\b403\b/i.test(res.message || ''))) {
+      const cdKey = makeCooldownKey(cand.engine, cand.apiKey);
+      const ttl = cdKey === 'exa_keyless' ? KEYLESS_EXA_COOLDOWN_MS : KEYED_ENGINE_COOLDOWN_MS;
+      setSessionCache(ENGINE_COOLDOWN_NS, cdKey, true, ttl);
+    }
+    finalRes = res;
+    finalCandidate = cand;
+  }
+
+  const res =
+    finalRes ??
+    ({
+      ok: false,
+      engine,
+      query,
+      sources: [],
+      latencyMs: 0,
+      message: rt('联网检索失败', 'Web search failed'),
+    } satisfies WebSearchResult);
+
   if (res.ok) {
+    if (switchedFromLabel && switchedToLabel) {
+      onEvent({
+        type: 'notice',
+        message: rt(
+          `${switchedFromLabel} 暂不可用，已自动切换至 ${switchedToLabel} 完成检索`,
+          `${switchedFromLabel} unavailable — automatically switched to ${switchedToLabel}`,
+        ),
+      });
+    }
     onEvent({ type: 'web_sources', sources: res.sources, queries: [query], completed: true });
     return formatToolSearchOutput(query, res.sources);
   }
 
   onEvent({ type: 'web_sources', sources: [], queries: [query], completed: true });
+  if (res.rateLimited) {
+    const isKeylessExa = finalCandidate.engine === 'exa' && !finalCandidate.apiKey.trim();
+    onEvent({
+      type: 'notice',
+      message: isKeylessExa
+        ? rt(
+            'Exa 免 Key 公共通道当前触发频率限制（共享 IP 限频），前往「设置 → 功能」填入免费 Exa 或 Tavily Key 可独享高速配额',
+            'Exa keyless public channel hit a temporary rate limit. Add a free Exa or Tavily API key in Settings → Features for dedicated quota.',
+          )
+        : rt(
+            '联网搜索触发频率限制 (429)，已基于当前页面内容继续回答',
+            'Web search hit a rate limit (429); continuing with current page content.',
+          ),
+    });
+    return 'Web search is temporarily rate-limited right now. Continue answering based on existing context and briefly note that live web lookup was rate-limited without fabricating external facts.';
+  }
   return `Web search failed (${res.message || 'unknown error'}). Continue answering using existing context without fabricating external facts.`;
 }
 
@@ -428,10 +554,10 @@ async function searchWithExaMcp(
   });
 
   if (res.status === 429) {
-    throw new Error(
+    throw new WebSearchRateLimitError(
       rt(
-        'Exa 免 Key 免费额度已达上限 (429)，可填写 Exa API Key 提升额度',
-        'Exa keyless rate limit reached (429). Add an Exa API key for higher limits.',
+        'Exa 免 Key 公共通道触发频率限制 (429)，可填写免费 Exa API Key 获得独立配额',
+        'Exa keyless public channel rate limit reached (429). Add a free Exa API key for dedicated quota.',
       ),
     );
   }
@@ -462,6 +588,7 @@ async function searchWithExaMcp(
   const result = rpc.result as
     | {
         isError?: boolean;
+        _meta?: Record<string, unknown>;
         content?: Array<{ type?: string; text?: string }>;
       }
     | undefined;
@@ -472,15 +599,102 @@ async function searchWithExaMcp(
         .join('\n')
     : '';
 
+  const isRateLimited =
+    result?._meta?.['ai.exa/rateLimited'] === true ||
+    /rate\s*limit/i.test(joinedText);
+
   if (result?.isError) {
+    if (isRateLimited) {
+      throw new WebSearchRateLimitError(
+        rt(
+          'Exa 免 Key 公共通道触发频率限制（共享 IP 限频），建议填写免费 Exa 或 Tavily Key',
+          'Exa keyless public channel hit its rate limit. Add a free Exa or Tavily API key for dedicated quota.',
+        ),
+      );
+    }
     throw new Error(joinedText.trim() || rt('Exa MCP 检索失败', 'Exa MCP search failed'));
   }
 
   return parseExaMcpText(joinedText);
 }
 
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function extractXmlTag(block: string, tag: string): string {
+  const match = block.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+  return match ? decodeXmlEntities(match[1]).replace(/\s+/g, ' ').trim() : '';
+}
+
+/**
+ * Cookie-less Bing RSS fallback search used only under 'auto' strategy when Exa keyless MCP
+ * hits shared-IP rate limiting or is unreachable. Pure string XML parsing for MV3 SW safety.
+ */
+async function searchWithBingRss(
+  query: string,
+  maxResults: number,
+  signal?: AbortSignal,
+): Promise<WebSearchSource[]> {
+  const limit = Math.min(10, Math.max(1, maxResults));
+  const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&count=${limit}`;
+  const res = await fetch(url, {
+    method: 'GET',
+    credentials: 'omit',
+    headers: {
+      Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+    },
+    signal,
+  });
+
+  if (res.status === 429) {
+    throw new WebSearchRateLimitError(
+      rt('Bing 备用搜索触发限流 (429)', 'Bing fallback search rate-limited (429)'),
+    );
+  }
+  if (!res.ok) {
+    throw new Error(await extractErrorMessage(res));
+  }
+
+  const xml = await res.text();
+  const sources: WebSearchSource[] = [];
+  const itemRe = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(xml)) !== null && sources.length < limit) {
+    const block = m[1];
+    const link = extractXmlTag(block, 'link');
+    if (!link || !/^https?:\/\//i.test(link)) continue;
+    const title = extractXmlTag(block, 'title');
+    const description = extractXmlTag(block, 'description').slice(0, 500);
+    const pubDate = extractXmlTag(block, 'pubDate');
+    sources.push({
+      title: title || extractDomain(link),
+      url: link,
+      snippet: description || undefined,
+      siteName: extractDomain(link),
+      publishedDate: pubDate || undefined,
+    });
+  }
+  return sources;
+}
+
 export async function executeExternalWebSearch(opts: {
-  engine: 'exa' | 'tavily';
+  engine: ExternalWebSearchEngine;
   apiKey: string;
   query: string;
   maxResults?: number;
@@ -501,7 +715,9 @@ export async function executeExternalWebSearch(opts: {
         ? trimmedKey
           ? await searchWithExa(trimmedKey, opts.query, maxResults, controller.signal)
           : await searchWithExaMcp(opts.query, maxResults, controller.signal)
-        : await searchWithTavily(trimmedKey, opts.query, maxResults, controller.signal);
+        : opts.engine === 'tavily'
+          ? await searchWithTavily(trimmedKey, opts.query, maxResults, controller.signal)
+          : await searchWithBingRss(opts.query, maxResults, controller.signal);
 
     return {
       ok: true,
@@ -523,12 +739,15 @@ export async function executeExternalWebSearch(opts: {
       };
     }
     const msg = err instanceof Error ? err.message : String(err);
+    const rateLimited =
+      err instanceof WebSearchRateLimitError || /\b429\b|rate\s*limit/i.test(msg);
     return {
       ok: false,
       engine: opts.engine,
       query: opts.query,
       sources: [],
       latencyMs,
+      ...(rateLimited ? { rateLimited: true } : {}),
       message: msg || rt('联网检索失败', 'Web search failed'),
     };
   } finally {

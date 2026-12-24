@@ -7,23 +7,43 @@ import {
 import { extractDiscussionPage } from '../src/lib/extractors/discussion';
 import { rt } from '../src/lib/locale';
 import { FLOATING_EXPANDED_KEY, UI_PREFS_KEY, type UIPrefsMirror } from '../src/lib/storageKeys';
-import type { PageImage, PageParagraph, VideoFrameCaptureResult, VideoMeta } from '../src/types';
+import type { AccentTheme, PageImage, PageParagraph, VideoFrameCaptureResult, VideoMeta } from '../src/types';
 
 const HIGHLIGHT_STYLE_ID = 'zephyr-citation-highlight-style';
 
-function ensureHighlightStyle() {
-  if (document.getElementById(HIGHLIGHT_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = HIGHLIGHT_STYLE_ID;
+/** `--ac` of each theme in style.css: [on light pages, on dark pages] */
+const HIGHLIGHT_COLORS: Record<AccentTheme, [string, string]> = {
+  ink: ['#1d1a1c', '#edeaec'],
+  plum: ['#86284f', '#e9adc4'],
+  pine: ['#17624f', '#83cdb4'],
+  olive: ['#56650f', '#c3d168'],
+};
+
+/** Light text means a dark page. Computed colors come as rgb(), oklch()/oklab() or lab()/lch(). */
+function isOnDarkPage(target: HTMLElement): boolean {
+  const color = window.getComputedStyle(target).color;
+  const [a = 0, b = 0, c = 0] = (color.match(/[\d.]+/g) || []).map(Number);
+  if (color.startsWith('rgb')) return (a * 0.299 + b * 0.587 + c * 0.114) / 255 > 0.55;
+  return (color.startsWith('ok') ? a : a / 100) > 0.6;
+}
+
+function applyHighlightStyle(color: string) {
+  let style = document.getElementById(HIGHLIGHT_STYLE_ID);
+  if (!style) {
+    style = document.createElement('style');
+    style.id = HIGHLIGHT_STYLE_ID;
+    document.head.appendChild(style);
+  }
+  // Two hex digits after the color are its opacity
   style.textContent = `
     @keyframes zephyrPulseHighlight {
       0% {
-        background-color: rgba(99, 102, 241, 0.28);
-        box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.22);
+        background-color: ${color}40;
+        box-shadow: 0 0 0 4px ${color}40;
       }
       70% {
-        background-color: rgba(99, 102, 241, 0.16);
-        box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.10);
+        background-color: ${color}24;
+        box-shadow: 0 0 0 4px ${color}24;
       }
       100% {
         background-color: transparent;
@@ -35,7 +55,20 @@ function ensureHighlightStyle() {
       animation: zephyrPulseHighlight 2.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
     }
   `;
-  document.head.appendChild(style);
+}
+
+/** Read on every jump: content scripts must not subscribe to storage changes. */
+function withAccentTheme(run: (accent: AccentTheme) => void) {
+  try {
+    chrome.storage.local.get(UI_PREFS_KEY, (data) => {
+      const accent = chrome.runtime?.lastError
+        ? undefined
+        : (data?.[UI_PREFS_KEY] as UIPrefsMirror | undefined)?.accentTheme;
+      run(accent && accent in HIGHLIGHT_COLORS ? accent : 'ink');
+    });
+  } catch {
+    run('ink');
+  }
 }
 
 function isVisibleElement(el: Element): boolean {
@@ -534,8 +567,6 @@ function findHighlightTarget(opts: HighlightTargetOptions): HTMLElement | null {
 }
 
 function scrollAndFlashTarget(target: HTMLElement) {
-  ensureHighlightStyle();
-
   const rect = target.getBoundingClientRect();
   if (rect.height > window.innerHeight * 0.72) {
     // Tall post/block: align top neatly below sticky site headers (e.g. Discourse .d-header)
@@ -545,13 +576,16 @@ function scrollAndFlashTarget(target: HTMLElement) {
     target.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
-  target.classList.remove('zephyr-citation-flash');
-  // Force reflow to restart animation on repeated click
-  void target.offsetWidth;
-  target.classList.add('zephyr-citation-flash');
-  window.setTimeout(() => {
+  withAccentTheme((accent) => {
     target.classList.remove('zephyr-citation-flash');
-  }, 2300);
+    applyHighlightStyle(HIGHLIGHT_COLORS[accent][isOnDarkPage(target) ? 1 : 0]);
+    // Force reflow to restart animation on repeated click
+    void target.offsetWidth;
+    target.classList.add('zephyr-citation-flash');
+    window.setTimeout(() => {
+      target.classList.remove('zephyr-citation-flash');
+    }, 2300);
+  });
 }
 
 function scrollAndHighlightParagraph(opts: HighlightTargetOptions): boolean {
@@ -1259,8 +1293,8 @@ function openFloatingModal(
       min-height: 440px;
       border-radius: 16px;
       overflow: hidden;
-      background: #ffffff;
-      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: #f4f4f4;
+      border: 1px solid rgba(29, 26, 28, 0.12);
       box-shadow:
         0 24px 64px -12px rgba(0, 0, 0, 0.28),
         0 8px 24px -8px rgba(0, 0, 0, 0.14);
@@ -1279,8 +1313,8 @@ function openFloatingModal(
       border-radius: 14px;
     }
     .zephyr-dialog.zephyr-dark {
-      background: #0d0f14;
-      border-color: rgba(226, 232, 240, 0.14);
+      background: #181818;
+      border-color: rgba(255, 255, 255, 0.12);
     }
     .zephyr-backdrop.open .zephyr-dialog {
       transform: translateY(0) scale(1);

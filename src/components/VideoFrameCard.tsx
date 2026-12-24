@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import { Expand, Play, Sparkles, X } from 'lucide-react';
+import { Loader2, Maximize2, Play, X } from 'lucide-react';
 import type { VideoFrameCaptureResult, VideoMeta } from '../types';
 import { useI18n } from '../lib/i18n';
 import { BACKDROP_VARIANTS, EASE_FUNCTIONAL } from '../lib/motion';
@@ -131,7 +131,7 @@ export const VideoFrameCard = memo(function VideoFrameCard({
   videoMeta,
   onSeekAndCapture,
 }: VideoFrameCardProps) {
-  const { isZh, t } = useI18n();
+  const { t } = useI18n();
   const cacheKey = makeFrameCacheKey(videoMeta, seconds);
   const [frame, setFrame] = useState<VideoFrameCaptureResult | null>(
     () => getCachedFrame(cacheKey) ?? null,
@@ -259,151 +259,88 @@ export const VideoFrameCard = memo(function VideoFrameCard({
   };
 
   const hasImage = Boolean(frame?.ok && frame.dataUrl);
-  const isHd = frame?.quality === 'hd';
+  const seekLabel = t(`从 ${timestamp} 开始播放`, `Play from ${timestamp}`);
+  const seekIcon = upgradingHd ? (
+    <Loader2 strokeWidth={2} className="w-3.5 h-3.5 shrink-0 animate-spin" />
+  ) : (
+    <Play strokeWidth={2} className="w-3.5 h-3.5 shrink-0" />
+  );
 
-  // Graceful fallback strip when neither HD stream nor storyboard is available
+  // Neither the HD stream nor the storyboard is available: keep a plain jump row
   if (!loading && !hasImage) {
     return (
-      <div className="my-2 max-w-[520px]">
-        <button
-          type="button"
-          onClick={handleSeekClick}
-          disabled={!onSeekAndCapture || upgradingHd}
-          className="fm-pressable w-full flex items-center gap-2 rounded-[10px] border px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-subtle)] cursor-pointer disabled:cursor-default"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-subtle)',
-          }}
+      <button
+        type="button"
+        onClick={handleSeekClick}
+        disabled={!onSeekAndCapture || upgradingHd}
+        title={onSeekAndCapture ? seekLabel : undefined}
+        className="fm-pressable ui-note my-2.5 w-full text-left enabled:cursor-pointer enabled:hover:bg-[var(--bg-hover)]"
+      >
+        <span
+          className="inline-flex items-center gap-1.5 shrink-0 font-medium font-mono-tabular"
+          style={{ color: 'var(--ac)' }}
         >
-          <span className="zephyr-seek-pill inline-flex items-center gap-[3px] px-[7px] py-[2px] rounded-[6px] font-mono-tabular text-[11px] font-semibold shrink-0">
-            <Play strokeWidth={2.2} className="w-[9px] h-[9px] fill-current shrink-0" />
-            <span>{timestamp}</span>
-          </span>
-          <span
-            className="min-w-0 flex-1 text-[12px] truncate"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            {caption || (isZh ? '跳转查看该时刻画面' : 'Jump to this video moment')}
-          </span>
-          {onSeekAndCapture && (
-            <span
-              className="text-[10.5px] shrink-0 font-medium"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              {upgradingHd ? t('截帧中...', 'Capturing...') : t('跳播截帧', 'Seek & capture')}
-            </span>
-          )}
-        </button>
-      </div>
+          {seekIcon}
+          {timestamp}
+        </span>
+        <span className="min-w-0 flex-1 truncate">
+          {caption || t('从这一刻开始播放', 'Play from this moment')}
+        </span>
+      </button>
     );
   }
 
   return (
     <>
-      <figure
-        className="my-2 mx-auto w-[90%] max-w-[468px] rounded-[11px] border overflow-hidden group/frame"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)',
-        }}
-      >
-        <div className="relative aspect-video w-full overflow-hidden bg-black/85">
+      <figure className="my-3 max-w-[520px]">
+        <div
+          className="relative aspect-video w-full overflow-hidden rounded-[14px]"
+          style={{ backgroundColor: 'var(--bg-subtle)' }}
+        >
           {loading ? (
             <div
-              className="w-full h-full animate-pulse flex items-center justify-center"
-              style={{ backgroundColor: 'var(--bg-subtle)' }}
-            >
-              <span
-                className="font-mono-tabular text-[11px]"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {timestamp}
-              </span>
-            </div>
+              className="w-full h-full animate-pulse"
+              style={{ backgroundColor: 'var(--bg-hover)' }}
+            />
           ) : (
             <button
               type="button"
               onClick={handleSeekClick}
               disabled={!onSeekAndCapture}
-              title={
-                isHd
-                  ? isZh
-                    ? `点击跳转视频至 ${timestamp}`
-                    : `Seek video to ${timestamp}`
-                  : isZh
-                    ? `点击跳转至 ${timestamp} 并自动升级高清画面`
-                    : `Seek to ${timestamp} and upgrade to HD frame`
-              }
-              className="block w-full h-full relative cursor-pointer disabled:cursor-default text-left"
+              title={onSeekAndCapture ? seekLabel : undefined}
+              aria-label={seekLabel}
+              className="block w-full h-full enabled:cursor-pointer"
             >
               <img
                 src={frame?.dataUrl}
                 alt={caption || timestamp}
-                className="w-full h-full object-cover transition-transform duration-300 group-hover/frame:scale-[1.015]"
+                className="w-full h-full object-cover"
                 loading="lazy"
               />
-              {/* Bottom gradient scrim for legible timestamp overlay */}
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/70 via-black/25 to-transparent" />
-
-              {/* Bottom-left seek pill */}
-              <span className="absolute left-2 bottom-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-black/65 backdrop-blur-sm text-white font-mono-tabular text-[11px] font-semibold border border-white/15">
-                <Play strokeWidth={2.2} className="w-[9px] h-[9px] fill-current shrink-0" />
-                <span>{timestamp}</span>
-              </span>
-
-              {/* Bottom-right subtle HD upgrade status/hint */}
-              {!isHd && onSeekAndCapture && (
-                <span
-                  className={`absolute right-2 bottom-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] bg-black/60 backdrop-blur-sm text-white/90 text-[10px] font-medium transition-opacity duration-150 ${
-                    upgradingHd ? 'opacity-100' : 'opacity-0 group-hover/frame:opacity-100'
-                  }`}
-                >
-                  <Sparkles strokeWidth={2} className="w-2.5 h-2.5 shrink-0" />
-                  <span>
-                    {upgradingHd
-                      ? t('高清加载中...', 'Loading HD...')
-                      : t('跳播升级高清', 'Seek for HD')}
-                  </span>
-                </span>
-              )}
-
-              {/* Top-left HD badge once captured */}
-              {isHd && (
-                <span className="absolute left-2 top-2 px-1.5 py-[1px] rounded-[4px] bg-black/55 backdrop-blur-sm text-white/95 font-mono-tabular text-[9.5px] font-semibold tracking-wide border border-white/15">
-                  HD
-                </span>
-              )}
             </button>
           )}
 
-          {/* Top-right lightbox expand button */}
+          <span className="pointer-events-none absolute left-2.5 bottom-2.5 inline-flex items-center gap-1.5 h-[30px] pl-2 pr-2.5 rounded-[9px] bg-black/72 text-white text-[13px] font-mono-tabular">
+            {seekIcon}
+            {timestamp}
+          </span>
+
           {hasImage && (
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setLightboxOpen(true);
-              }}
-              title={t('放大预览', 'Expand preview')}
-              aria-label={t('放大预览', 'Expand preview')}
-              className="fm-pressable absolute right-2 top-2 w-7 h-7 rounded-[7px] bg-black/55 hover:bg-black/75 backdrop-blur-sm text-white/95 inline-flex items-center justify-center border border-white/15 opacity-0 group-hover/frame:opacity-100 focus:opacity-100 transition-opacity duration-150 cursor-pointer"
+              onClick={() => setLightboxOpen(true)}
+              title={t('放大', 'Enlarge')}
+              aria-label={t('放大', 'Enlarge')}
+              className="fm-pressable absolute right-2.5 bottom-2.5 w-[30px] h-[30px] rounded-[9px] inline-flex items-center justify-center bg-black/72 hover:bg-black/85 text-white cursor-pointer"
             >
-              <Expand strokeWidth={1.9} className="w-3.5 h-3.5" />
+              <Maximize2 strokeWidth={1.8} className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
 
-        {caption && (
-          <figcaption
-            className="px-2.5 py-1.5 text-[11.5px] leading-snug flex items-center justify-between gap-2"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <span className="min-w-0 truncate">{caption}</span>
-          </figcaption>
-        )}
+        {caption && <figcaption className="ui-sub mt-1.5">{caption}</figcaption>}
       </figure>
 
-      {/* Lightbox Modal */}
       <AnimatePresence>
         {lightboxOpen && hasImage && (
           <m.div
@@ -413,7 +350,7 @@ export const VideoFrameCard = memo(function VideoFrameCard({
             animate="animate"
             exit="exit"
             onClick={() => setLightboxOpen(false)}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 text-white"
             role="dialog"
             aria-modal="true"
             aria-label={caption || timestamp}
@@ -423,59 +360,37 @@ export const VideoFrameCard = memo(function VideoFrameCard({
               animate={{ opacity: 1, scale: 1, transition: { duration: 0.16, ease: EASE_FUNCTIONAL } }}
               exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.12 } }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[720px] rounded-[12px] overflow-hidden border"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-strong)',
-                boxShadow: 'var(--shadow-popover)',
-              }}
+              className="w-full max-w-[720px]"
             >
-              <div className="relative bg-black">
-                <img
-                  src={frame?.dataUrl}
-                  alt={caption || timestamp}
-                  className="w-full max-h-[70vh] object-contain"
-                />
+              <img
+                src={frame?.dataUrl}
+                alt={caption || timestamp}
+                className="w-full max-h-[70vh] object-contain rounded-[14px]"
+              />
+              <div className="mt-3 flex items-center gap-3 text-[13px]">
+                <button
+                  type="button"
+                  disabled={!onSeekAndCapture}
+                  onClick={() => {
+                    setLightboxOpen(false);
+                    handleSeekClick();
+                  }}
+                  title={seekLabel}
+                  className="fm-pressable inline-flex items-center gap-1.5 h-[30px] pl-2 pr-2.5 rounded-[9px] shrink-0 bg-white/15 enabled:hover:bg-white/25 enabled:cursor-pointer font-mono-tabular"
+                >
+                  <Play strokeWidth={2} className="w-3.5 h-3.5 shrink-0" />
+                  {timestamp}
+                </button>
+                <span className="min-w-0 flex-1">{caption}</span>
                 <button
                   type="button"
                   onClick={() => setLightboxOpen(false)}
-                  aria-label={t('关闭预览', 'Close preview')}
-                  className="fm-pressable absolute right-2.5 top-2.5 w-8 h-8 rounded-full bg-black/60 hover:bg-black/80 text-white inline-flex items-center justify-center cursor-pointer"
+                  title={t('关闭', 'Close')}
+                  aria-label={t('关闭', 'Close')}
+                  className="fm-pressable w-[30px] h-[30px] rounded-[9px] shrink-0 inline-flex items-center justify-center bg-white/15 hover:bg-white/25 cursor-pointer"
                 >
-                  <X strokeWidth={2} className="w-4 h-4" />
+                  <X strokeWidth={1.8} className="w-4 h-4" />
                 </button>
-              </div>
-              <div
-                className="px-3 py-2.5 flex items-center justify-between gap-3 border-t"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div className="min-w-0 flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLightboxOpen(false);
-                      handleSeekClick();
-                    }}
-                    className="fm-pressable zephyr-seek-pill inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] font-mono-tabular text-[11px] font-semibold cursor-pointer shrink-0"
-                  >
-                    <Play strokeWidth={2.2} className="w-[9px] h-[9px] fill-current shrink-0" />
-                    <span>{timestamp}</span>
-                  </button>
-                  <span
-                    className="text-[12px] truncate"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    {caption || (isZh ? '视频关键帧' : 'Video keyframe')}
-                  </span>
-                </div>
-                <span
-                  className="text-[10.5px] font-mono-tabular shrink-0"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {isHd
-                    ? t('高清帧', 'HD frame')
-                    : t('预览缩略图 · 点时间跳播可升级高清', 'Preview · seek to upgrade HD')}
-                </span>
               </div>
             </m.div>
           </m.div>

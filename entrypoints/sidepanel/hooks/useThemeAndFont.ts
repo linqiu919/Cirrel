@@ -1,14 +1,15 @@
 import { useEffect } from 'react';
-import type { FontSizePreset, ResolvedLocale, ThemeMode } from '../../../src/types';
+import type { AccentTheme, FontSizePreset, ResolvedLocale, ThemeMode } from '../../../src/types';
 import { FONT_SIZE_OPTIONS } from '../../../src/lib/defaults';
 
 /**
- * Syncs reading font size CSS token, `<html lang>`, and light/dark theme tokens
+ * Syncs reading font size CSS token, `<html lang>`, accent theme, and light/dark theme tokens
  * (following browser OS preference when `themeMode === 'system'`).
  */
 export function useThemeAndFont(
   fontSize: FontSizePreset,
   themeMode: ThemeMode | undefined,
+  accentTheme: AccentTheme,
   resolvedLocale: ResolvedLocale,
 ): void {
   useEffect(() => {
@@ -20,6 +21,10 @@ export function useThemeAndFont(
   useEffect(() => {
     document.documentElement.lang = resolvedLocale;
   }, [resolvedLocale]);
+
+  useEffect(() => {
+    document.documentElement.dataset.accent = accentTheme;
+  }, [accentTheme]);
 
   useEffect(() => {
     const mode = themeMode || 'system';

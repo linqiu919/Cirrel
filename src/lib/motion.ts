@@ -76,6 +76,16 @@ export const DRAWER_VARIANTS = {
   },
 };
 
+/** Bottom sheet: enters from and leaves to the bottom edge. */
+export const SHEET_VARIANTS = {
+  initial: { y: '100%' },
+  animate: { y: 0, transition: SPRING_SURFACE },
+  exit: {
+    y: '100%',
+    transition: { duration: 0.2, ease: [0.32, 0.72, 0, 1] as [number, number, number, number] },
+  },
+};
+
 /**
  * Staggered list item add/remove (wxad Functional Motion rule):
  * - Enter: layout/position first, opacity slightly delayed.

@@ -1,29 +1,33 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { AnimatePresence, m } from 'motion/react';
 import {
-  ChevronDown,
-  FileText,
-  Globe,
-  RefreshCw,
-  Lock,
-  Maximize2,
-  Minimize2,
-  ArrowRight,
-  CornerUpLeft,
+  AlignLeft,
+  ChevronLeft,
+  ChevronRight,
+  Ellipsis,
   ExternalLink,
   History,
-  X,
-  Trash2,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
   Settings,
-  Subtitles,
-  Info,
-  Play,
+  Trash2,
+  X,
 } from 'lucide-react';
-import type { PageContext, VideoSubtitleSource } from '../types';
-import { useResolvedFavicon } from '../lib/favicon';
+import type { PageContext, ProviderProfile, VideoSubtitleSource } from '../types';
+import {
+  formatCompactTokens,
+  formatWindowLabel,
+  type ContextUsageStats,
+} from '../lib/contextUsage';
 import { useI18n } from '../lib/i18n';
 import { formatTimestamp } from '../lib/extractors/common';
-import { EASE_FUNCTIONAL, SPRING_SNAPPY } from '../lib/motion';
+import { MAX_MULTI_TAB_PAGES } from '../lib/multiTab';
+import { normalizeComparableUrl } from '../lib/storage';
+import { EASE_FUNCTIONAL, POPOVER_VARIANTS } from '../lib/motion';
+import { Favicon } from './Favicon';
+import { FeatherMark } from './FeatherMark';
+import { ContextUsagePanel, UsageBar } from './prompt/ContextUsagePopover';
 
 interface PendingTabNotice {
   tabId: number;
@@ -41,6 +45,16 @@ export interface HistoryViewBanner {
 
 interface ContextCardProps {
   page: PageContext | null;
+  extraPages?: PageContext[];
+  previewRequest?: { sourceIdx: number; nonce: number } | null;
+  /** Bumped by the composer to open the usage breakdown */
+  usageRequest?: number;
+  /** Kept up to date by the composer, read only while the menu is open */
+  usageRef: RefObject<ContextUsageStats | null>;
+  activeProfile: ProviderProfile;
+  maxOutputTokens: number;
+  /** The start page shows the title itself, so the bar stays empty */
+  hideTitle?: boolean;
   extracting: boolean;
   hasMessages: boolean;
   pendingTab: PendingTabNotice | null;
@@ -53,6 +67,8 @@ interface ContextCardProps {
   onPreloadSettings?: () => void;
   onReturnToCurrentPage?: () => void;
   onOpenHistoryUrl?: () => void;
+  onOpenSourceUrl?: (url: string) => void;
+  onAddPendingTabToChat?: () => void;
   onSwitchToPendingTab: (autoSummarize: boolean) => void;
   onDismissPendingTab: () => void;
   onSeekVideo?: (seconds: number) => void;
@@ -61,28 +77,86 @@ interface ContextCardProps {
   onCloseFloating?: () => void;
 }
 
-function formatSubtitleBadge(source: VideoSubtitleSource, isZh: boolean): string {
+function formatSubtitleState(source: VideoSubtitleSource, isZh: boolean): string {
   switch (source) {
     case 'manual':
-      return isZh ? '人工字幕' : 'CC';
+      return isZh ? '人工字幕' : 'Captions';
     case 'ai':
-      return isZh ? 'AI 字幕' : 'AI CC';
+      return isZh ? 'AI 字幕' : 'AI captions';
     case 'auto':
-      return isZh ? '自动字幕' : 'Auto CC';
+      return isZh ? '自动字幕' : 'Auto captions';
     case 'description':
-      return isZh ? '仅简介' : 'Desc only';
+      return isZh ? '仅简介' : 'Description only';
     case 'none':
       return isZh ? '无字幕' : 'No captions';
   }
 }
 
-function formatCharCount(n: number, isZh: boolean): string {
-  if (isZh) {
-    if (n >= 1000) return `${(n / 1000).toFixed(1)}k 字`;
-    return `${n} 字`;
+function formatChars(n: number, isZh: boolean): string {
+  return isZh ? `${n.toLocaleString()} 字` : `${n.toLocaleString()} chars`;
+}
+
+function hasPartialComments(d: NonNullable<PageContext['discussion']>): boolean {
+  return (
+    d.coverageMode !== 'full' &&
+    typeof d.totalCommentCount === 'number' &&
+    d.totalCommentCount > d.commentCount
+  );
+}
+
+/** One-line facts about a page: site, kind, length. */
+export function describePage(page: PageContext, isZh: boolean): string {
+  const host = safeHostname(page.url);
+  if (page.restricted) {
+    return [host, isZh ? '受限页面' : 'Restricted'].filter(Boolean).join(' · ');
   }
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k chars`;
-  return `${n} chars`;
+  const parts: string[] = [host];
+  if (page.contentType === 'video' && page.video) {
+    parts.push(isZh ? '视频' : 'Video');
+    if (page.video.durationSec) parts.push(formatTimestamp(page.video.durationSec));
+    parts.push(formatSubtitleState(page.video.subtitleSource, isZh));
+  } else if (page.contentType === 'discussion' && page.discussion) {
+    const d = page.discussion;
+    const count = hasPartialComments(d) ? `${d.commentCount}/${d.totalCommentCount}` : d.commentCount;
+    parts.push(isZh ? `讨论帖 ${count} 评` : `Thread, ${count} replies`);
+  }
+  if (page.charCount > 0) parts.push(formatChars(page.charCount, isZh));
+  if (page.images && page.images.length > 0) {
+    parts.push(isZh ? `${page.images.length} 图` : `${page.images.length} images`);
+  }
+  if (page.truncated && !(page.discussion && hasPartialComments(page.discussion))) {
+    parts.push(isZh ? '已截断' : 'Trimmed');
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+
+function describeExtract(page: PageContext, isZh: boolean): string {
+  const n = page.paragraphs.length;
+  if (page.contentType === 'video' && page.video) {
+    const captions =
+      page.video.subtitleSource !== 'description' && page.video.subtitleSource !== 'none';
+    if (captions) return isZh ? `视频字幕，${n} 段` : `Video captions, ${n} segments`;
+    return isZh ? `视频简介与信息，${n} 段` : `Video description, ${n} segments`;
+  }
+  if (page.contentType === 'discussion' && page.discussion) {
+    const d = page.discussion;
+    const partial = hasPartialComments(d);
+    const count = partial ? `${d.commentCount}/${d.totalCommentCount}` : `${d.commentCount}`;
+    const how =
+      d.coverageMode === 'full'
+        ? isZh
+          ? '，已读完整帖'
+          : ', full thread'
+        : d.coverageMode === 'sampled' && partial
+          ? isZh
+            ? '，含前排、高赞、当前位置与最新回复'
+            : ', sampled from top, liked, current and latest'
+          : '';
+    return isZh
+      ? `主帖 ${d.opParagraphCount} 段 · 评论 ${count} 条${how}`
+      : `Post ${d.opParagraphCount} · Replies ${count}${how}`;
+  }
+  return isZh ? `${n} 段` : `${n} paragraphs`;
 }
 
 function safeHostname(url: string): string {
@@ -111,6 +185,13 @@ function formatSavedTime(ts: number, isZh: boolean): string {
 
 export function ContextCard({
   page,
+  extraPages = [],
+  previewRequest = null,
+  usageRequest = 0,
+  usageRef,
+  activeProfile,
+  maxOutputTokens,
+  hideTitle = false,
   extracting,
   hasMessages,
   pendingTab,
@@ -123,6 +204,8 @@ export function ContextCard({
   onPreloadSettings,
   onReturnToCurrentPage,
   onOpenHistoryUrl,
+  onOpenSourceUrl,
+  onAddPendingTabToChat,
   onSwitchToPendingTab,
   onDismissPendingTab,
   onSeekVideo,
@@ -131,728 +214,523 @@ export function ContextCard({
   onCloseFloating,
 }: ContextCardProps) {
   const { isZh, t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
+  const [menu, setMenu] = useState<'main' | 'usage' | null>(null);
+  const [textOpen, setTextOpen] = useState(false);
+  const [previewSourceIdx, setPreviewSourceIdx] = useState(0);
+  const lastPreviewNonceRef = useRef(0);
+  const lastUsageRequestRef = useRef(usageRequest);
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setExpanded(false);
+    setTextOpen(false);
+    setMenu(null);
+    setPreviewSourceIdx(0);
   }, [page?.url, historyBanner?.url]);
-  const faviconSrc = useResolvedFavicon(page?.url, page?.favIconUrl);
-  const faviconKey = faviconSrc ? `${page?.url || ''}::${faviconSrc}` : '';
-  const showFavicon = Boolean(faviconSrc && faviconKey !== failedFaviconUrl);
 
-  const host = page?.url ? safeHostname(page.url) : '';
-  const estimatedTokens = page ? Math.round(page.charCount / 2.2) : 0;
-  const isVideo = page?.contentType === 'video' && Boolean(page.video);
-  const isDiscussion = page?.contentType === 'discussion' && Boolean(page.discussion);
-  const hasTranscript =
-    isVideo &&
-    page?.video?.subtitleSource !== 'description' &&
-    page?.video?.subtitleSource !== 'none';
-  const canExpand = Boolean(page && !page.restricted && page.paragraphs.length > 0);
+  useEffect(() => {
+    if (usageRequest === lastUsageRequestRef.current) return;
+    lastUsageRequestRef.current = usageRequest;
+    setMenu('usage');
+  }, [usageRequest]);
+
+  useEffect(() => {
+    if (!menu && !textOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setMenu(null);
+      setTextOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [menu, textOpen]);
+
+  const attachedTabIds = useMemo(() => new Set(extraPages.map((p) => p.tabId)), [extraPages]);
+  const attachedComparableUrls = useMemo(
+    () => new Set(extraPages.map((p) => normalizeComparableUrl(p.url))),
+    [extraPages],
+  );
+  const primaryComparableUrl = useMemo(
+    () => (page?.url ? normalizeComparableUrl(page.url) : ''),
+    [page?.url],
+  );
+  const activeSources = useMemo(
+    () => [page, ...extraPages].filter((p): p is PageContext => Boolean(p && !p.restricted)),
+    [page, extraPages],
+  );
+  const hasMultipleSources = activeSources.length > 1;
+
+  useEffect(() => {
+    if (previewSourceIdx >= activeSources.length && activeSources.length > 0) {
+      setPreviewSourceIdx(0);
+    }
+  }, [activeSources.length, previewSourceIdx]);
+
+  useEffect(() => {
+    if (!previewRequest || previewRequest.nonce === lastPreviewNonceRef.current) return;
+    lastPreviewNonceRef.current = previewRequest.nonce;
+    const target = activeSources[previewRequest.sourceIdx];
+    if (!target || target.paragraphs.length === 0) return;
+    setPreviewSourceIdx(previewRequest.sourceIdx);
+    setTextOpen(true);
+  }, [previewRequest, activeSources]);
+
+  const canAddPendingTab = useMemo(() => {
+    if (!pendingTab || !onAddPendingTabToChat || activeSources.length >= MAX_MULTI_TAB_PAGES) {
+      return false;
+    }
+    const norm = normalizeComparableUrl(pendingTab.url);
+    if (primaryComparableUrl && norm === primaryComparableUrl) return false;
+    return !attachedTabIds.has(pendingTab.tabId) && !attachedComparableUrls.has(norm);
+  }, [
+    pendingTab,
+    onAddPendingTabToChat,
+    activeSources.length,
+    primaryComparableUrl,
+    attachedTabIds,
+    attachedComparableUrls,
+  ]);
+
+  const previewTarget = activeSources[previewSourceIdx] ?? activeSources[0] ?? null;
+  const canOpenText = Boolean(previewTarget && previewTarget.paragraphs.length > 0);
+
+  const title = hasMultipleSources
+    ? t(`${activeSources.length} 个标签页`, `${activeSources.length} tabs`)
+    : page?.title || (page ? safeHostname(page.url) : t('没有打开的网页', 'No page open'));
+  const subtitle = historyBanner
+    ? [t('历史记录', 'History'), formatSavedTime(historyBanner.savedAt, isZh)]
+        .filter(Boolean)
+        .join(' · ')
+    : hasMultipleSources
+      ? [
+          t(`${safeHostname(activeSources[0].url)} 等`, `${safeHostname(activeSources[0].url)} and more`),
+          formatChars(
+            activeSources.reduce((total, p) => total + p.charCount, 0),
+            isZh,
+          ),
+        ].join(' · ')
+      : page
+        ? describePage(page, isZh)
+        : '';
+
+  const closeMenuAnd = (action: () => void) => () => {
+    setMenu(null);
+    action();
+  };
+
+  const usage = menu ? usageRef.current : null;
+  const videoIssue = page?.contentType === 'video' ? page.video?.issue : undefined;
 
   return (
-    <div className="shrink-0">
-      {/* Unified single top bar directly beneath Chrome's native side panel header */}
-      <div
-        className="border-b"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)',
-        }}
-      >
-        <div className="flex items-center gap-2 pl-5 pr-3 py-2.5">
+    <div className="ui-bar shrink-0">
+      <header className="ui-top">
+        {hideTitle && !extracting ? (
+          <div className="flex-1" />
+        ) : (
           <button
             type="button"
-            onClick={() => canExpand && setExpanded((v) => !v)}
-            disabled={!canExpand}
+            onClick={() => canOpenText && setTextOpen(true)}
+            disabled={!canOpenText}
             title={
-              page?.restricted
-                ? t(
-                    '浏览器受限页面，无法自动读取正文，可直接粘贴文本提问',
-                    'Restricted browser page — paste text directly to ask',
-                  )
+              hasMultipleSources
+                ? activeSources.map((s, i) => `${i + 1}. ${s.title || s.url}`).join('\n')
                 : page?.title
             }
-            className={`flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-[8px] px-1.5 py-1 -mx-1.5 transition-colors ${
-              canExpand ? 'cursor-pointer hover:bg-[var(--bg-subtle)]' : 'cursor-default'
-            }`}
+            className="flex-1 min-w-0 pr-1.5 text-left enabled:cursor-pointer rounded-[8px]"
           >
-            <span
-              className="w-6 h-6 rounded-[6px] flex items-center justify-center shrink-0 p-[2px]"
-              style={{ backgroundColor: 'var(--bg-subtle)' }}
-            >
-              {showFavicon && faviconSrc ? (
-                <img
-                  src={faviconSrc}
-                  alt=""
-                  className="w-full h-full object-contain"
-                  onError={() => setFailedFaviconUrl(faviconKey)}
-                />
-              ) : (
-                <Globe
-                  strokeWidth={1.8}
-                  className="w-4 h-4 shrink-0"
-                  style={{ color: 'var(--text-muted)' }}
-                />
-              )}
-            </span>
-
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1">
-                <span
-                  className="text-[13px] font-medium truncate leading-snug"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {extracting
-                    ? isVideo
-                      ? t('正在提取视频字幕...', 'Extracting video transcript...')
-                      : t('正在提取页面内容...', 'Extracting content...')
-                    : page?.title || t('未绑定网页', 'No active page')}
+            {extracting ? (
+              <span className="flex items-center gap-2">
+                <FeatherMark live />
+                <span className="truncate font-medium">
+                  {page?.contentType === 'video'
+                    ? t('正在读取视频字幕', 'Reading captions')
+                    : t('正在读取网页', 'Reading the page')}
                 </span>
-                {canExpand && (
-                  <m.span
-                    animate={{ rotate: expanded ? 180 : 0 }}
-                    transition={{ duration: 0.16, ease: EASE_FUNCTIONAL }}
-                    className="shrink-0"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    <ChevronDown strokeWidth={1.85} className="w-3.5 h-3.5" />
-                  </m.span>
-                )}
-              </div>
+              </span>
+            ) : (
+              <>
+                <span className="block truncate font-semibold leading-[1.4]">{title}</span>
+                {subtitle && <span className="ui-sub block truncate font-mono-tabular">{subtitle}</span>}
+              </>
+            )}
+          </button>
+        )}
 
-              <div
-                className="flex items-center gap-1.5 text-[11px] font-mono-tabular leading-tight mt-[1px] overflow-hidden whitespace-nowrap"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {host && <span className="truncate max-w-[110px]">{host}</span>}
-                {isVideo && page?.video ? (
-                  <>
-                    {page.video.durationSec ? (
-                      <>
-                        <span>·</span>
-                        <span>{formatTimestamp(page.video.durationSec)}</span>
-                      </>
-                    ) : null}
-                    <span>·</span>
-                    <span
-                      className="inline-flex items-center gap-0.5 px-1.5 py-[0.5px] rounded text-[10px] font-medium shrink-0"
-                      style={{
-                        backgroundColor: hasTranscript ? 'var(--seek-bg)' : 'var(--bg-subtle)',
-                        color: hasTranscript ? 'var(--seek-fg)' : 'var(--text-secondary)',
-                      }}
-                    >
-                      {formatSubtitleBadge(page.video.subtitleSource, isZh)}
-                    </span>
-                    {page.charCount > 0 && (
-                      <>
-                        <span>·</span>
-                        <span>{formatCharCount(page.charCount, isZh)}</span>
-                      </>
-                    )}
-                    {page.images && page.images.length > 0 && (
-                      <>
-                        <span>·</span>
-                        <span>
-                          {isZh ? `${page.images.length} 图` : `${page.images.length} imgs`}
-                        </span>
-                      </>
-                    )}
-                    {page.truncated && (
-                      <span
-                        className="px-1 py-[0.5px] rounded text-[10px]"
-                        style={{
-                          backgroundColor: 'var(--bg-subtle)',
-                          color: 'var(--text-secondary)',
-                        }}
-                      >
-                        {t('已截断', 'Trimmed')}
-                      </span>
-                    )}
-                  </>
-                ) : isDiscussion && page?.discussion ? (
-                  <>
-                    <span>·</span>
-                    {(() => {
-                      const { commentCount, totalCommentCount, coverageMode } = page.discussion;
-                      const showRatio =
-                        coverageMode !== 'full' &&
-                        typeof totalCommentCount === 'number' &&
-                        totalCommentCount > commentCount;
-                      const badgeTitle =
-                        coverageMode === 'full'
-                          ? t(
-                              `已完整读取全帖所有楼层（有效评论 ${commentCount} 条）`,
-                              `All thread posts scanned (${commentCount} replies)`,
-                            )
-                          : coverageMode === 'sampled' && showRatio
-                            ? t(
-                                `原帖约 ${totalCommentCount} 条回复，已智能采样 ${commentCount} 条（含前排、热门高赞、当前位置与最新回复）`,
-                                `Smartly sampled ${commentCount} of ~${totalCommentCount} replies (head, top replies, current spot & latest)`,
-                              )
-                            : showRatio
-                              ? t(
-                                  `原帖约 ${totalCommentCount} 条回复，当前已提取 ${commentCount} 条`,
-                                  `Extracted ${commentCount} of ~${totalCommentCount} replies`,
-                                )
-                              : undefined;
-                      return (
-                        <span
-                          title={badgeTitle}
-                          className="inline-flex items-center px-1.5 py-[0.5px] rounded text-[10px] font-medium shrink-0"
-                          style={{
-                            backgroundColor: 'var(--cite-bg)',
-                            color: 'var(--cite-fg)',
-                          }}
-                        >
-                          {showRatio
-                            ? isZh
-                              ? `讨论帖 · ${commentCount}/${totalCommentCount} 评`
-                              : `Thread · ${commentCount}/${totalCommentCount}`
-                            : isZh
-                              ? `讨论帖 · ${commentCount} 评`
-                              : `Thread · ${commentCount} replies`}
-                        </span>
-                      );
-                    })()}
-                    {page.charCount > 0 && (
-                      <>
-                        <span>·</span>
-                        <span>{formatCharCount(page.charCount, isZh)}</span>
-                      </>
-                    )}
-                    {page.images && page.images.length > 0 && (
-                      <>
-                        <span>·</span>
-                        <span>
-                          {isZh ? `${page.images.length} 图` : `${page.images.length} imgs`}
-                        </span>
-                      </>
-                    )}
-                    {page.truncated &&
-                      !(
-                        page.discussion.coverageMode !== 'full' &&
-                        typeof page.discussion.totalCommentCount === 'number' &&
-                        page.discussion.totalCommentCount > page.discussion.commentCount
-                      ) && (
-                        <span
-                          className="px-1 py-[0.5px] rounded text-[10px]"
-                          style={{
-                            backgroundColor: 'var(--bg-subtle)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          {t('已截断', 'Trimmed')}
-                        </span>
-                      )}
-                  </>
-                ) : (
-                  page &&
-                  !page.restricted &&
-                  (page.charCount > 0 || (page.images && page.images.length > 0)) && (
-                    <>
-                      {page.charCount > 0 && (
-                        <>
-                          <span>·</span>
-                          <span>{formatCharCount(page.charCount, isZh)}</span>
-                          <span>·</span>
-                          <span>
-                            {isZh ? `${page.paragraphs.length} 段` : `${page.paragraphs.length} ¶`}
-                          </span>
-                        </>
-                      )}
-                      {page.images && page.images.length > 0 && (
-                        <>
-                          <span>·</span>
-                          <span>
-                            {isZh ? `${page.images.length} 图` : `${page.images.length} imgs`}
-                          </span>
-                        </>
-                      )}
-                      {page.truncated && (
-                        <span
-                          className="px-1 py-[0.5px] rounded text-[10px]"
-                          style={{
-                            backgroundColor: 'var(--bg-subtle)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          {t('已截断', 'Trimmed')}
-                        </span>
-                      )}
-                    </>
-                  )
-                )}
-                {page?.restricted && hasMessages && (
-                  <>
-                    <span>·</span>
-                    <span
-                      className="inline-flex items-center gap-1 px-1.5 py-[0.5px] rounded text-[10px] font-medium shrink-0"
-                      style={{
-                        backgroundColor: 'var(--warning-soft)',
-                        color: 'var(--warning)',
-                      }}
-                    >
-                      <Lock strokeWidth={1.85} className="w-2.5 h-2.5 shrink-0" />
-                      <span>{t('受限页面', 'Restricted')}</span>
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
+        <button
+          type="button"
+          onClick={onOpenHistory}
+          onPointerEnter={onPreloadHistory}
+          onFocus={onPreloadHistory}
+          title={t('历史', 'History')}
+          aria-label={t('历史', 'History')}
+          className="ui-ib fm-pressable"
+        >
+          <History strokeWidth={1.6} className="w-[18px] h-[18px]" />
+        </button>
+
+        <div ref={menuRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setMenu((v) => (v ? null : 'main'))}
+            onPointerEnter={onPreloadSettings}
+            onFocus={onPreloadSettings}
+            title={t('更多', 'More')}
+            aria-label={t('更多', 'More')}
+            aria-haspopup="menu"
+            aria-expanded={menu !== null}
+            className="ui-ib fm-pressable"
+          >
+            <Ellipsis strokeWidth={1.6} className="w-[18px] h-[18px]" />
           </button>
 
-          {/* Right-side utility actions */}
-          <div className="flex items-center gap-1 shrink-0">
-            {!historyBanner && (
-              <button
-                type="button"
-                onClick={onRefresh}
-                disabled={extracting}
-                title={t('重新提取当前网页正文', 'Re-extract page content')}
-                aria-label={t('重新提取当前网页正文', 'Re-extract page content')}
-                className={`fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] cursor-pointer disabled:opacity-65 transition-colors ${
-                  extracting
-                    ? 'text-[var(--seek-fg)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                }`}
+          <AnimatePresence>
+            {menu && (
+              <m.div
+                key="top-menu"
+                variants={POPOVER_VARIANTS}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="ui-pop absolute right-0 top-full mt-1 z-40 origin-top-right w-[264px] max-w-[calc(100vw-20px)] max-h-[calc(100vh-72px)] overflow-y-auto p-1.5"
               >
-                <RefreshCw
-                  strokeWidth={1.8}
-                  className={`w-[18px] h-[18px] ${extracting ? 'animate-spin' : ''}`}
-                />
-              </button>
-            )}
-
-            {hasMessages && (
-              <button
-                type="button"
-                onClick={onClearChat}
-                title={
-                  historyBanner
-                    ? t('删除此历史记录', 'Delete this history record')
-                    : t('清空并开始新对话', 'Clear & start new chat')
-                }
-                aria-label={
-                  historyBanner
-                    ? t('删除此历史记录', 'Delete this history record')
-                    : t('清空并开始新对话', 'Clear & start new chat')
-                }
-                className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] text-[var(--text-secondary)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer transition-colors"
-              >
-                <Trash2 strokeWidth={1.8} className="w-[18px] h-[18px]" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={onOpenHistory}
-              onPointerEnter={onPreloadHistory}
-              onFocus={onPreloadHistory}
-              title={t('历史总结与对话记录', 'History & saved chats')}
-              aria-label={t('历史记录', 'History')}
-              className={`fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] cursor-pointer transition-colors ${
-                historyBanner
-                  ? 'bg-[var(--cite-bg)] text-[var(--cite-fg)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <History strokeWidth={1.8} className="w-[18px] h-[18px]" />
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              onPointerEnter={onPreloadSettings}
-              onFocus={onPreloadSettings}
-              title={t('模型与参数设置', 'Models & settings')}
-              aria-label={t('模型与参数设置', 'Models & settings')}
-              className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-            >
-              <Settings strokeWidth={1.8} className="w-[18px] h-[18px]" />
-            </button>
-
-            {onToggleFloatingExpanded && (
-              <button
-                type="button"
-                onClick={onToggleFloatingExpanded}
-                title={
-                  floatingExpanded
-                    ? t('还原窗口大小', 'Restore window size')
-                    : t('扩大窗口', 'Expand window')
-                }
-                aria-label={
-                  floatingExpanded
-                    ? t('还原窗口大小', 'Restore window size')
-                    : t('扩大窗口', 'Expand window')
-                }
-                className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                {floatingExpanded ? (
-                  <Minimize2 strokeWidth={1.8} className="w-[17px] h-[17px]" />
+                {menu === 'usage' && usage ? (
+                  <ContextUsagePanel
+                    usage={usage}
+                    profile={activeProfile}
+                    maxOutputTokens={maxOutputTokens}
+                    onBack={() => setMenu('main')}
+                  />
                 ) : (
-                  <Maximize2 strokeWidth={1.8} className="w-[17px] h-[17px]" />
-                )}
-              </button>
-            )}
-
-            {onCloseFloating && (
-              <button
-                type="button"
-                onClick={onCloseFloating}
-                title={t('关闭悬浮窗 (Esc)', 'Close floating window (Esc)')}
-                aria-label={t('关闭悬浮窗', 'Close floating window')}
-                className="fm-pressable inline-flex items-center justify-center w-8 h-8 rounded-[8px] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <X strokeWidth={1.85} className="w-[18px] h-[18px]" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        <AnimatePresence initial={false}>
-          {expanded && canExpand && page && (
-            <m.div
-              key="context-preview"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{
-                height: 'auto',
-                opacity: 1,
-                transition: {
-                  height: { duration: 0.22, ease: EASE_FUNCTIONAL },
-                  opacity: { duration: 0.16, delay: 0.04 },
-                },
-              }}
-              exit={{
-                height: 0,
-                opacity: 0,
-                transition: {
-                  opacity: { duration: 0.1 },
-                  height: { duration: 0.18, delay: 0.04, ease: EASE_FUNCTIONAL },
-                },
-              }}
-              className="overflow-hidden border-t"
-              style={{ borderColor: 'var(--border-subtle)' }}
-            >
-              <div
-                className="p-2.5 space-y-2 max-h-48 overflow-y-auto text-[11.5px]"
-                style={{ backgroundColor: 'var(--bg-subtle)' }}
-              >
-                <div
-                  className="flex items-center justify-between font-mono-tabular text-[11px]"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    {isVideo ? (
-                      <Subtitles strokeWidth={1.85} className="w-3.5 h-3.5" />
-                    ) : (
-                      <FileText strokeWidth={1.85} className="w-3.5 h-3.5" />
+                  <>
+                    {!historyBanner && (
+                      <button
+                        type="button"
+                        className="ui-mi"
+                        disabled={extracting}
+                        onClick={closeMenuAnd(onRefresh)}
+                      >
+                        <RefreshCw strokeWidth={1.6} className="w-[18px] h-[18px]" />
+                        <span className="flex-1">{t('重新读取网页', 'Read page again')}</span>
+                      </button>
                     )}
-                    {isVideo
-                      ? hasTranscript
-                        ? isZh
-                          ? `已提取视频字幕 (${page.paragraphs.length})`
-                          : `Extracted transcript (${page.paragraphs.length})`
-                        : isZh
-                          ? `视频简介与元信息 (${page.paragraphs.length})`
-                          : `Video description & metadata (${page.paragraphs.length})`
-                      : isDiscussion && page?.discussion
-                        ? (() => {
-                            const { opParagraphCount, commentCount, totalCommentCount, coverageMode } =
-                              page.discussion;
-                            const hasRatio =
-                              coverageMode !== 'full' &&
-                              typeof totalCommentCount === 'number' &&
-                              totalCommentCount > commentCount;
-                            if (isZh) {
-                              if (coverageMode === 'full') {
-                                return `主帖 ${opParagraphCount} 段 · 评论 ${commentCount} 条（全帖已覆盖）`;
-                              }
-                              if (coverageMode === 'sampled' && hasRatio) {
-                                return `主帖 ${opParagraphCount} 段 · 评论 ${commentCount}/${totalCommentCount} 条（智能采样）`;
-                              }
-                              if (hasRatio) {
-                                return `主帖 ${opParagraphCount} 段 · 评论 ${commentCount}/${totalCommentCount} 条`;
-                              }
-                              return `主帖 ${opParagraphCount} 段 · 评论 ${commentCount} 条`;
-                            }
-                            const suffix =
-                              coverageMode === 'full'
-                                ? ' · full'
-                                : coverageMode === 'sampled' && hasRatio
-                                  ? `/${totalCommentCount} · sampled`
-                                  : hasRatio
-                                    ? `/${totalCommentCount}`
-                                    : '';
-                            return `Post (${opParagraphCount}) · Replies (${commentCount}${suffix})`;
-                          })()
-                        : isZh
-                          ? `已提取正文切片 (${page.paragraphs.length})`
-                          : `Extracted paragraphs (${page.paragraphs.length})`}
-                  </span>
-                  <span>
-                    {isZh
-                      ? `约 ${estimatedTokens.toLocaleString()} tok`
-                      : `~${estimatedTokens.toLocaleString()} tok`}
-                  </span>
-                </div>
-                <div className="space-y-1.5">
-                  {page.paragraphs.slice(0, 8).map((p) => (
-                    <div
-                      key={p.index}
-                      className="rounded-[7px] px-2 py-1.5 border leading-relaxed"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border-subtle)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      {typeof p.startTime === 'number' && onSeekVideo ? (
+                    {canOpenText && previewTarget && (
+                      <button
+                        type="button"
+                        className="ui-mi"
+                        onClick={closeMenuAnd(() => setTextOpen(true))}
+                      >
+                        <AlignLeft strokeWidth={1.6} className="w-[18px] h-[18px]" />
+                        <span className="flex-1">{t('查看提取的正文', 'View extracted text')}</span>
+                        <span className="ui-sub font-mono-tabular">
+                          {t(`${previewTarget.paragraphs.length} 段`, `${previewTarget.paragraphs.length} ¶`)}
+                        </span>
+                      </button>
+                    )}
+                    {usage && (
+                      <>
+                        {(!historyBanner || canOpenText) && <div className="ui-sep" />}
                         <button
                           type="button"
-                          onClick={() => onSeekVideo(p.startTime!)}
-                          title={
-                            isZh
-                              ? `跳转视频至 ${formatTimestamp(p.startTime)}`
-                              : `Seek video to ${formatTimestamp(p.startTime)}`
-                          }
-                          className="fm-pressable zephyr-seek-pill inline-flex items-center gap-[3px] px-[5px] py-[0.5px] rounded-[5px] font-mono-tabular text-[10px] font-semibold mr-1.5 align-baseline cursor-pointer"
+                          className="ui-mi !block !py-2.5"
+                          onClick={() => setMenu('usage')}
                         >
-                          <Play strokeWidth={2.2} className="w-[8px] h-[8px] fill-current shrink-0" />
-                          <span>{formatTimestamp(p.startTime)}</span>
-                        </button>
-                      ) : (
-                        <>
-                          <span
-                            className="zephyr-cite-pill inline-flex items-center px-[4.5px] py-[0.5px] rounded-[4px] font-mono-tabular text-[10px] font-semibold mr-1.5"
-                          >
-                            {p.index}
-                          </span>
-                          {p.role === 'comment' && (
-                            <span
-                              className="inline-flex items-center px-1 py-[0.5px] rounded text-[9.5px] font-medium mr-1"
-                              style={{
-                                backgroundColor: 'var(--bg-subtle)',
-                                color: 'var(--text-muted)',
-                              }}
-                            >
-                              {p.author ? `@${p.author}` : t('评论', 'Reply')}
+                          <span className="flex items-center gap-1 mb-2">
+                            <span className="flex-1">{t('上下文', 'Context')}</span>
+                            <span className="ui-sub font-mono-tabular">
+                              {formatCompactTokens(usage.usedTokens)} /{' '}
+                              {formatWindowLabel(usage.contextWindow)}
                             </span>
-                          )}
-                        </>
-                      )}
-                      <span className="line-clamp-2">{p.text}</span>
-                    </div>
-                  ))}
-                  {page.paragraphs.length > 8 && (
-                    <div
-                      className="text-center text-[11px] py-0.5"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {isZh
-                        ? `其余 ${page.paragraphs.length - 8} 段已同步至上下文`
-                        : `${page.paragraphs.length - 8} more segments synced to context`}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </m.div>
-          )}
-        </AnimatePresence>
-      </div>
+                            <ChevronRight
+                              strokeWidth={1.6}
+                              className="w-4 h-4 -mr-1"
+                              style={{ color: 'var(--text-muted)' }}
+                            />
+                          </span>
+                          <UsageBar usage={usage} />
+                        </button>
+                      </>
+                    )}
+                    <div className="ui-sep" />
+                    <button type="button" className="ui-mi" onClick={closeMenuAnd(onOpenSettings)}>
+                      <Settings strokeWidth={1.6} className="w-[18px] h-[18px]" />
+                      <span className="flex-1">{t('设置', 'Settings')}</span>
+                    </button>
+                    {hasMessages && (
+                      <button
+                        type="button"
+                        className="ui-mi ui-mi-danger"
+                        onClick={closeMenuAnd(onClearChat)}
+                      >
+                        <Trash2 strokeWidth={1.6} className="w-[18px] h-[18px]" />
+                        <span className="flex-1">
+                          {historyBanner
+                            ? t('删除此历史记录', 'Delete this record')
+                            : t('清空这段对话', 'Clear this chat')}
+                        </span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </m.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {onToggleFloatingExpanded && (
+          <button
+            type="button"
+            onClick={onToggleFloatingExpanded}
+            title={floatingExpanded ? t('还原窗口', 'Restore window') : t('扩大窗口', 'Expand window')}
+            aria-label={
+              floatingExpanded ? t('还原窗口', 'Restore window') : t('扩大窗口', 'Expand window')
+            }
+            className="ui-ib fm-pressable"
+          >
+            {floatingExpanded ? (
+              <Minimize2 strokeWidth={1.6} className="w-[17px] h-[17px]" />
+            ) : (
+              <Maximize2 strokeWidth={1.6} className="w-[17px] h-[17px]" />
+            )}
+          </button>
+        )}
+        {onCloseFloating && (
+          <button
+            type="button"
+            onClick={onCloseFloating}
+            title={t('关闭 (Esc)', 'Close (Esc)')}
+            aria-label={t('关闭悬浮窗', 'Close floating window')}
+            className="ui-ib fm-pressable"
+          >
+            <X strokeWidth={1.6} className="w-[19px] h-[19px]" />
+          </button>
+        )}
+      </header>
 
       {/* Video subtitle fallback notice (e.g. Bilibili not logged in or no captions) */}
-      {isVideo && page?.video?.issue && (
-        <div className="px-3 pt-2">
-          <div
-            className="flex items-start gap-2 px-2.5 py-1.5 rounded-[9px] border text-[11.5px] leading-snug"
-            style={{
-              backgroundColor: 'var(--bg-subtle)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <Info strokeWidth={1.85} className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--text-muted)' }} />
+      {videoIssue && (
+        <div className="px-3 pb-2.5">
+          <div className="ui-note">
             <span className="flex-1">
-              {page.video.issue === 'login_required'
+              {videoIssue === 'login_required'
                 ? t(
-                    '当前未登录 B 站，无法读取 AI 字幕。登录后点击右上角刷新即可获取完整字幕。',
-                    'Sign in to Bilibili to access AI captions, then click refresh above.',
+                    '没有登录 B 站，读不到 AI 字幕。登录后重新读取即可。',
+                    'Sign in to Bilibili to get AI captions, then read the page again.',
                   )
-                : page.video.issue === 'fetch_failed'
+                : videoIssue === 'fetch_failed'
                   ? t(
-                      '暂未能拉取该视频字幕，可点击右上角刷新重试（或在页面展开原生字幕面板后刷新）。',
-                      'Could not load captions yet — retry via refresh, or open the native transcript panel and refresh.',
+                      '没能读到这个视频的字幕。可以先展开页面自带的字幕面板，再重新读取。',
+                      'Captions did not load. Try opening the native transcript panel, then read again.',
                     )
                   : t(
-                      '该视频暂无可用字幕，当前仅提取到标题与简介信息。',
-                      'No captions available for this video — showing title & description only.',
+                      '这个视频没有字幕，只读到了标题和简介。',
+                      'This video has no captions; only the title and description were read.',
                     )}
             </span>
+            {videoIssue !== 'no_subtitles' && !historyBanner && (
+              <button type="button" className="ui-link" disabled={extracting} onClick={onRefresh}>
+                {t('重新读取', 'Read again')}
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {/* History viewing banner: distinguishes archived records from the live active browser tab */}
+      {historyBanner && (
+        <div className="px-3 pb-2.5">
+          <div className="ui-note flex-wrap !gap-y-1">
+            <span className="flex-1 min-w-[100px]">
+              {historyBanner.contextStripped
+                ? t(
+                    '历史对话，原文已清理，仍可追问',
+                    'Saved chat without the page text; you can still ask',
+                  )
+                : t('正在看历史对话', 'Viewing a saved chat')}
+            </span>
+            {onOpenHistoryUrl && (
+              <button
+                type="button"
+                onClick={onOpenHistoryUrl}
+                className="ui-link"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {t('打开原网页', 'Open page')}
+              </button>
+            )}
+            {onReturnToCurrentPage && (
+              <button type="button" onClick={onReturnToCurrentPage} className="ui-link">
+                {t('回到当前页', 'Current page')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Shown when the user switches browser tabs while chatting */}
       <AnimatePresence>
-        {historyBanner && (
+        {!historyBanner && pendingTab && (
           <m.div
-            key={`history-banner-${historyBanner.url}`}
-            initial={{ opacity: 0, y: -6, height: 0 }}
+            key={pendingTab.url}
+            initial={{ opacity: 0, height: 0 }}
             animate={{
               opacity: 1,
-              y: 0,
               height: 'auto',
-              transition: SPRING_SNAPPY,
+              transition: { duration: 0.2, ease: EASE_FUNCTIONAL },
             }}
-            exit={{
-              opacity: 0,
-              y: -4,
-              height: 0,
-              transition: { duration: 0.16, ease: EASE_FUNCTIONAL },
-            }}
-            className="overflow-hidden px-3 pt-2"
+            exit={{ opacity: 0, height: 0, transition: { duration: 0.16, ease: EASE_FUNCTIONAL } }}
+            className="overflow-hidden"
           >
-            <div
-              className="rounded-[9px] border px-2.5 py-1.5 space-y-1 text-[11.5px]"
-              style={{
-                backgroundColor: 'var(--bg-subtle)',
-                borderColor: 'var(--border-strong)',
-              }}
-            >
-              <div className="flex items-center gap-2">
-                <span
-                  className="inline-flex items-center gap-1.5 min-w-0 flex-1 font-medium"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  <History
-                    strokeWidth={1.9}
-                    className="w-3.5 h-3.5 shrink-0"
-                    style={{ color: 'var(--text-secondary)' }}
-                  />
-                  <span className="truncate">
-                    {t('历史记录', 'History')}
-                    {historyBanner.savedAt ? (
-                      <span
-                        className="font-mono-tabular font-normal ml-1.5 text-[11px]"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        · {formatSavedTime(historyBanner.savedAt, isZh)}
-                      </span>
-                    ) : null}
-                  </span>
+            <div className="px-3 pb-2.5">
+              <div className="ui-note !pr-2">
+                <span className="truncate flex-1" title={pendingTab.title}>
+                  {pendingTab.title || safeHostname(pendingTab.url)}
                 </span>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  {onOpenHistoryUrl && (
-                    <button
-                      type="button"
-                      onClick={onOpenHistoryUrl}
-                      className="fm-pressable inline-flex items-center gap-1 px-2 py-1 rounded-[7px] border text-[11px] font-medium cursor-pointer hover:bg-[var(--bg-surface)]"
-                      style={{
-                        borderColor: 'var(--border-strong)',
-                        color: 'var(--text-primary)',
-                      }}
-                      title={t('在浏览器中打开原网页', 'Open original webpage')}
-                    >
-                      <ExternalLink strokeWidth={1.9} className="w-3 h-3" />
-                      <span>{t('打开原网页', 'Open page')}</span>
-                    </button>
-                  )}
-                  {onReturnToCurrentPage && (
-                    <button
-                      type="button"
-                      onClick={onReturnToCurrentPage}
-                      className="fm-pressable inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium cursor-pointer hover:opacity-90"
-                      style={{
-                        backgroundColor: 'var(--btn-primary-bg)',
-                        color: 'var(--btn-primary-fg)',
-                      }}
-                    >
-                      <CornerUpLeft strokeWidth={2} className="w-3 h-3" />
-                      <span>{t('返回当前页', 'Current tab')}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {historyBanner.contextStripped && (
-                <div
-                  className="text-[11px] leading-snug"
-                  style={{ color: 'var(--text-muted)' }}
+                {canAddPendingTab && (
+                  <button
+                    type="button"
+                    onClick={onAddPendingTabToChat}
+                    className="ui-link"
+                    style={{ color: 'var(--text-muted)' }}
+                    title={t('和当前网页一起问', 'Ask about both pages together')}
+                  >
+                    {t('加入对话', 'Add')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onSwitchToPendingTab(!pendingTab.hasSavedHistory)}
+                  className="ui-link"
                 >
-                  {t(
-                    '此记录已归档仅保留对话，可直接追问；打开原网页可重新载入正文。',
-                    'Archived with chat only — you can still ask follow-ups, or open the page to reload full text.',
-                  )}
-                </div>
-              )}
+                  {pendingTab.hasSavedHistory
+                    ? t('查看对话', 'Open chat')
+                    : t('总结它', 'Summarize')}
+                </button>
+                <button
+                  type="button"
+                  onClick={onDismissPendingTab}
+                  className="ui-ib ui-ib-xs"
+                  title={t('留在当前对话', 'Stay in this chat')}
+                  aria-label={t('留在当前对话', 'Stay in this chat')}
+                >
+                  <X strokeWidth={1.6} className="w-[15px] h-[15px]" />
+                </button>
+              </div>
             </div>
           </m.div>
         )}
       </AnimatePresence>
 
-      {/* Non-intrusive banner when user switches browser tabs while chatting */}
+      {/* Extracted text, covering the whole panel */}
       <AnimatePresence>
-        {!historyBanner && pendingTab && (
+        {textOpen && previewTarget && (
           <m.div
-            key={pendingTab.url}
-            initial={{ opacity: 0, y: -6, height: 0 }}
-            animate={{
-              opacity: 1,
-              y: 0,
-              height: 'auto',
-              transition: SPRING_SNAPPY,
-            }}
-            exit={{
-              opacity: 0,
-              y: -4,
-              height: 0,
-              transition: { duration: 0.16, ease: EASE_FUNCTIONAL },
-            }}
-            className="overflow-hidden px-3 pt-2"
+            key="extracted-text"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0, transition: { duration: 0.2, ease: EASE_FUNCTIONAL } }}
+            exit={{ opacity: 0, y: 8, transition: { duration: 0.14, ease: EASE_FUNCTIONAL } }}
+            role="dialog"
+            aria-label={t('提取的正文', 'Extracted text')}
+            className="absolute inset-0 z-30 flex flex-col"
+            style={{ backgroundColor: 'var(--bg-canvas)' }}
           >
-            <div
-              className="flex items-center gap-2 px-2.5 py-1.5 rounded-[9px] border text-[12px]"
-              style={{
-                backgroundColor: 'var(--bg-subtle)',
-                borderColor: 'var(--border-strong)',
-              }}
-            >
-              <span
-                className="truncate flex-1"
-                style={{ color: 'var(--text-primary)' }}
-                title={pendingTab.title}
-              >
-                {t('新页面：', 'New page: ')}
-                {pendingTab.title || safeHostname(pendingTab.url)}
-              </span>
+            <header className="ui-top !pl-2.5">
               <button
                 type="button"
-                onClick={() => onSwitchToPendingTab(!pendingTab.hasSavedHistory)}
-                className="fm-pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] text-[11.5px] font-medium shrink-0 cursor-pointer hover:opacity-90"
-                style={{
-                  backgroundColor: 'var(--btn-primary-bg)',
-                  color: 'var(--btn-primary-fg)',
-                }}
+                onClick={() => setTextOpen(false)}
+                title={t('返回', 'Back')}
+                aria-label={t('返回', 'Back')}
+                className="ui-ib fm-pressable"
               >
-                {pendingTab.hasSavedHistory
-                  ? t('查看历史', 'Load chat')
-                  : t('切换总结', 'Switch')}
-                <ArrowRight strokeWidth={2} className="w-3.5 h-3.5" />
+                <ChevronLeft strokeWidth={1.6} className="w-5 h-5" />
               </button>
-              <button
-                type="button"
-                onClick={onDismissPendingTab}
-                className="p-1 rounded-[6px] hover:bg-[var(--bg-hover)] shrink-0 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-                title={t('继续留在当前对话', 'Stay in current chat')}
-              >
-                <X strokeWidth={1.85} className="w-4 h-4" />
-              </button>
+              <div className="flex-1 min-w-0 px-1.5">
+                <div className="truncate font-semibold leading-[1.4]">
+                  {t('提取的正文', 'Extracted text')}
+                </div>
+                <div className="ui-sub truncate" title={describeExtract(previewTarget, isZh)}>
+                  {describeExtract(previewTarget, isZh)}
+                </div>
+              </div>
+              {historyBanner && onOpenSourceUrl && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSourceUrl(previewTarget.url)}
+                  title={t('打开原网页', 'Open page')}
+                  aria-label={t('打开原网页', 'Open page')}
+                  className="ui-ib fm-pressable"
+                >
+                  <ExternalLink strokeWidth={1.6} className="w-[17px] h-[17px]" />
+                </button>
+              )}
+            </header>
+
+            {hasMultipleSources && (
+              <div className="ui-bar flex gap-1.5 px-5 pb-2.5 overflow-x-auto no-scrollbar shrink-0">
+                {activeSources.map((src, idx) => (
+                  <button
+                    key={`${src.tabId}-${src.url}-${idx}`}
+                    type="button"
+                    aria-pressed={previewSourceIdx === idx}
+                    onClick={() => setPreviewSourceIdx(idx)}
+                    title={src.title || src.url}
+                    className="ui-btn ui-btn-sm !justify-start max-w-[160px] shrink-0 aria-pressed:bg-[var(--acs)] aria-pressed:text-[var(--ac)]"
+                  >
+                    <Favicon url={src.url} favIconUrl={src.favIconUrl} className="w-4 h-4" />
+                    <span className="truncate">{src.title || safeHostname(src.url)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex-1 min-h-0 overflow-y-auto px-5 pt-2 pb-6">
+              <div className="ui-col">
+                {previewTarget.paragraphs.map((p) => {
+                  const canSeek =
+                    typeof p.startTime === 'number' &&
+                    onSeekVideo &&
+                    previewTarget.tabId === page?.tabId;
+                  return (
+                    <div
+                      key={p.index}
+                      className="flex gap-3 py-2.5 leading-[1.7]"
+                      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 48px' }}
+                    >
+                      {canSeek ? (
+                        <button
+                          type="button"
+                          onClick={() => onSeekVideo(p.startTime!)}
+                          title={t('从这里播放', 'Play from here')}
+                          className="ui-link self-start !text-[12px] leading-[24px] font-mono-tabular"
+                        >
+                          {formatTimestamp(p.startTime!)}
+                        </button>
+                      ) : (
+                        <span
+                          className="shrink-0 min-w-[18px] text-[12px] leading-[24px] font-semibold font-mono-tabular"
+                          style={{ color: 'var(--ac)' }}
+                        >
+                          {hasMultipleSources ? `${previewSourceIdx + 1}-${p.index}` : p.index}
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1 break-words">
+                        {p.role === 'comment' && (
+                          <div className="ui-sub">
+                            {p.author ? `@${p.author}` : t('评论', 'Reply')}
+                          </div>
+                        )}
+                        {p.text}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </m.div>
         )}
