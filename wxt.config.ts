@@ -39,7 +39,7 @@ export default defineConfig({
       short_name: 'Cirrel',
       default_locale: 'en',
       description: '__MSG_extDescription__',
-      version: '0.2.3',
+      version: '0.2.4',
       permissions: isFirefoxTarget
         ? ['activeTab', 'scripting', 'storage', 'tabs']
         : ['sidePanel', 'activeTab', 'scripting', 'storage', 'tabs', 'favicon'],

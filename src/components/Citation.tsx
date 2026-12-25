@@ -51,6 +51,7 @@ export function Citation({ index, para, sourceIndex, sourceTitle, onCiteClick }:
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const [copied, setCopied] = useState(false);
   const buttonRef = useRef<HTMLSpanElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<number | undefined>(undefined);
 
   const time = typeof para?.startTime === 'number' ? formatTimestamp(para.startTime) : null;
@@ -71,7 +72,11 @@ export function Citation({ index, para, sourceIndex, sourceTitle, onCiteClick }:
 
   useEffect(() => {
     if (!anchor) return;
-    const close = () => setAnchor(null);
+    const close = (e: Event) => {
+      // Long paragraphs scroll inside the popover
+      if (e.target instanceof Node && popoverRef.current?.contains(e.target)) return;
+      setAnchor(null);
+    };
     window.addEventListener('scroll', close, true);
     window.addEventListener('resize', close);
     return () => {
@@ -115,6 +120,7 @@ export function Citation({ index, para, sourceIndex, sourceTitle, onCiteClick }:
         para &&
         createPortal(
           <div
+            ref={popoverRef}
             role="tooltip"
             onClick={(e) => e.stopPropagation()}
             onPointerEnter={() => window.clearTimeout(timerRef.current)}

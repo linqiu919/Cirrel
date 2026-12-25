@@ -384,9 +384,10 @@ export function validateWidget(raw: unknown): IUIWidget | null {
       : null;
 
   if (type === 'table' && rawColumns && Array.isArray(obj.rows)) {
-    const columns = rawColumns
-      .map((c) => (typeof c === 'string' || typeof c === 'number' ? String(c).trim() : ''))
-      .filter(Boolean);
+    // The header above the row names is often blank; dropping it would shift every column
+    const columns = rawColumns.map((c) =>
+      typeof c === 'string' || typeof c === 'number' ? String(c).trim() : '',
+    );
     const rows = obj.rows
       .map((r) => {
         if (Array.isArray(r)) {
@@ -406,7 +407,7 @@ export function validateWidget(raw: unknown): IUIWidget | null {
       })
       .filter((r): r is string[] => Array.isArray(r) && r.some(Boolean));
 
-    if (columns.length === 0 || rows.length === 0) return null;
+    if (!columns.some(Boolean) || rows.length === 0) return null;
     const highlightCol =
       typeof obj.highlightCol === 'number' &&
       obj.highlightCol >= 0 &&
@@ -505,12 +506,8 @@ export function validateWidget(raw: unknown): IUIWidget | null {
         const sr = s as Record<string, unknown>;
         const name = asOptionalString(sr.name) || asOptionalString(sr.label);
         if (!name || !Array.isArray(sr.values)) continue;
-        const values: number[] = [];
-        for (const v of sr.values.slice(0, 12)) {
-          const n = asNumber(v);
-          if (n !== null) values.push(n);
-        }
-        if (values.length > 0) {
+        const values = sr.values.slice(0, 12).map(asNumber);
+        if (values.some((v) => v !== null)) {
           parsedSeries.push({
             name,
             values,
@@ -538,7 +535,9 @@ export function validateWidget(raw: unknown): IUIWidget | null {
       const label =
         asOptionalString(it.label) ||
         asOptionalString(it.name) ||
-        asOptionalString(it.title);
+        asOptionalString(it.title) ||
+        // Series values go by position, so the entry has to stay
+        (series ? String(idx + 1) : undefined);
       const rawValue = asNumber(it.value);
       const value = rawValue !== null ? rawValue : series ? (series[0].values[idx] ?? 0) : null;
       if (!label || value === null) continue;
@@ -749,6 +748,12 @@ function tryParsePartialJsonObject(fragment: string): unknown | undefined {
     if (sInStr) {
       if (sEsc) body = body.slice(0, -1);
       body += '"';
+    }
+    // A number or literal can arrive in pieces: `4.`, `1e`, `-`, `tru`
+    if (!sInStr) {
+      body = body
+        .replace(/(\d)(?:\.|\.?\d*[eE][+-]?)$/, '$1')
+        .replace(/([:,[]\s*)(?:-|t|tr|tru|f|fa|fal|fals|n|nu|nul)$/, '$1');
     }
     // Strip trailing dangling colon / incomplete key-value separator / trailing comma
     body = body.replace(/,\s*"[^"]*"\s*:\s*$/, '');

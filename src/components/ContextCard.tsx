@@ -58,6 +58,8 @@ interface ContextCardProps {
   extracting: boolean;
   hasMessages: boolean;
   pendingTab: PendingTabNotice | null;
+  /** The page now differs from the text the chat is based on */
+  pageUpdated?: boolean;
   historyBanner?: HistoryViewBanner | null;
   onRefresh: () => void;
   onClearChat: () => void;
@@ -71,6 +73,8 @@ interface ContextCardProps {
   onAddPendingTabToChat?: () => void;
   onSwitchToPendingTab: (autoSummarize: boolean) => void;
   onDismissPendingTab: () => void;
+  onUpdateSummary: () => void;
+  onDismissPageUpdate: () => void;
   onSeekVideo?: (seconds: number) => void;
   floatingExpanded?: boolean;
   onToggleFloatingExpanded?: () => void;
@@ -195,6 +199,7 @@ export function ContextCard({
   extracting,
   hasMessages,
   pendingTab,
+  pageUpdated = false,
   historyBanner,
   onRefresh,
   onClearChat,
@@ -208,6 +213,8 @@ export function ContextCard({
   onAddPendingTabToChat,
   onSwitchToPendingTab,
   onDismissPendingTab,
+  onUpdateSummary,
+  onDismissPageUpdate,
   onSeekVideo,
   floatingExpanded,
   onToggleFloatingExpanded,
@@ -239,7 +246,7 @@ export function ContextCard({
       if (!menuRef.current?.contains(e.target as Node)) setMenu(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.isComposing) return;
       e.preventDefault();
       e.stopPropagation();
       setMenu(null);
@@ -618,6 +625,47 @@ export function ContextCard({
                   className="ui-ib ui-ib-xs"
                   title={t('留在当前对话', 'Stay in this chat')}
                   aria-label={t('留在当前对话', 'Stay in this chat')}
+                >
+                  <X strokeWidth={1.6} className="w-[15px] h-[15px]" />
+                </button>
+              </div>
+            </div>
+          </m.div>
+        )}
+      </AnimatePresence>
+
+      {/* Shown when the page was edited or got new content since it was summarized */}
+      <AnimatePresence>
+        {!historyBanner && !pendingTab && pageUpdated && hasMessages && (
+          <m.div
+            key="page-updated"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{
+              opacity: 1,
+              height: 'auto',
+              transition: { duration: 0.2, ease: EASE_FUNCTIONAL },
+            }}
+            exit={{ opacity: 0, height: 0, transition: { duration: 0.16, ease: EASE_FUNCTIONAL } }}
+            className="overflow-hidden"
+          >
+            <div className="px-3 pb-2.5">
+              <div className="ui-note !pr-2" role="status">
+                <span className="flex-1">{t('网页内容有更新', 'This page has changed')}</span>
+                <button
+                  type="button"
+                  onClick={onUpdateSummary}
+                  disabled={extracting}
+                  className="ui-link"
+                  title={t('重新总结，现在的对话会留在历史里', 'Summarize again; this chat stays in history')}
+                >
+                  {t('更新总结', 'Update summary')}
+                </button>
+                <button
+                  type="button"
+                  onClick={onDismissPageUpdate}
+                  className="ui-ib ui-ib-xs"
+                  title={t('保留现在的总结', 'Keep this summary')}
+                  aria-label={t('保留现在的总结', 'Keep this summary')}
                 >
                   <X strokeWidth={1.6} className="w-[15px] h-[15px]" />
                 </button>

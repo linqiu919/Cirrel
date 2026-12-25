@@ -17,12 +17,7 @@
 const CJK_SENTINEL = '\u205f';
 
 const CJK_CHAR = '[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]';
-const CJK_OPEN_PUNCT = '[“‘（【《「『〈〔]';
-const CJK_CLOSE_PUNCT = '[”’）】》」』〉〕。！？]';
 const CJK_URL_STOP_PUNCT = '[，。！？；：、（）【】《》「」『』“”‘’〈〉〔〕—…·｜￥]';
-const ASCII_OPEN_PUNCT = '[($\\[#@"+-]';
-const ASCII_CLOSE_PUNCT = '[)\\]%+#!?"]';
-
 const RE_AUTOLINK_CJK_PUNCT = new RegExp(
   `((?:https?:\\/\\/|www\\.)[^\\s<>"'\`]+?)(?=${CJK_URL_STOP_PUNCT})`,
   'g',
@@ -33,24 +28,68 @@ const RE_AUTOLINK_TLD_CJK = new RegExp(
 );
 const RE_INTRAWORD_ASTERISK =
   /(https?:\/\/[^\s]+|www\.[^\s]+)|(?<![\\*])(?<=[0-9A-Za-z])\*(?=[0-9A-Za-z])(?!\*)/g;
-const RE_URL_OR_NON_URL = /(https?:\/\/[^\s]+|www\.[^\s]+)|((?:(?!https?:\/\/|www\.)[^\s])+)/g;
 
-const RE_CJK_OPEN = new RegExp(`(?<!\\\\)(?<=[^\\s*~])(\\*{1,3}|~~)(?=${CJK_OPEN_PUNCT})`, 'g');
-const RE_CJK_CLOSE = new RegExp(`(?<=${CJK_CLOSE_PUNCT})(\\*{1,3}|~~)(?=[^\\s*~])`, 'g');
-const RE_ASCII_OPEN_BY_CJK = new RegExp(
-  `(?<!\\\\)(?<=${CJK_CHAR})(\\*{2,3}|~~)(?=${ASCII_OPEN_PUNCT})`,
-  'g',
-);
-const RE_ASCII_CLOSE_BY_CJK = new RegExp(
-  `(?<=${ASCII_CLOSE_PUNCT})(\\*{2,3}|~~)(?=${CJK_CHAR})`,
-  'g',
-);
+const RE_LINE_OR_DELIMITER = /\n|\\.|(?:https?:\/\/|www\.)[^\s*]+|\*+|~{2,}/g;
+const RE_CJK_CHAR = new RegExp(CJK_CHAR);
+const RE_WIDE_PUNCT = /[^\x00-\x7f]/;
+const RE_PUNCT = /[\p{P}\p{S}]/u;
+const RE_ASCII_OPEN = /[($\[#@"+`-]/;
+const RE_ASCII_CLOSE = /[)\]%+#!?"`]/;
+
+const isWidePunct = (ch: string) => RE_WIDE_PUNCT.test(ch) && RE_PUNCT.test(ch);
 
 // Preserve fenced code blocks, inline code spans, Markdown link/image destinations `](...)`, and `<https://...>`
 const PRESERVE_TOKEN_RE =
   /(^|\n)([ \t]*)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\3[ \t]*(?=\n|$)|$)|(`+)(?:[^\n`]|(?<!`)\n(?!`))*?\4|\]\((?:[^()\n]|\([^()\n]*\))*\)|<https?:\/\/[^>\s]+>/g;
 
-function transformPlainChunk(text: string, allowSentinel: boolean): string {
+/**
+ * CommonMark decides by the neighbouring characters whether `**` opens or closes, which fails next to
+ * CJK punctuation. The order within the line tells which one it is, and the sentinel (a space for the
+ * parser) goes on the outer side: `重点**（说明）` closes, `说**“你好”` opens.
+ * `open` holds the delimiters of the current line that are not closed yet.
+ */
+function separateDelimiters(text: string, before: string, after: string, open: string[]): string {
+  return text.replace(RE_LINE_OR_DELIMITER, (token, offset: number) => {
+    if (token === '\n') {
+      open.length = 0;
+      return token;
+    }
+    if (!/^(?:\*{1,3}|~~)$/.test(token)) return token;
+
+    const prev = text[offset - 1] ?? before;
+    const next = text[offset + token.length] ?? after;
+    const afterSpace = !prev || /\s/.test(prev);
+    const beforeSpace = !next || /\s/.test(next);
+    const isDouble = token.length > 1;
+
+    let openIdx = open.lastIndexOf(token);
+    // `***` can close or be closed by `**` and `*` one after the other
+    if (openIdx < 0 && token[0] === '*') openIdx = token === '***' ? 0 : open.lastIndexOf('***');
+    if (openIdx >= 0 && openIdx < open.length && !afterSpace) {
+      const rest = open[openIdx].slice(token.length);
+      open.length = openIdx;
+      if (rest) open.push(rest);
+      const needsSpace =
+        !beforeSpace &&
+        (isWidePunct(prev) || (isDouble && RE_ASCII_CLOSE.test(prev) && RE_CJK_CHAR.test(next)));
+      return needsSpace ? token + CJK_SENTINEL : token;
+    }
+    if (beforeSpace) return token;
+    open.push(token);
+    const needsSpace =
+      !afterSpace &&
+      (isWidePunct(next) || (isDouble && RE_ASCII_OPEN.test(next) && RE_CJK_CHAR.test(prev)));
+    return needsSpace ? CJK_SENTINEL + token : token;
+  });
+}
+
+function transformPlainChunk(
+  text: string,
+  allowSentinel: boolean,
+  before: string,
+  after: string,
+  open: string[],
+): string {
   let s = text;
 
   if (allowSentinel) {
@@ -62,19 +101,8 @@ function transformPlainChunk(text: string, allowSentinel: boolean): string {
   // 2. Escape intraword single `*` between ASCII alphanumerics (e.g. `1920*1080`, `2*3 + 4*5`)
   s = s.replace(RE_INTRAWORD_ASTERISK, (full, url: string | undefined) => (url ? full : '\\*'));
 
-  if (allowSentinel) {
-    // 3. Disambiguate CJK/symbol-adjacent emphasis & strikethrough delimiters without touching URLs
-    s = s.replace(RE_URL_OR_NON_URL, (full, url: string | undefined) => {
-      if (url) return full;
-      return full
-        .replace(RE_CJK_OPEN, `${CJK_SENTINEL}$1`)
-        .replace(RE_CJK_CLOSE, `$1${CJK_SENTINEL}`)
-        .replace(RE_ASCII_OPEN_BY_CJK, `${CJK_SENTINEL}$1`)
-        .replace(RE_ASCII_CLOSE_BY_CJK, `$1${CJK_SENTINEL}`);
-    });
-  }
-
-  return s;
+  // 3. Disambiguate emphasis & strikethrough delimiters next to CJK punctuation
+  return allowSentinel ? separateDelimiters(s, before, after, open) : s;
 }
 
 /**
@@ -89,17 +117,21 @@ export function preprocessMarkdownForCjk(md: string): string {
   let out = '';
   let last = 0;
   let match: RegExpExecArray | null;
+  const open: string[] = [];
+  const transform = (start: number, end: number) =>
+    transformPlainChunk(md.slice(start, end), allowSentinel, md[start - 1] ?? '', md[end] ?? '', open);
 
   while ((match = PRESERVE_TOKEN_RE.exec(md)) !== null) {
     if (match.index > last) {
-      out += transformPlainChunk(md.slice(last, match.index), allowSentinel);
+      out += transform(last, match.index);
     }
     out += match[0];
+    if (match[0].includes('\n')) open.length = 0;
     last = match.index + match[0].length;
   }
 
   if (last < md.length) {
-    out += transformPlainChunk(md.slice(last), allowSentinel);
+    out += transform(last, md.length);
   }
 
   return out;

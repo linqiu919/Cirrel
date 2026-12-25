@@ -26,6 +26,7 @@ import { extractDomain, sanitizeHttpUrl } from '../lib/webSearchRouting';
 import { rehypeLiteHighlight } from '../lib/rehypeLiteHighlight';
 import { preprocessMarkdownForCjk, remarkCjkEmphasis } from '../lib/remarkCjkEmphasis';
 import { extractFollowUps } from '../lib/prompts';
+import { splitQuote } from '../lib/quote';
 import {
   hasIntelligentUIBlocks,
   parseMessageSegments,
@@ -39,6 +40,7 @@ import {
 import { computeMessageTokenSpeed, formatTokenSpeed } from '../lib/contextUsage';
 import { EASE_FUNCTIONAL, LIST_ITEM_VARIANTS, POPOVER_VARIANTS } from '../lib/motion';
 import { localizePromptNameById, useI18n } from '../lib/i18n';
+import { getSourceNumber } from '../lib/multiTab';
 import { formatTimestamp, parseTimestampToSeconds } from '../lib/extractors/common';
 import { Citation, CiteMark, TimeCitation } from './Citation';
 import { ReadingLoader } from './FeatherMark';
@@ -508,7 +510,7 @@ export const StreamingMessage = memo(function StreamingMessage({
     if (!sources || sources.length <= 1) return undefined;
     const map = new Map<string, ResolvedSourceCitation>();
     sources.forEach((src, sIdx) => {
-      const sourceIndex = sIdx + 1;
+      const sourceIndex = getSourceNumber(src, sIdx);
       const sourceTitle = src.title || src.url;
       for (const para of src.paragraphs) {
         map.set(`${sourceIndex}-${para.index}`, {
@@ -608,6 +610,7 @@ export const StreamingMessage = memo(function StreamingMessage({
   }
 
   if (message.role === 'user') {
+    const { quote, question } = splitQuote(message.content);
     return (
       <m.div
         variants={LIST_ITEM_VARIANTS}
@@ -631,7 +634,16 @@ export const StreamingMessage = memo(function StreamingMessage({
               )}
             </div>
           )}
-          <div className="whitespace-pre-wrap break-words">{message.content}</div>
+          {quote && (
+            <div
+              className="line-clamp-4 my-1 pl-2.5 border-l-2 text-[13px] leading-[1.6] break-words"
+              style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+              title={quote}
+            >
+              {quote}
+            </div>
+          )}
+          <div className="whitespace-pre-wrap break-words">{question}</div>
         </div>
       </m.div>
     );

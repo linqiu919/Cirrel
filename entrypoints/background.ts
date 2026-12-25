@@ -1,6 +1,8 @@
 import { isFirefox, isRestrictedUrl } from '../src/lib/browserEnv';
 import { fetchFaviconAsDataUrl } from '../src/lib/favicon';
 import {
+  closeChromeSidePanel,
+  isFirefoxSidebarOpen,
   openNativeSidePanelSync,
   readDisplayModeMirrorSync,
   syncSidePanelActionBehavior,
@@ -27,11 +29,20 @@ import type {
   ProviderProfile,
   RuntimePortClientMessage,
   RuntimePortServerMessage,
+  TabSession,
   VideoMeta,
 } from '../src/types';
-import { loadSettings, makeSessionKey, saveSettings } from '../src/lib/storage';
+import { loadSettings, makeSessionKey, saveSession, saveSettings } from '../src/lib/storage';
 import { sanitizeHttpUrl } from '../src/lib/webSearchRouting';
 import { SETTINGS_KEY } from '../src/lib/storageKeys';
+import { isProfileConfigured } from '../src/lib/defaults';
+import {
+  MAX_SELECTION_CHARS,
+  NEARBY_CHARS,
+  SELECTION_PORT,
+  buildSelectionPrompt,
+  type SelectionPortMessage,
+} from '../src/lib/selectionPrompts';
 
 const SETTINGS_STORAGE_KEY = SETTINGS_KEY;
 let cachedDisplayMode: DisplayMode = readDisplayModeMirrorSync();
@@ -538,23 +549,33 @@ async function ensureTabAwakeForExtraction(
   return { tab: latest, wokeDiscarded };
 }
 
+/** Autoplay moves a tab on to the next video, where the timestamps of the old one lead nowhere. */
+async function isTabShowing(tabId: number, pageUrl?: string): Promise<boolean> {
+  if (!pageUrl) return true;
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  return !tab?.url || makeSessionKey(tab.url) === makeSessionKey(pageUrl);
+}
+
 async function highlightParagraphInTab(params: {
   tabId: number;
   index: number;
   snippet?: string;
+  matchText?: boolean;
   seekTime?: number;
   postNumber?: number;
   postId?: number;
   pageUrl?: string;
 }): Promise<{ ok: boolean; superseded?: boolean }> {
-  const { tabId, index, snippet, seekTime, postNumber, postId, pageUrl } = params;
+  const { tabId, index, snippet, matchText, seekTime, postNumber, postId, pageUrl } = params;
   const expectedTopicId = extractDiscourseTopicIdFromUrl(pageUrl);
+  if (seekTime !== undefined && !(await isTabShowing(tabId, pageUrl))) return { ok: false };
 
   // 1. Fast path: locate directly in currently mounted DOM
   const firstRes = await sendToTabWithInject<{ ok?: boolean }>(tabId, {
     type: 'ZEPHYR_SCROLL_HIGHLIGHT',
     index,
     snippet,
+    matchText,
     seekTime,
     postNumber,
     postId,
@@ -584,6 +605,7 @@ async function highlightParagraphInTab(params: {
       type: 'ZEPHYR_SCROLL_HIGHLIGHT',
       index,
       snippet,
+      matchText,
       postNumber,
       postId,
       expectedTopicId,
@@ -704,6 +726,109 @@ async function extractFromTab(
   }
 }
 
+/**
+ * Answers the card shown next to selected text. The page only sends the text and only gets text back:
+ * the model settings and API keys stay here.
+ */
+function serveSelectionPort(port: chrome.runtime.Port) {
+  const controller = new AbortController();
+  const post = (message: SelectionPortMessage) => {
+    if (controller.signal.aborted) return;
+    try {
+      port.postMessage(message);
+    } catch {
+      controller.abort();
+    }
+  };
+  // Keeps the worker alive while a slow model is still quiet
+  const keepalive = setInterval(() => post({ type: 'PING' }), 20000);
+  const stop = () => {
+    clearInterval(keepalive);
+    controller.abort();
+  };
+  port.onDisconnect.addListener(stop);
+
+  port.onMessage.addListener(async (message: Record<string, unknown>) => {
+    const read = (key: string, max: number) =>
+      typeof message?.[key] === 'string' ? (message[key] as string).slice(0, max) : '';
+    try {
+      const settings = await loadSettings();
+      const profile =
+        settings.profiles.find((p) => p.id === settings.activeProfileId) || settings.profiles[0];
+      if (!isProfileConfigured(profile)) {
+        post({
+          type: 'error',
+          message: rt(
+            '还没有可用的模型。打开 Cirrel 面板，在设置里填好模型和 API Key。',
+            'No model is set up yet. Open the Cirrel panel and add a model and API key in Settings.',
+          ),
+        });
+        return;
+      }
+      const prompt = buildSelectionPrompt(
+        {
+          action: message.action === 'translate' ? 'translate' : 'explain',
+          text: read('text', MAX_SELECTION_CHARS),
+          before: read('before', NEARBY_CHARS),
+          after: read('after', NEARBY_CHARS),
+          title: read('title', 200),
+        },
+        settings.summaryLanguage,
+      );
+      await streamLLM(
+        {
+          requestId: `selection-${Date.now()}`,
+          profile: { ...profile, thinkingEnabled: false },
+          systemPrompt: prompt.system,
+          messages: [{ role: 'user', content: prompt.user }],
+        },
+        (event) => {
+          if (event.type === 'text') post({ type: 'text', delta: event.delta });
+          else if (event.type === 'error') post({ type: 'error', message: event.message });
+          else if (event.type === 'done') post({ type: 'done' });
+        },
+        controller.signal,
+      );
+    } catch (err) {
+      post({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+    } finally {
+      clearInterval(keepalive);
+    }
+  });
+}
+
+/** Hand the selected text to the panel. `openedPanel` was started before any await, as browsers require. */
+async function askInPanel(
+  tab: chrome.tabs.Tab,
+  text: string,
+  openedPanel: Promise<boolean> | null,
+): Promise<boolean> {
+  if (tab.id === undefined) return false;
+  const command = {
+    tabId: tab.id,
+    windowId: tab.windowId,
+    url: tab.url,
+    text,
+    timestamp: Date.now(),
+  };
+  // Picked up by a panel that is still opening; one that is already open gets the message below
+  await chrome.storage.session?.set({
+    'zephyr:pendingCommand': { type: 'ASK_SELECTION', ...command },
+  });
+  const wantsFloating = (await getStoredDisplayMode()) === 'floating';
+  let isPanelOpen = (await openedPanel) ?? false;
+  if (isPanelOpen && wantsFloating && !isFirefox()) {
+    await closeChromeSidePanel(tab.windowId);
+    isPanelOpen = false;
+  }
+  if (!isPanelOpen && !(await isFirefoxSidebarOpen(tab.windowId))) {
+    const res = await sendFloatingMessageToTab(tab.id, 'ZEPHYR_OPEN_FLOATING', tab.windowId);
+    if (!res.ok || !res.alreadyOpen) return res.ok;
+  }
+  chrome.runtime.sendMessage({ type: 'ZEPHYR_COMMAND_ASK_SELECTION', ...command }).catch(() => {});
+  return true;
+}
+
 export default defineBackground(() => {
   // Sync toolbar click behavior with user's displayMode ('sidepanel' default vs 'floating' modal)
   syncSidePanelBehavior();
@@ -805,6 +930,7 @@ export default defineBackground(() => {
                   .sendMessage({
                     type: 'ZEPHYR_COMMAND_SUMMARIZE',
                     tabId: targetTab.id,
+                    windowId: targetTab.windowId,
                   })
                   .catch(() => {});
               }
@@ -816,6 +942,7 @@ export default defineBackground(() => {
             .sendMessage({
               type: 'ZEPHYR_COMMAND_SUMMARIZE',
               tabId: targetTab.id,
+              windowId: targetTab.windowId,
             })
             .catch(() => {
               // Sidebar might still be mounting; it will consume zephyr:pendingCommand on mount
@@ -826,6 +953,13 @@ export default defineBackground(() => {
       })();
       return;
     }
+
+    // IMPORTANT: Chrome and Edge refuse sidePanel.open after any await. The display mode is not known yet
+    // when the shortcut has just woken the worker, so a panel opened for floating users is closed again.
+    const openedPanel =
+      tab?.windowId && (cachedDisplayMode !== 'floating' || isRestrictedUrl(tab.url))
+        ? openNativeSidePanelSync({ windowId: tab.windowId })
+        : null;
 
     void (async () => {
       try {
@@ -846,6 +980,9 @@ export default defineBackground(() => {
 
         const mode = await getStoredDisplayMode();
         if (mode === 'floating' && targetTab.id && !isRestrictedUrl(targetTab.url)) {
+          if (openedPanel && (await openedPanel)) {
+            await closeChromeSidePanel(targetTab.windowId);
+          }
           const openRes = await sendFloatingMessageToTab(
             targetTab.id,
             'ZEPHYR_OPEN_FLOATING',
@@ -857,6 +994,7 @@ export default defineBackground(() => {
                 .sendMessage({
                   type: 'ZEPHYR_COMMAND_SUMMARIZE',
                   tabId: targetTab.id,
+                  windowId: targetTab.windowId,
                 })
                 .catch(() => {});
             }
@@ -864,11 +1002,12 @@ export default defineBackground(() => {
           }
         }
 
-        await openNativeSidePanelSync({ windowId: targetTab.windowId });
+        await (openedPanel ?? openNativeSidePanelSync({ windowId: targetTab.windowId }));
         chrome.runtime
           .sendMessage({
             type: 'ZEPHYR_COMMAND_SUMMARIZE',
             tabId: targetTab.id,
+            windowId: targetTab.windowId,
           })
           .catch(() => {
             // Side panel might still be mounting; it will consume zephyr:pendingCommand on mount
@@ -881,6 +1020,10 @@ export default defineBackground(() => {
 
   // Streaming LLM proxy via long-lived port
   chrome.runtime.onConnect.addListener((port) => {
+    if (port.name === SELECTION_PORT) {
+      serveSelectionPort(port);
+      return;
+    }
     if (port.name !== 'zephyr-llm-stream') return;
 
     const controllers = new Map<string, AbortController>();
@@ -982,6 +1125,20 @@ export default defineBackground(() => {
       return true;
     }
 
+    if (message.type === 'ZEPHYR_ASK_SELECTION') {
+      const tab = sender.tab;
+      const text =
+        typeof message.text === 'string' ? message.text.slice(0, MAX_SELECTION_CHARS).trim() : '';
+      if (!tab?.id || !text) return false;
+      // IMPORTANT: No await before this line, or the browser no longer sees the click
+      const openedPanel =
+        cachedDisplayMode === 'floating' ? null : openNativeSidePanelSync({ windowId: tab.windowId });
+      askInPanel(tab, text, openedPanel)
+        .then((ok) => sendResponse({ ok }))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+
     if (message.type === 'ZEPHYR_OPEN_FLOATING_NOW') {
       const targetTabId = typeof message.tabId === 'number' ? message.tabId : undefined;
       (async () => {
@@ -1058,6 +1215,13 @@ export default defineBackground(() => {
       return true;
     }
 
+    if (message.type === 'ZEPHYR_SAVE_SESSION') {
+      saveSession(message.session as TabSession)
+        .catch(() => {})
+        .finally(() => sendResponse({ ok: true }));
+      return true;
+    }
+
     if (message.type === 'ZEPHYR_EXTRACT_ACTIVE_TAB') {
       const maxChars = typeof message.maxChars === 'number' ? message.maxChars : 60000;
       const targetTabId = typeof message.tabId === 'number' ? message.tabId : undefined;
@@ -1070,7 +1234,12 @@ export default defineBackground(() => {
           tab = await chrome.tabs.get(targetTabId).catch(() => undefined);
         }
         if (!tab) {
-          const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+          // Panels name their window: here "current" is whichever window had focus last
+          const [active] = await chrome.tabs.query(
+            typeof message.windowId === 'number'
+              ? { active: true, windowId: message.windowId }
+              : { active: true, currentWindow: true },
+          );
           tab = active;
         }
         if (!tab) {
@@ -1220,6 +1389,7 @@ export default defineBackground(() => {
         tabId,
         index,
         snippet,
+        matchText: Boolean(message.matchText),
         seekTime,
         postNumber,
         postId,
@@ -1395,7 +1565,7 @@ export default defineBackground(() => {
           | undefined;
         if (
           pending &&
-          pending.type === 'SUMMARIZE' &&
+          (pending.type === 'SUMMARIZE' || pending.type === 'ASK_SELECTION') &&
           Date.now() - (pending.timestamp || 0) < 6000 &&
           (!tabId || !pending.tabId || pending.tabId === tabId)
         ) {
@@ -1450,11 +1620,13 @@ export default defineBackground(() => {
       const tabId = message.tabId as number;
       const seconds = message.seconds as number;
       const captureHd = Boolean(message.captureHd);
-      sendToTabWithInject(tabId, {
-        type: 'ZEPHYR_SEEK_VIDEO',
-        seconds,
-        captureHd,
-      })
+      const pageUrl = typeof message.pageUrl === 'string' ? message.pageUrl : undefined;
+      isTabShowing(tabId, pageUrl)
+        .then((isSameVideo) =>
+          isSameVideo
+            ? sendToTabWithInject(tabId, { type: 'ZEPHYR_SEEK_VIDEO', seconds, captureHd })
+            : { ok: false },
+        )
         .then((res) => sendResponse(res ?? { ok: true }))
         .catch(() => sendResponse({ ok: false }));
       return true;

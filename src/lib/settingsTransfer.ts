@@ -102,6 +102,9 @@ function sanitizeAvailableModels(raw: unknown): FetchedModelItem[] | undefined {
   return out;
 }
 
+const isSameBaseUrl = (a: string, b: string) =>
+  a.trim().replace(/\/+$/, '') === b.trim().replace(/\/+$/, '');
+
 function sanitizeProfile(
   raw: unknown,
   fallbackIndex: number,
@@ -123,15 +126,14 @@ function sanitizeProfile(
   const baseUrl = typeof raw.baseUrl === 'string' ? raw.baseUrl.trim().slice(0, 512) : '';
   const model = typeof raw.model === 'string' ? raw.model.trim().slice(0, 200) : '';
 
-  let apiKey = includesSecrets && typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '';
+  let apiKey: string = includesSecrets && typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '';
   // When importing a keyless backup, keep any existing local API key for the matching profile
   if (!includesSecrets && !apiKey) {
-    const existing =
-      existingProfiles.find((p) => p.id === id) ||
-      existingProfiles.find((p) => p.protocol === protocol && p.baseUrl === baseUrl && Boolean(p.apiKey));
-    if (existing?.apiKey) {
-      apiKey = existing.apiKey;
-    }
+    // Only for the same address: an imported file must not send the key to another server
+    const candidates = existingProfiles.filter(
+      (p) => p.protocol === protocol && isSameBaseUrl(p.baseUrl, baseUrl) && Boolean(p.apiKey),
+    );
+    apiKey = (candidates.find((p) => p.id === id) || candidates[0])?.apiKey ?? '';
   }
 
   const profile: ProviderProfile = {
@@ -448,6 +450,10 @@ export function parseSettingsBackupJson(
       typeof src.autoSummarizeOnOpen === 'boolean'
         ? src.autoSummarizeOnOpen
         : DEFAULT_SETTINGS.autoSummarizeOnOpen,
+    selectionAskEnabled:
+      typeof src.selectionAskEnabled === 'boolean'
+        ? src.selectionAskEnabled
+        : DEFAULT_SETTINGS.selectionAskEnabled,
     intelligentUIEnabled:
       typeof src.intelligentUIEnabled === 'boolean'
         ? src.intelligentUIEnabled

@@ -3,8 +3,12 @@ import type {
   ChatMessage,
   RuntimePortClientMessage,
   RuntimePortServerMessage,
+  StreamEvent,
 } from '../../../src/types';
 import { applyStreamEvent, markStreamAborted, markStreamFailed } from '../chatState';
+
+/** Text arrives far more often than the screen needs to change */
+const FLUSH_INTERVAL_MS = 50;
 
 type StreamPayload = Extract<RuntimePortClientMessage, { type: 'STREAM_CHAT' }>['payload'];
 
@@ -32,6 +36,27 @@ export function useChatStream(opts: {
     [requestPersist, setMessages],
   );
 
+  /** Events of the active request that are not on screen yet */
+  const queueRef = useRef<StreamEvent[]>([]);
+  const flushTimerRef = useRef<number | undefined>(undefined);
+
+  const flushEvents = useCallback(
+    (assistantId: string, persist = false) => {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = undefined;
+      const events = queueRef.current;
+      if (events.length === 0) return;
+      queueRef.current = [];
+      const isZh = isZhRef.current;
+      updateMessage(
+        assistantId,
+        (m) => events.reduce((acc, event) => applyStreamEvent(acc, event, isZh), m),
+        persist,
+      );
+    },
+    [isZhRef, updateMessage],
+  );
+
   const ensurePort = useCallback((): chrome.runtime.Port => {
     if (portRef.current) return portRef.current;
     const port = chrome.runtime.connect({ name: 'zephyr-llm-stream' });
@@ -48,8 +73,13 @@ export function useChatStream(opts: {
         activeRequestIdRef.current = null;
         activeAssistantIdRef.current = null;
       }
-      const isZh = isZhRef.current;
-      updateMessage(assistantId, (m) => applyStreamEvent(m, event, isZh), terminal);
+      queueRef.current.push(event);
+      if (terminal) {
+        flushEvents(assistantId, true);
+      } else if (flushTimerRef.current === undefined) {
+        // Not requestAnimationFrame: it stops while the panel is hidden
+        flushTimerRef.current = window.setTimeout(() => flushEvents(assistantId), FLUSH_INTERVAL_MS);
+      }
     });
 
     port.onDisconnect.addListener(() => {
@@ -57,6 +87,7 @@ export function useChatStream(opts: {
       const interruptedReqId = activeRequestIdRef.current;
       const interruptedAssistantId = activeAssistantIdRef.current;
       if (!interruptedReqId || !interruptedAssistantId) return;
+      flushEvents(interruptedAssistantId);
       activeRequestIdRef.current = null;
       activeAssistantIdRef.current = null;
       const disconnectMsg = isZhRef.current
@@ -67,10 +98,11 @@ export function useChatStream(opts: {
 
     portRef.current = port;
     return port;
-  }, [isZhRef, updateMessage]);
+  }, [flushEvents, isZhRef, updateMessage]);
 
   useEffect(() => {
     return () => {
+      window.clearTimeout(flushTimerRef.current);
       portRef.current?.disconnect();
       portRef.current = null;
     };
@@ -80,6 +112,7 @@ export function useChatStream(opts: {
     const reqId = activeRequestIdRef.current;
     const assistantId = activeAssistantIdRef.current;
     if (!reqId) return;
+    if (assistantId) flushEvents(assistantId);
     activeRequestIdRef.current = null;
     activeAssistantIdRef.current = null;
     try {
@@ -91,7 +124,7 @@ export function useChatStream(opts: {
     if (assistantId) {
       updateMessage(assistantId, markStreamAborted, !opts?.skipPersist);
     }
-  }, [updateMessage]);
+  }, [flushEvents, updateMessage]);
 
   /** Mark a request as the active one (events for any other request id are ignored). */
   const beginRequest = useCallback((requestId: string, assistantId: string) => {

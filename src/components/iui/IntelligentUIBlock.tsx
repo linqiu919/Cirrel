@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useMemo, useState } from 'react';
+import React, { createContext, memo, useContext, useMemo, useState } from 'react';
 import { m } from 'motion/react';
 import {
   AlertTriangle,
@@ -1160,7 +1160,7 @@ function ChartCard({
     const vals: number[] = [];
     if (widget.series && widget.series.length > 0) {
       for (const s of widget.series) {
-        for (const v of s.values) vals.push(Math.abs(v));
+        for (const v of s.values) vals.push(Math.abs(v ?? 0));
       }
     } else {
       for (const it of widget.items) vals.push(Math.abs(it.value));
@@ -1199,7 +1199,7 @@ function ChartCard({
             const size = 104;
             const radius = 38;
             const circumference = 2 * Math.PI * radius;
-            const focused = hoveredIdx !== null ? widget.items[hoveredIdx] : widget.items[0];
+            const focused = widget.items[hoveredIdx ?? 0] ?? widget.items[0];
             const focusedPct = focused
               ? Math.round((Math.max(0, focused.value) / totalPositive) * 100)
               : 0;
@@ -1272,7 +1272,7 @@ function ChartCard({
             );
           })()}
         </div>
-      ) : widget.kind === 'line' && widget.items.length >= 2 ? (
+      ) : widget.kind === 'line' && widget.items.length >= 2 && !((widget.series?.length ?? 0) > 1) ? (
         <div className="space-y-2">
           {(() => {
             const W = 320;
@@ -1290,7 +1290,7 @@ function ChartCard({
             });
             const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
             const areaPath = `${linePath} L${pts[pts.length - 1].x.toFixed(1)},${H - padY} L${pts[0].x.toFixed(1)},${H - padY} Z`;
-            const activePt = hoveredIdx !== null ? pts[hoveredIdx] : pts[pts.length - 1];
+            const activePt = pts[hoveredIdx ?? pts.length - 1] ?? pts[pts.length - 1];
 
             return (
               <>
@@ -1358,17 +1358,16 @@ function ChartCard({
               <div key={`${item.label}-${idx}`}>
                 <div className="truncate">{item.label}</div>
                 {widget.series!.map((ser, sIdx) => {
-                  const hasVal = idx < ser.values.length;
-                  const val = hasVal ? ser.values[idx] : 0;
+                  const val = ser.values[idx] ?? null;
                   return (
                     <div key={`${ser.name}-${sIdx}`} className="flex items-center gap-2.5 h-5">
                       <div className="flex-1">
-                        {hasVal && (
+                        {val !== null && (
                           <Bar pct={(Math.abs(val) / maxVal) * 100} fill={seriesFill(sIdx)} />
                         )}
                       </div>
                       <span className="min-w-[44px] text-right font-mono-tabular font-medium shrink-0">
-                        {hasVal ? `${val}${unit}` : '–'}
+                        {val !== null ? `${val}${unit}` : '–'}
                       </span>
                     </div>
                   );
@@ -1548,7 +1547,7 @@ interface IntelligentUIBlockProps {
   onViewStateChange?: (entry: IUIViewStateEntry) => void;
 }
 
-export function IntelligentUIBlock({
+export const IntelligentUIBlock = memo(function IntelligentUIBlock({
   messageId,
   segmentIndex,
   widgets,
@@ -1625,4 +1624,4 @@ export function IntelligentUIBlock({
     </div>
     </SourceCitationMapContext.Provider>
   );
-}
+});

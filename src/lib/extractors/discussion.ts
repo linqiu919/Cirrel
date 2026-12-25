@@ -1,4 +1,5 @@
 import type { DiscussionCoverageMode, DiscussionMeta, PageImage, PageParagraph } from '../../types';
+import { BLOCK_SELECTOR, createBlockReader, pickHeadAndTail, readText } from './blocks';
 
 export interface DiscussionExtractResult {
   title: string;
@@ -123,40 +124,31 @@ function isVisible(el: Element): boolean {
   return true;
 }
 
+const QUOTE_SELECTOR =
+  'aside.quote, .quote, .quoted-content, .lightbox-wrapper .meta, .cooked-selection-barrier';
+
 /**
  * Extract clean text from a post/comment body while stripping quoted blocks
  * (so replies quoting the OP do not get misattributed as the commenter's own words).
  */
 function extractCleanBodyText(el: Element, stripQuotes: boolean): string {
-  if (!stripQuotes) {
-    return normalizeText(el.textContent || '');
-  }
-  const clone = el.cloneNode(true) as Element;
-  clone
-    .querySelectorAll(
-      'aside.quote, .quote, .quoted-content, .lightbox-wrapper .meta, .cooked-selection-barrier, script, style, noscript',
-    )
-    .forEach((n) => n.remove());
-  return normalizeText(clone.textContent || '');
+  return readText(el, stripQuotes ? QUOTE_SELECTOR : undefined);
 }
 
 function collectOpBlocks(
   root: Element,
   author: string | undefined,
 ): RawDiscussionItem[] {
-  const blockNodes = Array.from(root.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, pre'));
+  const readBlock = createBlockReader(root);
   const items: RawDiscussionItem[] = [];
   const seen = new Set<string>();
 
-  for (const el of blockNodes) {
+  for (const el of root.querySelectorAll(BLOCK_SELECTOR)) {
     if (!isVisible(el)) continue;
     if (el.closest('aside.quote, nav, header, footer, [aria-hidden="true"]')) continue;
-    if (el.tagName === 'LI' && el.querySelector('p, blockquote, pre')) continue;
 
-    const text = normalizeText(el.textContent || '');
-    const isHeading = /^H[1-4]$/.test(el.tagName);
-    if (!text || (!isHeading && text.length < 8) || (isHeading && text.length < 2)) continue;
-    if (seen.has(text)) continue;
+    const text = readBlock(el);
+    if (!text || seen.has(text)) continue;
     seen.add(text);
 
     items.push({
@@ -191,12 +183,9 @@ function extractCommentItem(
   stripQuotes = true,
 ): RawDiscussionItem | null {
   if (!isVisible(bodyEl)) return null;
-  let text = extractCleanBodyText(bodyEl, stripQuotes);
+  const text = extractCleanBodyText(bodyEl, stripQuotes);
   if (!text || text.length < 4 || NOISE_COMMENT_PATTERN.test(text)) {
     return null;
-  }
-  if (text.length > 1400) {
-    text = `${text.slice(0, 1400).trimEnd()}…`;
   }
   return {
     role: 'comment',
@@ -217,31 +206,20 @@ function htmlToCleanBlocks(
 ): Array<{ text: string; tag: string }> {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const root = doc.body;
-  if (stripQuotes) {
-    root
-      .querySelectorAll(
-        'aside.quote, .quote, .quoted-content, .lightbox-wrapper .meta, .cooked-selection-barrier, script, style, noscript',
-      )
-      .forEach((n) => n.remove());
-  } else {
-    root.querySelectorAll('script, style, noscript').forEach((n) => n.remove());
-  }
+  if (stripQuotes) root.querySelectorAll(QUOTE_SELECTOR).forEach((n) => n.remove());
 
-  const blockNodes = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, pre'));
+  const readBlock = createBlockReader(root);
   const blocks: Array<{ text: string; tag: string }> = [];
   const seen = new Set<string>();
-  for (const el of blockNodes) {
-    if (el.tagName === 'LI' && el.querySelector('p, blockquote, pre')) continue;
-    const text = normalizeText(el.textContent || '');
-    const isHeading = /^H[1-6]$/.test(el.tagName);
-    if (!text || (!isHeading && text.length < 6) || (isHeading && text.length < 2)) continue;
-    if (seen.has(text)) continue;
+  for (const el of root.querySelectorAll(BLOCK_SELECTOR)) {
+    const text = readBlock(el);
+    if (!text || seen.has(text)) continue;
     seen.add(text);
     blocks.push({ text, tag: el.tagName.toLowerCase() });
   }
 
   if (blocks.length === 0) {
-    const whole = normalizeText(root.textContent || '');
+    const whole = readText(root);
     if (whole.length >= 4) {
       blocks.push({ text: whole, tag: 'div' });
     }
@@ -269,6 +247,10 @@ interface DiscourseTopicJson {
     stream?: number[];
   };
 }
+
+/** Long answers stay whole when the thread leaves room; the last value applies to crowded threads */
+const COMMENT_CAPS = [8000, 4000];
+const MIN_COMMENT_CAP = 1400;
 
 const DISCOURSE_FULL_FETCH_LIMIT = 200;
 const DISCOURSE_SAMPLE_HEAD = 40;
@@ -590,11 +572,8 @@ async function tryExtractDiscourseViaApi(maxChars: number): Promise<{
     } else {
       const labelAuthor = author && opAuthor && author === opAuthor ? `${author} (楼主)` : author;
       const blocks = htmlToCleanBlocks(post.cooked, true);
-      let combined = normalizeText(blocks.map((b) => b.text).join(' '));
+      const combined = normalizeText(blocks.map((b) => b.text).join(' '));
       if (!combined || combined.length < 4 || NOISE_COMMENT_PATTERN.test(combined)) continue;
-      if (combined.length > 1400) {
-        combined = `${combined.slice(0, 1400).trimEnd()}…`;
-      }
       items.push({
         role: 'comment',
         author: labelAuthor ? normalizeText(labelAuthor).slice(0, 40) : undefined,
@@ -1070,21 +1049,24 @@ export async function extractDiscussionPage(
     }
   }
 
-  // Reserve up to 55% of budget for OP so long OPs never crowd out all user comments
-  const opBudget = commentItems.length > 0 ? Math.max(4000, Math.floor(maxChars * 0.55)) : maxChars;
+  const comments = [...new Map(commentItems.map((item) => [item.text, item])).values()];
+  const commentCharsAt = (cap: number) =>
+    comments.reduce((total, item) => total + Math.min(item.text.length, cap), 0);
+  // Reserve part of the budget for comments so a long OP never crowds them out, but no more than they need
+  const opBudget =
+    comments.length > 0
+      ? Math.max(4000, Math.floor(maxChars * 0.55), maxChars - commentCharsAt(MIN_COMMENT_CAP))
+      : maxChars;
+  const op = pickHeadAndTail(opItems, opBudget);
+  const commentCap =
+    COMMENT_CAPS.find((cap) => op.chars + commentCharsAt(cap) <= maxChars) ?? MIN_COMMENT_CAP;
   const paragraphs: PageParagraph[] = [];
-  const seenCommentText = new Set<string>();
-  let accChars = 0;
-  let truncated = false;
-  let opCount = 0;
+  let accChars = op.chars;
+  let truncated = op.truncated;
   let commentCount = 0;
 
-  for (const item of opItems) {
-    if (accChars + item.text.length > opBudget && opCount > 0) {
-      truncated = true;
-      break;
-    }
-    const index = paragraphs.length + 1;
+  for (const { item, pos } of op.kept) {
+    const index = pos + 1;
     item.element?.setAttribute('data-zephyr-idx', String(index));
     paragraphs.push({
       index,
@@ -1095,34 +1077,31 @@ export async function extractDiscussionPage(
       ...(item.postNumber !== undefined ? { postNumber: item.postNumber } : {}),
       ...(item.postId !== undefined ? { postId: item.postId } : {}),
     });
-    accChars += item.text.length;
-    opCount++;
   }
 
-  for (const item of commentItems) {
-    if (seenCommentText.has(item.text)) continue;
-    seenCommentText.add(item.text);
-
-    if (accChars + item.text.length > maxChars) {
+  for (const item of comments) {
+    const text =
+      item.text.length > commentCap ? `${item.text.slice(0, commentCap).trimEnd()}…` : item.text;
+    if (accChars + text.length > maxChars) {
       truncated = true;
       break;
     }
-    const index = paragraphs.length + 1;
+    const index = opItems.length + commentCount + 1;
     item.element?.setAttribute('data-zephyr-idx', String(index));
     paragraphs.push({
       index,
-      text: item.text,
+      text,
       tag: item.tag,
       role: 'comment',
       author: item.author,
       ...(item.postNumber !== undefined ? { postNumber: item.postNumber } : {}),
       ...(item.postId !== undefined ? { postId: item.postId } : {}),
     });
-    accChars += item.text.length;
+    accChars += text.length;
     commentCount++;
   }
 
-  if (commentCount === 0 && opCount === 0 && finalImages.length === 0) return null;
+  if (commentCount === 0 && op.kept.length === 0 && finalImages.length === 0) return null;
 
   const content = paragraphs
     .map((p) => {
@@ -1177,7 +1156,7 @@ export async function extractDiscussionPage(
       ? {
           platform: extracted.platform,
           opAuthor: extracted.opAuthor,
-          opParagraphCount: opCount,
+          opParagraphCount: op.kept.length,
           commentCount,
           ...(extractedTotalComments !== undefined ? { totalCommentCount: extractedTotalComments } : {}),
           ...(coverageMode ? { coverageMode } : {}),

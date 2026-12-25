@@ -13,9 +13,12 @@ import type {
   LLMProtocol,
   MagpieProbeResult,
   PageContext,
+  PageFingerprint,
+  PageParagraph,
   PromptTemplate,
   ProviderProfile,
   SessionParamsOverride,
+  TabSession,
   TelegraphPublishInfo,
   TelegraphPublishRequest,
   TelegraphPublishResult,
@@ -58,11 +61,23 @@ import {
 import {
   MAX_MULTI_TAB_PAGES,
   buildSessionSourcePages,
+  getSourceNumber,
+  nextSourceNumber,
+  numberExtraPages,
   computeExtraTabExtractMaxChars,
   isMultiTabSessionKey,
   makeMultiTabSessionKey,
 } from '../../src/lib/multiTab';
 import {
+  fingerprintPage,
+  isLeftoverText,
+  isPageOutdated,
+  isStillLoading,
+  reconcilePage,
+  type PageRead,
+} from '../../src/lib/pageChange';
+import {
+  archiveSession,
   clearAllSessions,
   deleteSession,
   hasPersistableMessages,
@@ -93,6 +108,7 @@ import {
   shouldCheckHostPermission,
 } from '../../src/lib/hostPermissions';
 import { SPRING_SNAPPY } from '../../src/lib/motion';
+import { joinQuote, splitQuote } from '../../src/lib/quote';
 import { formatTimestamp } from '../../src/lib/extractors/common';
 import {
   getWebSearchRouteLabel,
@@ -104,6 +120,7 @@ import {
   describePage,
   type HistoryViewBanner,
 } from '../../src/components/ContextCard';
+import { ErrorBoundary } from '../../src/components/ErrorBoundary';
 import { FeatherMark } from '../../src/components/FeatherMark';
 import { StreamingMessage } from '../../src/components/StreamingMessage';
 import { PromptBar, type PendingProtocolSwitch } from '../../src/components/PromptBar';
@@ -114,7 +131,14 @@ import {
 } from '../../src/components/TelegraphPublishModal';
 import { useThemeAndFont } from './hooks/useThemeAndFont';
 import { useChatStream } from './hooks/useChatStream';
-import { cleanHistoryForRequest, markStreamAborted, toLLMMessages, trimHistoryToBudget } from './chatState';
+import {
+  cleanHistoryForRequest,
+  findPageCarrier,
+  markCitationsStale,
+  markStreamAborted,
+  toLLMMessages,
+  trimHistoryToBudget,
+} from './chatState';
 import { useFloatingWindow } from './hooks/useFloatingWindow';
 import { useScrollNav } from './hooks/useScrollNav';
 
@@ -128,12 +152,25 @@ const HistoryDrawer = lazy(() =>
   loadHistoryDrawerModule().then((mod) => ({ default: mod.HistoryDrawer })),
 );
 
+const STREAM_SAVE_INTERVAL_MS = 4000;
+/** Pauses between reads while a page's text is still arriving */
+const PAGE_SETTLE_DELAYS_MS = [300, 400, 500, 800, 1000, 1500];
+const NO_PARAGRAPHS: PageParagraph[] = [];
+
 interface PendingTabNotice {
   tabId: number;
   url: string;
   title: string;
   favIconUrl?: string;
   hasSavedHistory?: boolean;
+}
+
+interface AskSelectionCommand {
+  tabId: number;
+  windowId: number;
+  url: string;
+  text: string;
+  timestamp: number;
 }
 
 interface ViewingHistoryState extends HistoryViewBanner {
@@ -265,10 +302,24 @@ export default function App() {
     null,
   );
   const extractSeqRef = useRef<number>(0);
+  /** While a tab or record is loading, the page and the messages can belong to different chats */
+  const switchingRef = useRef(false);
+  const isClosingRef = useRef(false);
+  /** Tab with a requested summary that has not started yet, so a reload event cannot cancel it */
+  const forcedTabRef = useRef<number | null>(null);
+  /** Last read of each tab, to notice text left over from the previous address and page reloads */
+  const tabReadsRef = useRef<Map<number, PageRead>>(new Map());
+  /** The page as it is now, when the chat keeps using an earlier version of it */
+  const latestPageRef = useRef<PageContext | null>(null);
+  /** Set while the page differs from what the chat is based on */
+  const [pageUpdate, setPageUpdate] = useState<PageFingerprint | null>(null);
   const sessionOverrideSystemRef = useRef<string | undefined>(undefined);
   const sessionEmbeddedContentRef = useRef<boolean>(false);
   const pageImagesCacheRef = useRef<Map<string, LLMImageAttachment[]>>(new Map());
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  /** Text selected on the page, quoted by the next question */
+  const [quote, setQuote] = useState<{ text: string; url: string } | null>(null);
+  const lastAskRef = useRef(0);
   const contextUsageRef = useRef<ContextUsageStats | null>(null);
   const [usageRequest, setUsageRequest] = useState(0);
   const { scrollContainerRef, scrollNavDirection, handleScrollNavClick } = useScrollNav(messages);
@@ -379,6 +430,7 @@ export default function App() {
       nextTelegraph?: TelegraphPublishInfo | null,
       nextExtraPages?: PageContext[],
     ) => {
+      if (switchingRef.current) return;
       const page = nextPage !== undefined ? nextPage : pageRef.current;
       const extras = nextExtraPages !== undefined ? nextExtraPages : extraPagesRef.current;
       const historyView = viewingHistoryRef.current;
@@ -414,7 +466,7 @@ export default function App() {
         primaryReadable?.title || fallbackExtra?.title || page?.title || targetUrl;
       const resolvedFavicon =
         primaryReadable?.favIconUrl || fallbackExtra?.favIconUrl || page?.favIconUrl;
-      saveSession({
+      const session: TabSession = {
         key,
         tabId: page?.tabId ?? fallbackExtra?.tabId ?? -1,
         url: primaryReadable?.url || fallbackExtra?.url || targetUrl,
@@ -430,7 +482,13 @@ export default function App() {
         contextStripped: historyView?.contextStripped || undefined,
         telegraph: resolvedTelegraph,
         updatedAt: now,
-      }).catch(() => {});
+      };
+      if (isClosingRef.current) {
+        // This document is about to go away, so the background has to finish the write
+        chrome.runtime.sendMessage({ type: 'ZEPHYR_SAVE_SESSION', session }).catch(() => {});
+        return;
+      }
+      saveSession(session).catch(() => {});
     },
     [],
   );
@@ -463,14 +521,6 @@ export default function App() {
   const cancelPendingPersist = useCallback(() => {
     persistPendingKeyRef.current = null;
   }, []);
-  useEffect(() => {
-    const targetKey = persistPendingKeyRef.current;
-    if (!targetKey) return;
-    persistPendingKeyRef.current = null;
-    const currentKey = viewingHistoryRef.current?.key || activeSessionKeyRef.current;
-    if (!currentKey || targetKey !== currentKey) return;
-    persistCurrentSession(messages);
-  }, [messages, persistCurrentSession]);
 
   const {
     abortActiveStream,
@@ -479,6 +529,38 @@ export default function App() {
     hasActiveRequest,
     sendStreamRequest,
   } = useChatStream({ setMessages, requestPersist, isZhRef });
+
+  useEffect(() => {
+    const targetKey = persistPendingKeyRef.current;
+    if (!targetKey) return;
+    // The answer has just ended, but this effect belongs to an earlier commit: wait for the final one
+    if (!hasActiveRequest() && messages.some((m) => m.status === 'streaming')) return;
+    persistPendingKeyRef.current = null;
+    const currentKey = viewingHistoryRef.current?.key || activeSessionKeyRef.current;
+    if (!currentKey || targetKey !== currentKey) return;
+    persistCurrentSession(messages);
+  }, [hasActiveRequest, messages, persistCurrentSession]);
+
+  // Closing the panel ends the answer without notice, so keep what has arrived so far
+  useEffect(() => {
+    if (!isStreaming) return;
+    const save = () => {
+      if (!hasActiveRequest()) return;
+      const current = messagesRef.current.map(markStreamAborted);
+      if (hasPersistableMessages(current)) persistCurrentSession(current);
+    };
+    const saveOnClose = () => {
+      isClosingRef.current = true;
+      save();
+    };
+    save();
+    const timer = window.setInterval(save, STREAM_SAVE_INTERVAL_MS);
+    window.addEventListener('pagehide', saveOnClose);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', saveOnClose);
+    };
+  }, [hasActiveRequest, isStreaming, persistCurrentSession]);
 
   /**
    * When switching away from an active stream (tab switch / history switch / return to live page),
@@ -523,6 +605,8 @@ export default function App() {
       displayPromptBuiltin?: boolean;
       overrideSystem?: string;
       embeddedContent?: boolean;
+      /** The page text is part of `userContent` */
+      embedsPage?: boolean;
       baseHistory?: ChatMessage[];
       explicitPage?: PageContext | null;
     }) => {
@@ -581,10 +665,13 @@ export default function App() {
         }
       }
       const effectiveOverrideSystem = opts.overrideSystem ?? sessionOverrideSystemRef.current;
-      const effectiveEmbeddedContent =
-        opts.embeddedContent !== undefined
-          ? opts.embeddedContent
-          : sessionEmbeddedContentRef.current;
+      const cleanHistory = cleanHistoryForRequest(history);
+      // The turn that carries the page text is not sent when its answer was stopped or failed;
+      // the page then has to go into the system prompt
+      const pageCarrierId = opts.embedsPage
+        ? undefined
+        : findPageCarrier(history, cleanHistory, sessionEmbeddedContentRef.current)?.id;
+      const isPageInMessages = Boolean(opts.embedsPage || pageCarrierId);
 
       // Multi-tab mode defaults to text-only extraction to keep multimodal payload size under control
       const pageImageList =
@@ -595,11 +682,11 @@ export default function App() {
         pageImageList.length > 0 && (effectiveSinglePage?.charCount || 0) < 1500;
       const asksAboutVisual =
         /(图|截|画|照片|海报|表格|图表|看下|上面|image|img|pic|picture|screenshot|chart|photo|diagram|visual)/i.test(
-          opts.userContent,
+          splitQuote(opts.userContent).question,
         );
       // Anchor page images to the first user message that carried them so multi-turn
       // requests keep a byte-identical multimodal prefix and hit provider prompt caches.
-      const anchoredHistoryMsg = history.find((m) => m.role === 'user' && m.hasPageImages);
+      const anchoredHistoryMsg = cleanHistory.find((m) => m.role === 'user' && m.hasPageImages);
       const shouldAnchorImagesOnCurrentTurn =
         !anchoredHistoryMsg &&
         pageImageList.length > 0 &&
@@ -615,6 +702,7 @@ export default function App() {
         role: 'user',
         content: opts.userContent,
         hidden: opts.hiddenUser,
+        embedsPage: opts.embedsPage || undefined,
         hasPageImages: shouldAnchorImagesOnCurrentTurn ? true : undefined,
         displayPromptId: opts.displayPromptId,
         displayPromptName: opts.displayPromptName,
@@ -836,7 +924,6 @@ export default function App() {
         }
       }
 
-      const cleanHistory = cleanHistoryForRequest(history);
       const imageAnchorId = anchoredHistoryMsg?.id ?? (shouldAnchorImagesOnCurrentTurn ? userMsg.id : undefined);
 
       // Keep systemPrompt & tool schema byte-identical across turns
@@ -845,7 +932,7 @@ export default function App() {
         effectiveOverrideSystem || curSettings.globalSystemPrompt,
         page,
         curSettings.summaryLanguage,
-        !effectiveEmbeddedContent,
+        !isPageInMessages,
         effectiveIntelligentUI,
         Boolean(llmWebSearchConfig),
         curSettings.videoKeyframesEnabled,
@@ -870,7 +957,7 @@ export default function App() {
       const droppedTurns = trimHistoryToBudget(cleanHistory, historyBudget, [
         imageAnchorId,
         // Templates with embedded page content carry the page in the first user turn — never drop it
-        effectiveEmbeddedContent ? cleanHistory.find((m) => m.role === 'user')?.id : undefined,
+        pageCarrierId,
       ]);
       if (droppedTurns > 0) {
         const notice =
@@ -937,6 +1024,7 @@ export default function App() {
         displayPromptBuiltin: template.isBuiltin,
         overrideSystem: template.overrideSystem,
         embeddedContent,
+        embedsPage: embeddedContent,
         baseHistory: replaceHistory ? [] : messagesRef.current,
         explicitPage: page,
       });
@@ -944,27 +1032,104 @@ export default function App() {
     [runChatTurn],
   );
 
+  const readTabPage = useCallback(async (tabId?: number): Promise<PageContext | undefined> => {
+    const curSettings = settingsRef.current;
+    const page = (await chrome.runtime.sendMessage({
+      type: 'ZEPHYR_EXTRACT_ACTIVE_TAB',
+      tabId,
+      windowId: currentWindowIdRef.current,
+      maxChars: curSettings.contextMaxChars,
+      preferredLang: mapSummaryLanguageToCode(curSettings.summaryLanguage),
+    })) as PageContext | undefined;
+    if (!page || typeof page.tabId !== 'number') return undefined;
+    return { ...page, fingerprint: fingerprintPage(page) };
+  }, [currentWindowIdRef]);
+
+  /** Read again until two reads in a row agree; gives up after about 4.5 s. Null when superseded. */
+  const waitForSettledPage = useCallback(
+    async (
+      first: PageContext,
+      isUnfinished: (page: PageContext) => boolean,
+      isCurrent: () => boolean,
+    ): Promise<PageContext | null> => {
+      let page = first;
+      for (const delay of PAGE_SETTLE_DELAYS_MS) {
+        await new Promise((resolve) => window.setTimeout(resolve, delay));
+        if (!isCurrent()) return null;
+        const next = await readTabPage(first.tabId);
+        if (!isCurrent()) return null;
+        if (!next || next.restricted) return page;
+        const agrees =
+          !isUnfinished(page) &&
+          !isUnfinished(next) &&
+          page.fingerprint?.marks === next.fingerprint?.marks;
+        page = next;
+        if (agrees) break;
+      }
+      return page;
+    },
+    [readTabPage],
+  );
+
+  const rememberTabRead = useCallback((page: PageContext) => {
+    tabReadsRef.current.set(page.tabId, {
+      urlKey: normalizeComparableUrl(page.url),
+      documentTime: page.documentTime,
+      documentLoaded: page.documentLoaded,
+      fingerprint: page.fingerprint,
+    });
+  }, []);
+
+  /** Use `page` for the chat; `latest` is the page as it was just read. */
+  const applyChatPage = useCallback((page: PageContext, latest: PageContext, outdated: boolean) => {
+    setPageContext(page);
+    pageRef.current = page;
+    latestPageRef.current = page === latest ? null : latest;
+    setPageUpdate(outdated ? (latest.fingerprint ?? null) : null);
+  }, []);
+
+  // A new chat starts from the page as it is now, not from the version the cleared chat was using
+  useEffect(() => {
+    const latest = latestPageRef.current;
+    if (messages.length > 0 || !latest || viewingHistoryRef.current) return;
+    applyChatPage(latest, latest, false);
+  }, [applyChatPage, messages.length]);
+
   const extractAndSyncTab = useCallback(
-    async (opts?: {
+    async (request?: {
       tabId?: number;
       forceSummarize?: boolean;
       ignoreCache?: boolean;
       preserveExtraPages?: boolean;
+      /** The panel was opened to ask something else */
+      skipAutoSummary?: boolean;
     }) => {
       const seq = ++extractSeqRef.current;
-      cancelPendingPersist();
+      const isCurrent = () => seq === extractSeqRef.current;
+      const opts =
+        request?.tabId !== undefined && request.tabId === forcedTabRef.current
+          ? { ...request, forceSummarize: true }
+          : request;
+      forcedTabRef.current = (opts?.forceSummarize && opts.tabId) || null;
+      flushAbortedSessionBeforeSwitch();
+      switchingRef.current = true;
       const shouldPreserveExtras =
         Boolean(opts?.preserveExtraPages) &&
         !viewingHistoryRef.current &&
         extraPagesRef.current.length > 0;
       const prevExtraPages = shouldPreserveExtras ? extraPagesRef.current : [];
-      const prevMultiKey = shouldPreserveExtras ? multiTabSessionKeyRef.current : null;
+      // A refreshed multi-tab chat gets a new key, so the old one stays in history
+      const prevMultiKey =
+        shouldPreserveExtras && messagesRef.current.length === 0
+          ? multiTabSessionKeyRef.current
+          : null;
       const prevPageNormUrl =
         shouldPreserveExtras && pageRef.current?.url
           ? normalizeComparableUrl(pageRef.current.url)
           : '';
       setExtracting(true);
       setPendingTab(null);
+      setPageUpdate(null);
       setViewingHistory(null);
       viewingHistoryRef.current = null;
       if (!shouldPreserveExtras) {
@@ -973,17 +1138,10 @@ export default function App() {
         multiTabSessionKeyRef.current = null;
       }
       try {
-        const curSettings = settingsRef.current;
-        const extracted = (await chrome.runtime.sendMessage({
-          type: 'ZEPHYR_EXTRACT_ACTIVE_TAB',
-          tabId: opts?.tabId,
-          maxChars: curSettings.contextMaxChars,
-          preferredLang: mapSummaryLanguageToCode(curSettings.summaryLanguage),
-        })) as PageContext | undefined;
+        const firstRead = await readTabPage(opts?.tabId);
+        if (!isCurrent()) return;
 
-        if (seq !== extractSeqRef.current) return;
-
-        if (!extracted || typeof extracted.tabId !== 'number') {
+        if (!firstRead) {
           const manageAddr = getExtensionsManageAddress();
           throw new Error(
             t(
@@ -993,10 +1151,21 @@ export default function App() {
           );
         }
 
+        let extracted: PageContext = firstRead;
+        const previousRead = tabReadsRef.current.get(extracted.tabId);
+        const isLeftover = (page: PageContext) =>
+          isLeftoverText(previousRead, page, normalizeComparableUrl(page.url));
+        if (isLeftover(extracted)) {
+          const settled = await waitForSettledPage(extracted, isLeftover, isCurrent);
+          if (!settled) return;
+          extracted = settled;
+        }
+        const isTextReliable = !isLeftover(extracted);
+        rememberTabRead(extracted);
+
         liveTabRef.current = { tabId: extracted.tabId, url: extracted.url };
         setLiveTabUrl(extracted.url);
-        setPageContext(extracted);
-        pageRef.current = extracted;
+        applyChatPage(extracted, extracted, false);
 
         const extractedNormUrl = normalizeComparableUrl(extracted.url);
         const keepExtrasOnSamePage =
@@ -1026,7 +1195,28 @@ export default function App() {
           const cached = await loadSession(key).catch(() => undefined);
           if (seq !== extractSeqRef.current) return;
           if (cached && hasPersistableMessages(cached.messages) && !opts?.forceSummarize) {
-            setMessages(cached.messages);
+            const savedPage = cached.pageContext;
+            if (savedPage && isTextReliable && isPageOutdated(savedPage, extracted)) {
+              // Text that is still arriving also looks like a change
+              const settled = await waitForSettledPage(
+                extracted,
+                (page) => isStillLoading(savedPage, page),
+                isCurrent,
+              );
+              if (!settled) return;
+              if (makeSessionKey(settled.url) === key) {
+                extracted = settled;
+                rememberTabRead(extracted);
+              }
+            }
+            const restored = savedPage
+              ? reconcilePage(savedPage, extracted, isTextReliable)
+              : { page: extracted, outdated: false, citationsStale: false };
+            const restoredMessages = restored.citationsStale
+              ? markCitationsStale(cached.messages)
+              : cached.messages;
+            applyChatPage(restored.page, extracted, restored.outdated);
+            setMessages(restoredMessages);
             const cachedOverride = cached.paramsOverride || {};
             setParamsOverride(cachedOverride);
             paramsOverrideRef.current = cachedOverride;
@@ -1044,9 +1234,14 @@ export default function App() {
               Boolean(cached.contextStripped) ||
               Date.now() - (cached.updatedAt || 0) > 5 * 60 * 1000;
 
-            // Refresh stored record with the freshly extracted pageContext while preserving original updatedAt
+            // Refresh the stored record with the page text now in use while preserving original updatedAt
             // so simply revisiting an older page does not bump it to "Today / Just now".
-            if (cached.contextStripped || cached.tabId !== extracted.tabId) {
+            if (
+              !extracted.restricted &&
+              (cached.contextStripped ||
+                cached.tabId !== extracted.tabId ||
+                restored.citationsStale)
+            ) {
               saveSession(
                 {
                   ...cached,
@@ -1055,7 +1250,8 @@ export default function App() {
                   url: extracted.url,
                   title: extracted.title || cached.title,
                   favIconUrl: extracted.favIconUrl || cached.favIconUrl,
-                  pageContext: extracted,
+                  pageContext: restored.page,
+                  messages: restoredMessages,
                   contextStripped: undefined,
                   updatedAt: cached.updatedAt || Date.now(),
                 },
@@ -1063,7 +1259,7 @@ export default function App() {
               ).catch(() => {});
             }
 
-            if (isRestoredAcrossSession) {
+            if (isRestoredAcrossSession && !restored.outdated) {
               pushToast(
                 'info',
                 t('已恢复该网页的历史对话', 'Restored previous chat for this page'),
@@ -1074,7 +1270,11 @@ export default function App() {
           }
         }
 
-        if (seq !== extractSeqRef.current) return;
+        // Summarizing again keeps the old chat as a history record of its own
+        if (activeSessionKeyRef.current === key && (opts?.ignoreCache || opts?.forceSummarize)) {
+          await archiveSession(key).catch(() => {});
+        }
+        if (!isCurrent()) return;
         setMessages([]);
         setParamsOverride({});
         paramsOverrideRef.current = {};
@@ -1085,6 +1285,7 @@ export default function App() {
         setSessionTelegraph(undefined);
         sessionTelegraphRef.current = undefined;
         setPendingProtocolSwitch(null);
+        switchingRef.current = false;
 
         const latestSettings = settingsRef.current;
         const profile =
@@ -1102,7 +1303,11 @@ export default function App() {
           !extracted.restricted &&
           hasReadablePayload &&
           isProfileConfigured(profile) &&
-          (opts?.forceSummarize || (latestSettings.autoSummarizeOnOpen && !isVideoWithoutCaptions));
+          (opts?.forceSummarize ||
+            (latestSettings.autoSummarizeOnOpen &&
+              !opts?.skipAutoSummary &&
+              !isVideoWithoutCaptions &&
+              isTextReliable));
 
         if (shouldAutoSummarize) {
           const prompts = getAllPrompts(latestSettings.customPrompts);
@@ -1121,10 +1326,103 @@ export default function App() {
       } finally {
         if (seq === extractSeqRef.current) {
           setExtracting(false);
+          switchingRef.current = false;
+          forcedTabRef.current = null;
         }
       }
     },
-    [cancelPendingPersist, pushToast, runPromptTemplate],
+    [
+      applyChatPage,
+      flushAbortedSessionBeforeSwitch,
+      pushToast,
+      readTabPage,
+      rememberTabRead,
+      runPromptTemplate,
+      waitForSettledPage,
+    ],
+  );
+
+  /** The tab finished loading the page the chat is about: if it was reloaded, read it again. */
+  const syncReloadedPage = useCallback(
+    async (tabId: number) => {
+      const page = pageRef.current;
+      const read = tabReadsRef.current.get(tabId);
+      if (
+        !page ||
+        !read ||
+        page.contentType === 'video' ||
+        extraPagesRef.current.length > 0 ||
+        isRestrictedUrl(page.url)
+      ) {
+        return;
+      }
+      const seq = extractSeqRef.current;
+      const isCurrent = () =>
+        seq === extractSeqRef.current &&
+        pageRef.current === page &&
+        !viewingHistoryRef.current &&
+        extraPagesRef.current.length === 0;
+
+      // Scrolling a forum thread changes its address too, so make sure this is a new document
+      const doc = (await chrome.tabs
+        .sendMessage(tabId, { type: 'ZEPHYR_DOCUMENT_TIME' })
+        .catch(() => undefined)) as { documentTime?: number } | undefined;
+      if (!isCurrent() || typeof doc?.documentTime !== 'number') return;
+      if (doc.documentTime === read.documentTime && read.documentLoaded !== false) return;
+
+      if (messagesRef.current.length === 0 && (page.restricted || page.charCount === 0)) {
+        extractAndSyncTab({ tabId });
+        return;
+      }
+
+      let fresh = (await readTabPage(tabId)) ?? null;
+      if (!isCurrent() || !fresh) return;
+      if (isStillLoading(page, fresh) || isPageOutdated(page, fresh)) {
+        fresh = await waitForSettledPage(fresh, (p) => isStillLoading(page, p), isCurrent);
+      }
+      if (
+        !fresh ||
+        fresh.restricted ||
+        isStillLoading(page, fresh) ||
+        normalizeComparableUrl(fresh.url) !== normalizeComparableUrl(page.url)
+      ) {
+        return;
+      }
+      rememberTabRead(fresh);
+      if (messagesRef.current.length === 0) {
+        applyChatPage(fresh, fresh, false);
+        return;
+      }
+      const reconciled = reconcilePage(page, fresh);
+      applyChatPage(reconciled.page, fresh, reconciled.outdated);
+      if (reconciled.citationsStale) setMessages((prev) => markCitationsStale(prev));
+    },
+    [applyChatPage, extractAndSyncTab, readTabPage, rememberTabRead, waitForSettledPage],
+  );
+
+  const isPageInChat = useCallback(
+    (tabId: number, url: string) =>
+      !viewingHistoryRef.current &&
+      [pageRef.current, ...extraPagesRef.current].some(
+        (p) => p?.tabId === tabId && normalizeComparableUrl(p.url) === normalizeComparableUrl(url),
+      ),
+    [],
+  );
+
+  /** "Ask more" on the page: show the chat of that page with the selected text quoted */
+  const askAboutSelection = useCallback(
+    async (command: AskSelectionCommand) => {
+      // A panel that has just opened can get the same command twice
+      if (lastAskRef.current === command.timestamp) return;
+      lastAskRef.current = command.timestamp;
+      setQuote({ text: command.text, url: command.url });
+      if (!isPageInChat(command.tabId, command.url)) {
+        await extractAndSyncTab({ tabId: command.tabId, skipAutoSummary: true });
+      }
+      // The input is disabled until the page has been read
+      window.setTimeout(() => inputRef.current?.focus(), 60);
+    },
+    [extractAndSyncTab, isPageInChat],
   );
 
   // Initial load: verify floating launch token (prevent third-party iframe abuse), load settings & tab context
@@ -1143,30 +1441,33 @@ export default function App() {
       setSettingsLoaded(true);
 
       let forceSummarize = false;
+      let askCommand: AskSelectionCommand | undefined;
       let targetTabId: number | undefined = pinnedTabId;
       try {
-        let pending: { type?: string; tabId?: number; timestamp?: number } | undefined;
+        let pending: ({ type?: string } & Partial<AskSelectionCommand>) | undefined;
         if (chrome.storage?.session?.get) {
           const sessionData = await chrome.storage.session.get('zephyr:pendingCommand');
-          pending = sessionData?.['zephyr:pendingCommand'] as
-            | { type?: string; tabId?: number; timestamp?: number }
-            | undefined;
-          if (pending && pending.type === 'SUMMARIZE' && Date.now() - (pending.timestamp || 0) < 6000) {
-            if (!pinnedTabId || !pending.tabId || pending.tabId === pinnedTabId) {
-              forceSummarize = true;
-              targetTabId = pinnedTabId ?? pending.tabId;
-              await chrome.storage.session.remove('zephyr:pendingCommand');
-            }
+          pending = sessionData?.['zephyr:pendingCommand'] as typeof pending;
+          if (
+            (pending?.type !== 'SUMMARIZE' && pending?.type !== 'ASK_SELECTION') ||
+            Date.now() - (pending.timestamp || 0) >= 6000 ||
+            (pinnedTabId && pending.tabId && pending.tabId !== pinnedTabId)
+          ) {
+            pending = undefined;
+          } else {
+            await chrome.storage.session.remove('zephyr:pendingCommand');
           }
         } else {
           const res = (await chrome.runtime.sendMessage({
             type: 'ZEPHYR_CONSUME_PENDING_COMMAND',
             tabId: pinnedTabId,
-          })) as { ok?: boolean; pending?: { type?: string; tabId?: number } | null } | undefined;
-          if (res?.pending?.type === 'SUMMARIZE') {
-            forceSummarize = true;
-            targetTabId = pinnedTabId ?? res.pending.tabId;
-          }
+          })) as { ok?: boolean; pending?: typeof pending | null } | undefined;
+          pending = res?.pending ?? undefined;
+        }
+        if (pending) {
+          targetTabId = pinnedTabId ?? pending.tabId;
+          if (pending.type === 'ASK_SELECTION') askCommand = pending as AskSelectionCommand;
+          else forceSummarize = true;
         }
       } catch {
         // ignore
@@ -1176,6 +1477,10 @@ export default function App() {
         setSettings(next);
       });
 
+      if (askCommand) {
+        await askAboutSelection(askCommand);
+        return;
+      }
       await extractAndSyncTab({ tabId: targetTabId, forceSummarize });
     })();
 
@@ -1183,13 +1488,43 @@ export default function App() {
       mounted = false;
       unsub?.();
     };
-  }, [extractAndSyncTab, pinnedTabId, verifyFloatingLaunchToken]);
+  }, [askAboutSelection, extractAndSyncTab, pinnedTabId, verifyFloatingLaunchToken]);
+
+  /** Each browser window has a side panel of its own, but all of them receive every tab event */
+  const isOwnWindow = useCallback(
+    (windowId?: number) =>
+      windowId === undefined ||
+      currentWindowIdRef.current === undefined ||
+      windowId === currentWindowIdRef.current,
+    [currentWindowIdRef],
+  );
 
   // Listen to shortcut command while side panel or floating window is already open
   useEffect(() => {
-    const onMessage = (message: { type?: string; tabId?: number }) => {
+    const onMessage = (
+      message: { type?: string; tabId?: number; windowId?: number; text?: string },
+      sender: chrome.runtime.MessageSender,
+      sendResponse: (response: unknown) => void,
+    ) => {
+      if (message?.type === 'ZEPHYR_SELECTION') {
+        // No answer means this panel shows another page; the selection then gets a button on the page
+        const { id, url } = sender.tab ?? {};
+        if (isFloatingMode || !id || !url || !isPageInChat(id, url)) return;
+        if (message.text) setQuote({ text: message.text, url });
+        // Deselecting takes the quote away unless a question about it is being written
+        else if (!inputRef.current?.value.trim()) setQuote(null);
+        sendResponse({ ok: true });
+        return;
+      }
+      if (message?.type === 'ZEPHYR_COMMAND_ASK_SELECTION') {
+        if (pinnedTabId ? message.tabId !== pinnedTabId : !isOwnWindow(message.windowId)) return;
+        chrome.storage.session?.remove('zephyr:pendingCommand').catch(() => {});
+        void askAboutSelection(message as AskSelectionCommand);
+        return;
+      }
       if (message?.type === 'ZEPHYR_COMMAND_SUMMARIZE') {
         if (pinnedTabId && message.tabId && message.tabId !== pinnedTabId) return;
+        if (!pinnedTabId && !isOwnWindow(message.windowId)) return;
         chrome.storage.session?.remove('zephyr:pendingCommand').catch(() => {});
         extractAndSyncTab({
           tabId: pinnedTabId ?? message.tabId,
@@ -1200,15 +1535,23 @@ export default function App() {
     };
     chrome.runtime.onMessage.addListener(onMessage);
     return () => chrome.runtime.onMessage.removeListener(onMessage);
-  }, [extractAndSyncTab, pinnedTabId]);
+  }, [
+    askAboutSelection,
+    extractAndSyncTab,
+    isFloatingMode,
+    isOwnWindow,
+    isPageInChat,
+    pinnedTabId,
+  ]);
 
   // Tab switch / navigation awareness (including SPA URL changes on Bilibili & YouTube)
   useEffect(() => {
     // Firefox web-embedded floating iframes lack chrome.tabs (Bug 1443253); they are pinned to pinnedTabId anyway.
     if (!chrome.tabs?.onActivated || !chrome.tabs?.onUpdated) return;
     let debounceTimer: number | undefined;
+    let loadedTabId: number | undefined;
 
-    const handleTabChange = async (tabId: number) => {
+    const handleTabChange = async (tabId: number, hasLoaded = false) => {
       if (isFloatingMode && pinnedTabId && tabId !== pinnedTabId) return;
       const tab = await chrome.tabs.get(tabId).catch(() => undefined);
       if (!tab?.url) return;
@@ -1246,6 +1589,7 @@ export default function App() {
         normalizeComparableUrl(curPage.url) === normalizeComparableUrl(tab.url)
       ) {
         setPendingTab(null);
+        if (hasLoaded) syncReloadedPage(tab.id!);
         return;
       }
 
@@ -1275,24 +1619,29 @@ export default function App() {
         window.clearTimeout(debounceTimer);
       }
       if (delayMs <= 0) {
-        handleTabChange(tabId);
+        // The tab may have been reloaded while it was in the background
+        handleTabChange(tabId, true);
       } else {
         debounceTimer = window.setTimeout(() => {
           debounceTimer = undefined;
-          handleTabChange(tabId);
+          const hasLoaded = loadedTabId === tabId;
+          loadedTabId = undefined;
+          handleTabChange(tabId, hasLoaded);
         }, delayMs);
       }
     };
 
     const onActivated = (info: chrome.tabs.OnActivatedInfo) => {
-      if (isFloatingMode) return;
+      if (isFloatingMode || !isOwnWindow(info.windowId)) return;
       scheduleTabChange(info.tabId, 0);
     };
 
     const onUpdated = (tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => {
       if (isFloatingMode && pinnedTabId && tabId !== pinnedTabId) return;
-      if ((!isFloatingMode && !tab.active) || !tab.url) return;
+      if (!isFloatingMode && (!tab.active || !isOwnWindow(tab.windowId))) return;
+      if (!tab.url) return;
       if (changeInfo.status === 'complete') {
+        loadedTabId = tabId;
         scheduleTabChange(tabId, 120);
       } else if (changeInfo.url) {
         // SPA navigation (e.g., switching Bilibili part/video or YouTube video without full reload)
@@ -1309,7 +1658,14 @@ export default function App() {
       chrome.tabs.onActivated.removeListener(onActivated);
       chrome.tabs.onUpdated.removeListener(onUpdated);
     };
-  }, [extractAndSyncTab, flushAbortedSessionBeforeSwitch, isFloatingMode, pinnedTabId]);
+  }, [
+    extractAndSyncTab,
+    flushAbortedSessionBeforeSwitch,
+    isFloatingMode,
+    isOwnWindow,
+    pinnedTabId,
+    syncReloadedPage,
+  ]);
 
   const handleSeekVideo = useCallback(
     async (seconds: number) => {
@@ -1326,6 +1682,7 @@ export default function App() {
         .sendMessage({
           type: 'ZEPHYR_SEEK_VIDEO',
           tabId: page.tabId,
+          pageUrl: page.url,
           seconds,
         })
         .catch(() => ({ ok: false }))) as { ok?: boolean };
@@ -1357,6 +1714,7 @@ export default function App() {
         .sendMessage({
           type: 'ZEPHYR_SEEK_VIDEO',
           tabId: page.tabId,
+          pageUrl: page.url,
           seconds,
           captureHd: true,
         })
@@ -1396,7 +1754,12 @@ export default function App() {
   const handleRemoveExtraPage = useCallback(
     (tabId: number, url: string) => {
       const targetNorm = normalizeComparableUrl(url);
-      const nextExtras = extraPagesRef.current.filter(
+      // Existing answers cite the tabs by number
+      const numbered =
+        messagesRef.current.length > 0
+          ? numberExtraPages(pageRef.current, extraPagesRef.current)
+          : extraPagesRef.current.map((p) => ({ ...p, sourceNumber: undefined }));
+      const nextExtras = numbered.filter(
         (p) => p.tabId !== tabId && normalizeComparableUrl(p.url) !== targetNorm,
       );
       setExtraPages(nextExtras);
@@ -1517,7 +1880,16 @@ export default function App() {
           multiTabSessionKeyRef.current = makeMultiTabSessionKey();
           activeSessionKeyRef.current = multiTabSessionKeyRef.current;
         }
-        const nextExtras = [...latestExtras, extracted];
+        const nextExtras = [
+          ...latestExtras,
+          {
+            ...extracted,
+            sourceNumber: nextSourceNumber(
+              buildSessionSourcePages(latestPrimary, latestExtras),
+              messagesRef.current,
+            ),
+          },
+        ];
         setExtraPages(nextExtras);
         extraPagesRef.current = nextExtras;
 
@@ -1588,7 +1960,7 @@ export default function App() {
       const sources = buildSessionSourcePages(pageRef.current, extraPagesRef.current);
       const isCrossSource = typeof sourceIndex === 'number' && sourceIndex > 0 && sources.length > 1;
       const targetPage = isCrossSource
-        ? sources[sourceIndex - 1]
+        ? sources.find((source, i) => getSourceNumber(source, i) === sourceIndex)
         : pageRef.current && !pageRef.current.restricted
           ? pageRef.current
           : sources[0] ?? pageRef.current;
@@ -1616,6 +1988,11 @@ export default function App() {
           tabId: targetPage.tabId,
           index,
           snippet,
+          // The numbers on the page belong to its new version, so the text has to match as well
+          matchText:
+            targetPage === pageRef.current &&
+            latestPageRef.current !== null &&
+            latestPageRef.current.paragraphs !== targetPage.paragraphs,
           seekTime,
           postNumber: matchedPara?.postNumber,
           postId: matchedPara?.postId,
@@ -1655,6 +2032,27 @@ export default function App() {
     [pushToast, t],
   );
 
+  /** Keep the current summary: remember this version of the page so it is not reported again. */
+  const handleDismissPageUpdate = useCallback(() => {
+    const page = pageRef.current;
+    if (!page || !pageUpdate) return;
+    const nextPage = { ...page, seenFingerprint: pageUpdate };
+    setPageUpdate(null);
+    setPageContext(nextPage);
+    pageRef.current = nextPage;
+    const key = activeSessionKeyRef.current;
+    loadSession(key)
+      .then((saved) =>
+        saved?.pageContext
+          ? saveSession(
+              { ...saved, pageContext: { ...saved.pageContext, seenFingerprint: pageUpdate } },
+              { preserveUpdatedAt: true },
+            )
+          : undefined,
+      )
+      .catch(() => {});
+  }, [pageUpdate]);
+
   const handleRegenerate = useCallback(
     (assistantMessageId: string) => {
       const idx = messagesRef.current.findIndex((m) => m.id === assistantMessageId);
@@ -1673,6 +2071,16 @@ export default function App() {
         return;
       }
       const baseHistory = messagesRef.current.slice(0, idx - 1);
+      const cur = settingsRef.current;
+      const profile = cur.profiles.find((p) => p.id === cur.activeProfileId) || cur.profiles[0];
+      if (idx < messagesRef.current.length - 1 && isProfileConfigured(profile)) {
+        // The answers after this one go away, so the history keeps the chat as it was
+        archiveSession(activeSessionKeyRef.current, true).catch(() => {});
+        pushToast(
+          'info',
+          t('原来的对话已存入历史记录', 'The previous version is in your history'),
+        );
+      }
       runChatTurn({
         userContent: prevUser.content,
         hiddenUser: prevUser.hidden,
@@ -1681,6 +2089,10 @@ export default function App() {
         displayPromptBuiltin: prevUser.displayPromptBuiltin,
         overrideSystem: sessionOverrideSystemRef.current,
         embeddedContent: sessionEmbeddedContentRef.current,
+        embedsPage:
+          prevUser.embedsPage ??
+          (sessionEmbeddedContentRef.current &&
+            prevUser === messagesRef.current.find((m) => m.role === 'user')),
         baseHistory,
       });
     },
@@ -1786,9 +2198,12 @@ export default function App() {
 
       const seq = ++extractSeqRef.current;
       setExtracting(false);
+      forcedTabRef.current = null;
       flushAbortedSessionBeforeSwitch();
+      switchingRef.current = true;
       const session = await loadSession(item.key).catch(() => undefined);
       if (seq !== extractSeqRef.current) return;
+      switchingRef.current = false;
       if (!session || !hasPersistableMessages(session.messages)) {
         pushToast(
           'info',
@@ -1828,8 +2243,7 @@ export default function App() {
       viewingHistoryRef.current = nextHistoryState;
       setPendingTab(null);
       setPendingProtocolSwitch(null);
-      setPageContext(archivedPage);
-      pageRef.current = archivedPage;
+      applyChatPage(archivedPage, archivedPage, false);
       setExtraPages(archivedExtras);
       extraPagesRef.current = archivedExtras;
       setMessages(session.messages);
@@ -1844,7 +2258,14 @@ export default function App() {
       setSessionTelegraph(session.telegraph);
       sessionTelegraphRef.current = session.telegraph;
     },
-    [extractAndSyncTab, flushAbortedSessionBeforeSwitch, pinnedTabId, pushToast, t],
+    [
+      applyChatPage,
+      extractAndSyncTab,
+      flushAbortedSessionBeforeSwitch,
+      pinnedTabId,
+      pushToast,
+      t,
+    ],
   );
 
   const handleDeleteHistorySession = useCallback(
@@ -2036,21 +2457,30 @@ export default function App() {
       return;
     }
 
-    abortActiveStream({ skipPersist: true });
-    cancelPendingPersist();
-    setMessages([]);
-    setExtraPages([]);
-    extraPagesRef.current = [];
-    multiTabSessionKeyRef.current = null;
-    setSessionProtocol(null);
-    sessionProtocolRef.current = null;
-    sessionOverrideSystemRef.current = undefined;
-    sessionEmbeddedContentRef.current = false;
-    if (activeSessionKeyRef.current) {
-      deleteSession(activeSessionKeyRef.current).catch(() => {});
-    }
-    if (pageRef.current?.url) {
-      activeSessionKeyRef.current = makeSessionKey(pageRef.current.url);
+    flushAbortedSessionBeforeSwitch();
+    const previousKey = activeSessionKeyRef.current;
+    if (viewingHistoryRef.current) {
+      setViewingHistory(null);
+      viewingHistoryRef.current = null;
+      extractAndSyncTab({ tabId: pinnedTabId, forceSummarize: false });
+    } else {
+      setMessages([]);
+      setExtraPages([]);
+      extraPagesRef.current = [];
+      multiTabSessionKeyRef.current = null;
+      setSessionProtocol(null);
+      sessionProtocolRef.current = null;
+      sessionOverrideSystemRef.current = undefined;
+      sessionEmbeddedContentRef.current = false;
+      setSessionTelegraph(undefined);
+      sessionTelegraphRef.current = undefined;
+      // The old chat stays in the history; a multi-tab chat already has a key of its own
+      if (previousKey && !isMultiTabSessionKey(previousKey)) {
+        archiveSession(previousKey).catch(() => {});
+      }
+      if (pageRef.current?.url) {
+        activeSessionKeyRef.current = makeSessionKey(pageRef.current.url);
+      }
     }
 
     const cleanedOverride = resetModelScopedOverrides(paramsOverrideRef.current);
@@ -2072,12 +2502,15 @@ export default function App() {
       localeRef.current === 'zh-CN'
         ? `已开启新对话并切换至 ${modelId}`
         : `Started new chat with ${modelId}`,
+      previousKey ? t('原来的对话在历史记录里', 'The previous chat is in your history') : undefined,
     );
   }, [
-    abortActiveStream,
-    cancelPendingPersist,
+    extractAndSyncTab,
+    flushAbortedSessionBeforeSwitch,
     handleUpdateSettings,
     pendingProtocolSwitch,
+    pinnedTabId,
+    t,
     pushToast,
     resetModelScopedOverrides,
   ]);
@@ -2663,6 +3096,15 @@ export default function App() {
   );
 
   const profileConfigured = isProfileConfigured(activeProfile);
+  // A quote belongs to its page: it is not shown in the chat of another one
+  const activeQuote =
+    quote &&
+    !viewingHistory &&
+    [pageContext, ...extraPages].some(
+      (p) => p && normalizeComparableUrl(p.url) === normalizeComparableUrl(quote.url),
+    )
+      ? quote.text
+      : '';
   const defaultSummaryDisplay = localizePromptDisplay(defaultSummaryPrompt, resolvedLocale);
   const isVideoPage = pageContext?.contentType === 'video';
   const isVideoWithoutCaptions =
@@ -2712,6 +3154,7 @@ export default function App() {
         extracting={extracting}
         hasMessages={messages.length > 0}
         pendingTab={pendingTab}
+        pageUpdated={pageUpdate !== null}
         historyBanner={viewingHistory}
         onRefresh={() =>
           extractAndSyncTab({
@@ -2750,6 +3193,15 @@ export default function App() {
           });
         }}
         onDismissPendingTab={() => setPendingTab(null)}
+        onUpdateSummary={() =>
+          extractAndSyncTab({
+            tabId: pageContext?.tabId ?? pinnedTabId,
+            ignoreCache: true,
+            forceSummarize: true,
+            preserveExtraPages: true,
+          })
+        }
+        onDismissPageUpdate={handleDismissPageUpdate}
         onSeekVideo={isVideoPage && !viewingHistory ? handleSeekVideo : undefined}
         floatingExpanded={isFloatingMode ? floatingExpanded : undefined}
         onToggleFloatingExpanded={isFloatingMode ? handleToggleFloatingExpanded : undefined}
@@ -3038,26 +3490,36 @@ export default function App() {
           </m.div>
         ) : (
           messages.map((msg, idx) => (
-            <StreamingMessage
+            <ErrorBoundary
               key={msg.id}
-              message={msg}
-              isFirstMessage={idx === 0}
-              isVideo={isVideoPage && !isMultiTabSession}
-              videoKeyframesEnabled={settings.videoKeyframesEnabled}
-              tabId={viewingHistory ? undefined : pageContext?.tabId}
-              videoMeta={isMultiTabSession ? undefined : pageContext?.video}
-              paragraphs={pageParagraphs}
-              sources={isMultiTabSession ? sessionSources : undefined}
-              showThinkingTrace={settings.showThinkingTrace}
-              onCiteClick={handleCiteClick}
-              onSeekVideo={isVideoPage && !isMultiTabSession ? handleSeekVideo : undefined}
-              onSeekVideoCapture={isVideoPage && !isMultiTabSession ? handleSeekVideoCapture : undefined}
-              onFollowUpClick={handleFollowUpClick}
-              onRegenerate={handleRegenerate}
-              onCopy={handleCopyText}
-              onShareTelegraph={(messageId) => setTelegraphTargetId(messageId)}
-              onViewStateChange={handleViewStateChange}
-            />
+              resetKey={msg.content}
+              fallback={
+                <div className="ui-note !block">
+                  <div>{t('这条回答无法显示，下面是原文。', 'This answer cannot be displayed. Its plain text:')}</div>
+                  <div className="mt-2 whitespace-pre-wrap break-words">{msg.content}</div>
+                </div>
+              }
+            >
+              <StreamingMessage
+                message={msg}
+                isFirstMessage={idx === 0}
+                isVideo={isVideoPage && !isMultiTabSession}
+                videoKeyframesEnabled={settings.videoKeyframesEnabled}
+                tabId={viewingHistory ? undefined : pageContext?.tabId}
+                videoMeta={isMultiTabSession ? undefined : pageContext?.video}
+                paragraphs={msg.citationsStale ? NO_PARAGRAPHS : pageParagraphs}
+                sources={isMultiTabSession ? sessionSources : undefined}
+                showThinkingTrace={settings.showThinkingTrace}
+                onCiteClick={handleCiteClick}
+                onSeekVideo={isVideoPage && !isMultiTabSession ? handleSeekVideo : undefined}
+                onSeekVideoCapture={isVideoPage && !isMultiTabSession ? handleSeekVideoCapture : undefined}
+                onFollowUpClick={handleFollowUpClick}
+                onRegenerate={handleRegenerate}
+                onCopy={handleCopyText}
+                onShareTelegraph={setTelegraphTargetId}
+                onViewStateChange={handleViewStateChange}
+              />
+            </ErrorBoundary>
           ))
         )}
         </div>
@@ -3244,7 +3706,13 @@ export default function App() {
           persistCurrentSession(messagesRef.current, undefined, next);
         }}
         onSaveOverrideToProfile={handleSaveOverrideToProfile}
-        onSubmitText={(text) => runChatTurn({ userContent: text })}
+        quote={activeQuote}
+        onClearQuote={() => setQuote(null)}
+        onSubmitText={(text) => {
+          void runChatTurn({ userContent: joinQuote(activeQuote, text) });
+          if (profileConfigured) setQuote(null);
+          return profileConfigured;
+        }}
         onTriggerPromptTemplate={(tpl) => runPromptTemplate(tpl)}
         onManagePrompts={() => {
           setHistoryOpen(false);

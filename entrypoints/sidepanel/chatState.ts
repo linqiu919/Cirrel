@@ -181,6 +181,19 @@ export function cleanHistoryForRequest(history: ChatMessage[]): ChatMessage[] {
   return clean;
 }
 
+/** The turn holding the page text, if it is still part of the request. */
+export function findPageCarrier(
+  history: ChatMessage[],
+  cleanHistory: ChatMessage[],
+  isEmbeddedSession: boolean,
+): ChatMessage | undefined {
+  const flagged = cleanHistory.findLast((m) => m.embedsPage);
+  if (flagged || !isEmbeddedSession || history.some((m) => m.embedsPage)) return flagged;
+  // Chats saved before the flag existed carry the page in their first turn
+  const first = history.find((m) => m.role === 'user');
+  return cleanHistory.find((m) => m === first);
+}
+
 /**
  * Context-window guard: once history no longer fits `budgetTokens`, drop the oldest turns (never the
  * pinned ones) instead of letting every later request fail with a 400. Only kicks in when over budget,
@@ -191,7 +204,6 @@ export function trimHistoryToBudget(
   budgetTokens: number,
   pinnedIds: Array<string | undefined>,
 ): number {
-  if (budgetTokens <= 0) return 0;
   const pinned = new Set(pinnedIds.filter(Boolean));
   const msgTokens = (m: ChatMessage) => estimateTokens(m.content) + 6;
   let total = history.reduce((acc, m) => acc + msgTokens(m), 0);
@@ -220,4 +232,9 @@ export function toLLMMessages(
         ? { role: m.role, content: m.content, images }
         : { role: m.role, content: m.content },
     );
+}
+
+/** The text behind the existing answers is gone, so their citation numbers lead nowhere. */
+export function markCitationsStale(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m) => (m.role === 'assistant' ? { ...m, citationsStale: true } : m));
 }

@@ -30,6 +30,7 @@ export interface WebSearchResult {
   sources: WebSearchSource[];
   latencyMs: number;
   rateLimited?: boolean;
+  timedOut?: boolean;
   message?: string;
 }
 
@@ -224,8 +225,8 @@ export async function executeWebSearchToolCall(params: {
       break;
     }
 
-    // Record short cooldown when an engine hits rate-limit or network block so follow-ups switch immediately
-    if (!res.ok && (res.rateLimited || /\b403\b/i.test(res.message || ''))) {
+    // Record short cooldown when an engine hits rate-limit, a network block or a timeout so follow-ups switch immediately
+    if (!res.ok && (res.rateLimited || res.timedOut || /\b403\b/i.test(res.message || ''))) {
       const cdKey = makeCooldownKey(cand.engine, cand.apiKey);
       const ttl = cdKey === 'exa_keyless' ? KEYLESS_EXA_COOLDOWN_MS : KEYED_ENGINE_COOLDOWN_MS;
       setSessionCache(ENGINE_COOLDOWN_NS, cdKey, true, ttl);
@@ -735,6 +736,7 @@ export async function executeExternalWebSearch(opts: {
         query: opts.query,
         sources: [],
         latencyMs,
+        timedOut: true,
         message: rt('联网检索超时 (14s)', 'Web search timed out (14s)'),
       };
     }

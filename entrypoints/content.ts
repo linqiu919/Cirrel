@@ -4,20 +4,15 @@ import {
   fetchBilibiliMp4StreamUrl,
   parseBilibiliUrl,
 } from '../src/lib/extractors/bilibili';
+import { BLOCK_SELECTOR, createBlockReader, pickHeadAndTail, readText } from '../src/lib/extractors/blocks';
 import { extractDiscussionPage } from '../src/lib/extractors/discussion';
 import { rt } from '../src/lib/locale';
+import { PAGE_THEMES } from '../src/lib/pageTheme';
+import { initSelectionAsk } from '../src/lib/selectionAsk';
 import { FLOATING_EXPANDED_KEY, UI_PREFS_KEY, type UIPrefsMirror } from '../src/lib/storageKeys';
 import type { AccentTheme, PageImage, PageParagraph, VideoFrameCaptureResult, VideoMeta } from '../src/types';
 
 const HIGHLIGHT_STYLE_ID = 'zephyr-citation-highlight-style';
-
-/** `--ac` of each theme in style.css: [on light pages, on dark pages] */
-const HIGHLIGHT_COLORS: Record<AccentTheme, [string, string]> = {
-  ink: ['#1d1a1c', '#edeaec'],
-  plum: ['#86284f', '#e9adc4'],
-  pine: ['#17624f', '#83cdb4'],
-  olive: ['#56650f', '#c3d168'],
-};
 
 /** Light text means a dark page. Computed colors come as rgb(), oklch()/oklab() or lab()/lch(). */
 function isOnDarkPage(target: HTMLElement): boolean {
@@ -64,7 +59,7 @@ function withAccentTheme(run: (accent: AccentTheme) => void) {
       const accent = chrome.runtime?.lastError
         ? undefined
         : (data?.[UI_PREFS_KEY] as UIPrefsMirror | undefined)?.accentTheme;
-      run(accent && accent in HIGHLIGHT_COLORS ? accent : 'ink');
+      run(accent && accent in PAGE_THEMES ? accent : 'ink');
     });
   } catch {
     run('ink');
@@ -156,8 +151,7 @@ function collectPageImages(root: Element, maxImages = 8): PageImage[] {
   return candidates.slice(0, maxImages).map(({ area: _area, ...rest }) => rest);
 }
 
-function findPrimaryContainer(): Element {
-  const bodyLen = normalizeWhitespace(document.body?.innerText || document.body?.textContent || '').length;
+function findPrimaryContainer(bodyLen: number): Element {
 
   // Prefer high-level main wrappers first; only pick a single <article>/content block
   // when the page does NOT contain multiple peer <article> sections.
@@ -192,93 +186,30 @@ function findPrimaryContainer(): Element {
   return best;
 }
 
-function extractNodeText(el: Element): string {
-  if (el.tagName === 'TR') {
-    const cells = Array.from(el.querySelectorAll(':scope > th, :scope > td'))
-      .map((c) => normalizeWhitespace(c.textContent || ''))
-      .filter(Boolean);
-    return cells.join(' | ');
-  }
-  if (el.tagName === 'PRE') {
-    // Keep line structure for code; only trim trailing spaces and collapse long blank runs
-    return (el.textContent || '')
-      .replace(/\r\n?/g, '\n')
-      .split('\n')
-      .map((line) => line.replace(/\s+$/, ''))
-      .join('\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
-  }
-  return normalizeWhitespace(el.textContent || '');
-}
-
-/**
- * Fit items into `maxChars` keeping ~70% of the budget for the head and the rest for the tail,
- * so an article's conclusion survives truncation. Returns kept items with their original positions.
- */
-function pickHeadAndTail<T extends { text: string }>(
-  items: T[],
-  maxChars: number,
-): { kept: Array<{ item: T; pos: number }>; truncated: boolean; chars: number } {
-  const total = items.reduce((acc, it) => acc + it.text.length, 0);
-  if (total <= maxChars) {
-    return { kept: items.map((item, pos) => ({ item, pos })), truncated: false, chars: total };
-  }
-  const headBudget = Math.floor(maxChars * 0.7);
-  let chars = 0;
-  let headEnd = 0;
-  // Always keep the opening paragraph if it fits at all; never trade the intro for the tail
-  while (
-    headEnd < items.length &&
-    chars + items[headEnd].text.length <= (headEnd === 0 ? maxChars : headBudget)
-  ) {
-    chars += items[headEnd].text.length;
-    headEnd++;
-  }
-  let tailStart = items.length;
-  while (tailStart - 1 > headEnd && chars + items[tailStart - 1].text.length <= maxChars) {
-    tailStart--;
-    chars += items[tailStart].text.length;
-  }
-  const kept: Array<{ item: T; pos: number }> = [];
-  for (let i = 0; i < headEnd; i++) kept.push({ item: items[i], pos: i });
-  for (let i = tailStart; i < items.length; i++) kept.push({ item: items[i], pos: i });
-  return { kept, truncated: true, chars };
-}
-
 function clearParagraphIndices() {
   document.querySelectorAll('[data-zephyr-idx]').forEach((el) => {
     el.removeAttribute('data-zephyr-idx');
   });
 }
 
-function collectDomParagraphs(maxChars: number): {
+function collectDomParagraphs(
+  root: Element,
+  maxChars: number,
+  bodyVisibleLen: number,
+): {
   paragraphs: PageParagraph[];
   truncated: boolean;
-  totalChars: number;
-  bodyVisibleLen: number;
 } {
   clearParagraphIndices();
 
-  const root = findPrimaryContainer();
-  const nodes = Array.from(
-    root.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, dd, figcaption'),
-  );
+  const readBlock = createBlockReader(root);
   const candidates: Array<{ el: Element; text: string; tag: string }> = [];
   const seenText = new Set<string>();
 
-  for (const el of nodes) {
+  for (const el of root.querySelectorAll(BLOCK_SELECTOR)) {
     if (isExcludedContainer(el) || !isVisibleElement(el)) continue;
-    // Skip container elements that wrap other block elements we already visit
-    if (el.tagName === 'LI' && el.querySelector('p, blockquote, pre')) continue;
-    if (el.tagName === 'TR' && el.querySelector('table')) continue;
-
-    const text = extractNodeText(el);
-    const isHeading = /^H[1-6]$/.test(el.tagName);
-    const minLen = isHeading ? 3 : el.tagName === 'TR' ? 10 : 18;
-    if (!text || text.length < minLen) {
-      continue;
-    }
+    const text = readBlock(el);
+    if (!text) continue;
     if (seenText.has(text)) continue;
     seenText.add(text);
     candidates.push({ el, text, tag: el.tagName.toLowerCase() });
@@ -296,36 +227,22 @@ function collectDomParagraphs(maxChars: number): {
 
   // Supplement div-heavy modern SPA layouts where text lives in leaf <div>/<section> blocks
   // rather than semantic <p>/<li> tags (common on landing pages, dashboards, docs, feeds).
-  const bodyVisibleLen = normalizeWhitespace(document.body?.innerText || '').length;
   let addedDivs = false;
   if (!truncated && bodyVisibleLen > Math.max(accChars * 1.5, accChars + 600)) {
-    const divCandidates = Array.from(root.querySelectorAll('div, section'));
-    for (const el of divCandidates) {
-      if (capturedEls.has(el) || isExcludedContainer(el) || !isVisibleElement(el)) continue;
-      // Only consider leaf-ish containers without nested block text nodes already captured
-      if (
-        el.querySelector(
-          'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, table, article, section',
-        )
-      ) {
-        continue;
-      }
-      let containsCaptured = false;
-      for (const cap of capturedEls) {
-        if (el.contains(cap)) {
-          containsCaptured = true;
-          break;
-        }
-      }
-      if (containsCaptured) continue;
+    let lastAdded: Element | null = null;
+    for (const el of root.querySelectorAll('div, section')) {
+      // Only consider leaf-ish containers without block text that is read on its own
+      if (el.querySelector(`${BLOCK_SELECTOR}, table, article, section`)) continue;
+      const text = readText(el);
+      if (text.length < 24 || text.length > 2000) continue;
+      if (lastAdded?.contains(el) || isExcludedContainer(el) || !isVisibleElement(el)) continue;
+      const block = el.closest(BLOCK_SELECTOR);
+      if (block && capturedEls.has(block)) continue;
       // Skip wrappers that contain child divs with substantial text (let inner leaf divs match)
       const hasTextChildDiv = Array.from(el.children).some(
         (child) => child.tagName === 'DIV' && normalizeWhitespace(child.textContent || '').length >= 24,
       );
       if (hasTextChildDiv) continue;
-
-      const text = normalizeWhitespace(el.textContent || '');
-      if (text.length < 24 || text.length > 2000) continue;
       if (seenText.has(text)) continue;
       seenText.add(text);
 
@@ -334,7 +251,7 @@ function collectDomParagraphs(maxChars: number): {
         break;
       }
 
-      capturedEls.add(el);
+      lastAdded = el;
       rawEntries.push({
         el,
         text,
@@ -367,7 +284,23 @@ function collectDomParagraphs(maxChars: number): {
     };
   });
 
-  return { paragraphs, truncated, totalChars: accChars, bodyVisibleLen };
+  return { paragraphs, truncated };
+}
+
+/** Readability's plain text runs neighbouring paragraphs together, so read its blocks when they hold the text */
+function splitReadable(readable: NonNullable<ReturnType<Readability['parse']>>): string[] {
+  const plain = readable.textContent || '';
+  if (readable.content) {
+    const { body } = new DOMParser().parseFromString(readable.content, 'text/html');
+    const readBlock = createBlockReader(body);
+    const blocks = Array.from(body.querySelectorAll(BLOCK_SELECTOR), readBlock).filter(Boolean);
+    const blockChars = blocks.reduce((total, text) => total + text.length, 0);
+    if (blockChars >= normalizeWhitespace(plain).length * 0.8) return blocks;
+  }
+  return plain
+    .split(/\n{2,}/)
+    .map(normalizeWhitespace)
+    .filter((text) => text.length >= 12);
 }
 
 async function extractPageContent(maxChars: number) {
@@ -385,16 +318,20 @@ async function extractPageContent(maxChars: number) {
     // Fall back to standard article extraction if structured discussion extraction fails
   }
 
-  const domResult = collectDomParagraphs(maxChars);
+  const bodyVisibleLen = normalizeWhitespace(
+    document.body?.innerText || document.body?.textContent || '',
+  ).length;
+  const container = findPrimaryContainer(bodyVisibleLen);
+  const domResult = collectDomParagraphs(container, maxChars, bodyVisibleLen);
   let paragraphs = domResult.paragraphs;
   let truncated = domResult.truncated;
   let content = paragraphs.map((p) => p.text).join('\n\n');
-  const images = collectPageImages(findPrimaryContainer());
+  const images = collectPageImages(container);
 
   // Only pay for full document.cloneNode(true) + Readability when DOM extraction looks sparse or incomplete
   const needsReadabilityCheck =
     content.length < 800 ||
-    (!truncated && domResult.bodyVisibleLen > Math.max(content.length * 1.4, content.length + 500));
+    (!truncated && bodyVisibleLen > Math.max(content.length * 1.4, content.length + 500));
 
   let readable: ReturnType<Readability['parse']> = null;
   if (needsReadabilityCheck) {
@@ -408,12 +345,7 @@ async function extractPageContent(maxChars: number) {
   }
 
   // Fallback to Readability text when DOM extraction is sparse or clearly missed a large portion of the article
-  const readableText = readable?.textContent
-    ? readable.textContent
-        .split(/\n{2,}/)
-        .map((s) => normalizeWhitespace(s))
-        .filter((s) => s.length >= 12)
-    : [];
+  const readableText = readable ? splitReadable(readable) : [];
   const readableJoined = readableText.join('\n\n');
 
   if (
@@ -463,6 +395,8 @@ async function extractPageContent(maxChars: number) {
 interface HighlightTargetOptions {
   index: number;
   snippet?: string;
+  /** The numbers come from an older version of the page: accept a numbered block only if its text matches */
+  matchText?: boolean;
   postNumber?: number;
   postId?: number;
   expectedTopicId?: string;
@@ -494,12 +428,20 @@ function findDiscoursePostCooked(postNumber?: number, postId?: number): HTMLElem
   return null;
 }
 
-function findBestSnippetMatch(root: ParentNode, snippet: string, allowDivFallback: boolean): HTMLElement | null {
-  const normalized = normalizeWhitespace(snippet).replace(/…+$/, '').trim();
-  const key = normalized.slice(0, 36).trim();
-  if (key.length < 6) return null;
+/** Spaces and the `|` between table cells are added when a block is read, so matching ignores them */
+const stripSeparators = (text: string) => text.replace(/[\s|]+/g, '');
 
-  const semanticSelectors = 'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, dd, figcaption, .cooked';
+const toSnippetKey = (snippet: string) => stripSeparators(snippet.replace(/…+\s*$/, '')).slice(0, 36);
+
+const toMatchText = (el: Element) =>
+  stripSeparators(
+    el.querySelector('script, style, noscript') ? readText(el) : el.textContent || '',
+  );
+
+function findBestSnippetMatch(root: ParentNode, snippet: string, allowDivFallback: boolean): HTMLElement | null {
+  const key = toSnippetKey(snippet);
+  if (key.length < 2) return null;
+
   let best: HTMLElement | null = null;
   let bestLen = Infinity;
 
@@ -508,22 +450,28 @@ function findBestSnippetMatch(root: ParentNode, snippet: string, allowDivFallbac
     for (const el of nodes) {
       if (!isVisibleElement(el)) continue;
       if (el.closest('aside.quote, .quote')) continue;
-      const text = normalizeWhitespace(el.textContent || '');
+      const text = toMatchText(el);
       if (text.length < key.length || text.length >= bestLen) continue;
-      if (text.includes(key)) {
+      // A few characters occur in many places, so they have to be the whole block
+      if (key.length < 6 ? text === key : text.includes(key)) {
         best = el as HTMLElement;
         bestLen = text.length;
       }
     }
   };
 
-  scan(semanticSelectors);
+  scan(`${BLOCK_SELECTOR}, .cooked`);
   if (best) return best;
 
   if (allowDivFallback) {
     scan('div');
   }
   return best;
+}
+
+function startsWithSnippet(el: HTMLElement, snippet?: string): boolean {
+  const key = toSnippetKey(snippet || '');
+  return key.length > 0 && toMatchText(el).includes(key);
 }
 
 function findHighlightTarget(opts: HighlightTargetOptions): HTMLElement | null {
@@ -538,7 +486,12 @@ function findHighlightTarget(opts: HighlightTargetOptions): HTMLElement | null {
   // 1. Direct tagged DOM node (O(1) fast path)
   if (Number.isSafeInteger(opts.index) && opts.index > 0) {
     const tagged = document.querySelector(`[data-zephyr-idx="${opts.index}"]`) as HTMLElement | null;
-    if (tagged && tagged.isConnected && isVisibleElement(tagged)) {
+    if (
+      tagged &&
+      tagged.isConnected &&
+      isVisibleElement(tagged) &&
+      (!opts.matchText || startsWithSnippet(tagged, opts.snippet))
+    ) {
       return tagged;
     }
   }
@@ -578,7 +531,7 @@ function scrollAndFlashTarget(target: HTMLElement) {
 
   withAccentTheme((accent) => {
     target.classList.remove('zephyr-citation-flash');
-    applyHighlightStyle(HIGHLIGHT_COLORS[accent][isOnDarkPage(target) ? 1 : 0]);
+    applyHighlightStyle(PAGE_THEMES[accent][isOnDarkPage(target) ? 1 : 0].accent);
     // Force reflow to restart animation on repeated click
     void target.offsetWidth;
     target.classList.add('zephyr-citation-flash');
@@ -1469,6 +1422,8 @@ function toggleFloatingModal(tabId?: number, windowId?: number, floatingToken?: 
 }
 
 export default defineContentScript({
+  // The default message would show the extension's ID to the page
+  noScriptStartedPostMessage: true,
   matches: ['<all_urls>'],
   runAt: 'document_idle',
   main() {
@@ -1491,6 +1446,8 @@ export default defineContentScript({
     } catch {
       // ignore
     }
+
+    initSelectionAsk();
 
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!message || typeof message !== 'object') return false;
@@ -1521,8 +1478,17 @@ export default defineContentScript({
         return false;
       }
 
+      if (message.type === 'ZEPHYR_DOCUMENT_TIME') {
+        sendResponse({ documentTime: performance.timeOrigin });
+        return false;
+      }
+
       if (message.type === 'ZEPHYR_EXTRACT_CONTENT') {
         const maxChars = typeof message.maxChars === 'number' ? message.maxChars : 60000;
+        const documentInfo = {
+          documentTime: performance.timeOrigin,
+          documentLoaded: document.readyState === 'complete',
+        };
 
         if (parseBilibiliUrl(window.location.href)) {
           extractBilibiliVideo(window.location.href, maxChars, document.title)
@@ -1540,7 +1506,7 @@ export default defineContentScript({
         }
 
         extractPageContent(maxChars)
-          .then(sendResponse)
+          .then((page) => sendResponse({ ...page, ...documentInfo }))
           .catch((err) => {
             sendResponse({
               url: window.location.href,
@@ -1592,6 +1558,7 @@ export default defineContentScript({
         const opts: HighlightTargetOptions = {
           index: typeof message.index === 'number' ? message.index : 0,
           snippet: typeof message.snippet === 'string' ? message.snippet : undefined,
+          matchText: Boolean(message.matchText),
           postNumber: typeof message.postNumber === 'number' ? message.postNumber : undefined,
           postId: typeof message.postId === 'number' ? message.postId : undefined,
           expectedTopicId:

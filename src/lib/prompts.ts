@@ -5,8 +5,9 @@ import {
   buildSessionSourcePages,
   computeMultiTabCharBudgets,
   fitPageContextToCharBudget,
+  getSourceNumber,
 } from './multiTab';
-import type { PageContext, PromptTemplate } from '../types';
+import type { PageContext, PageParagraph, PromptTemplate } from '../types';
 
 export function getAllPrompts(customPrompts: PromptTemplate[]): PromptTemplate[] {
   const custom = [...customPrompts]
@@ -25,6 +26,17 @@ export function normalizeSlashCommand(input?: string): string | undefined {
   return cleaned || undefined;
 }
 
+/** Head+tail truncation keeps original paragraph numbers, so a jump marks the omitted middle */
+function joinWithGaps(paragraphs: PageParagraph[], format: (p: PageParagraph) => string): string {
+  return paragraphs
+    .map((p, i) =>
+      i > 0 && p.index > paragraphs[i - 1].index + 1
+        ? `……（此处省略原文中间部分）……\n\n${format(p)}`
+        : format(p),
+    )
+    .join('\n\n');
+}
+
 export function formatNumberedPageContent(page: PageContext, sourceIndex?: number): string {
   const tagPrefix = (idx: number) => (sourceIndex ? `[${sourceIndex}-${idx}]` : `[${idx}]`);
   if (page.paragraphs.length > 0) {
@@ -37,7 +49,7 @@ export function formatNumberedPageContent(page: PageContext, sourceIndex?: numbe
         blocks.push(
           [
             '【主帖 / 楼主内容】',
-            ...opParas.map((p) =>
+            joinWithGaps(opParas, (p) =>
               p.author
                 ? `${tagPrefix(p.index)} (楼主 @${p.author}) ${p.text}`
                 : `${tagPrefix(p.index)} ${p.text}`,
@@ -62,15 +74,7 @@ export function formatNumberedPageContent(page: PageContext, sourceIndex?: numbe
       return blocks.join('\n\n');
     }
 
-    const lines: string[] = [];
-    let prevIndex = 0;
-    for (const p of page.paragraphs) {
-      // Head+tail truncation keeps original paragraph numbers, so a jump marks the omitted middle
-      if (prevIndex > 0 && p.index > prevIndex + 1) lines.push('……（此处省略原文中间部分）……');
-      prevIndex = p.index;
-      lines.push(formatParagraphLine(p, sourceIndex));
-    }
-    return lines.join('\n\n');
+    return joinWithGaps(page.paragraphs, (p) => formatParagraphLine(p, sourceIndex));
   }
   return page.content;
 }
@@ -91,7 +95,7 @@ function formatMultiSourceContentBlock(
   const budgets = computeMultiTabCharBudgets(contextMaxChars, sources.length);
   return sources
     .map((src, idx) => {
-      const sourceNum = idx + 1;
+      const sourceNum = getSourceNumber(src, idx);
       const { page: fitted, trimmed } = fitPageContextToCharBudget(src, budgets[idx] ?? 20_000);
       const typeLabel =
         fitted.contentType === 'video'
@@ -130,7 +134,7 @@ export function renderPromptTemplate(
   const sources = buildSessionSourcePages(page, extraPages);
   const isMulti = extraPages.length > 0 && sources.length > 1;
   const title = isMulti
-    ? sources.map((s, i) => `【来源 ${i + 1}】${s.title}`).join(' / ')
+    ? sources.map((s, i) => `【来源 ${getSourceNumber(s, i)}】${s.title}`).join(' / ')
     : page?.title || sources[0]?.title || '当前页面';
   const url = isMulti
     ? sources.map((s) => s.url).join('\n')
@@ -142,13 +146,16 @@ export function renderPromptTemplate(
       : sources[0]
         ? formatNumberedPageContent(sources[0])
         : '';
-  const hasContentVar = template.content.includes('{{content}}');
-
-  const rendered = template.content
-    .replace(/\{\{\s*title\s*\}\}/g, title)
-    .replace(/\{\{\s*url\s*\}\}/g, url)
-    .replace(/\{\{\s*language\s*\}\}/g, language)
-    .replace(/\{\{\s*content\s*\}\}/g, numberedContent);
+  const variables: Record<string, string> = { title, url, language, content: numberedContent };
+  let hasContentVar = false;
+  // One pass with a function: `$&` in a page or `{{content}}` in a title must stay as they are
+  const rendered = template.content.replace(
+    /\{\{\s*(title|url|language|content)\s*\}\}/g,
+    (_, name: string) => {
+      if (name === 'content') hasContentVar = true;
+      return variables[name];
+    },
+  );
 
   return {
     prompt: rendered.trim(),

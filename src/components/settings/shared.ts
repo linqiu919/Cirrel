@@ -22,6 +22,14 @@ export async function callBackgroundOrLocal<T extends { ok: boolean }>(
   return result;
 }
 
+export function confirmDiscardPromptDraft(isZh: boolean): boolean {
+  return window.confirm(
+    isZh
+      ? '提示词有未保存的修改，确定放弃修改吗？'
+      : 'You have unsaved changes to this prompt. Discard them?',
+  );
+}
+
 export function confirmDiscardProfileDraft(isZh: boolean): boolean {
   return window.confirm(
     isZh

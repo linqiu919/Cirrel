@@ -71,6 +71,23 @@ function isTemperatureRestrictedModel(model: string): boolean {
   return isClaudeSamplingRestricted(base);
 }
 
+/** Some OpenAI-compatible endpoints (e.g. Mistral reasoning models) stream `content` as a list of parts */
+function readContentDelta(content: unknown): { text: string; thinking: string } {
+  if (typeof content === 'string') return { text: content, thinking: '' };
+  let text = '';
+  let thinking = '';
+  if (Array.isArray(content)) {
+    for (const part of content) {
+      if (typeof part?.text === 'string') text += part.text;
+      else if (part?.thinking) {
+        const inner = readContentDelta(part.thinking);
+        thinking += inner.text + inner.thinking;
+      }
+    }
+  }
+  return { text, thinking };
+}
+
 function isTemperatureRejection(status: number, message: string): boolean {
   return (
     status === 400 &&
@@ -687,6 +704,7 @@ async function streamOpenAIResponses(
     let roundFinish: StreamFinishReason | undefined;
     textOut.startRound(round);
 
+    let hasTextDelta = false;
     const fnCallMap = new Map<string, { callId: string; name: string; arguments: string }>();
     const keyByItemId = new Map<string, string>();
     const keyByCallId = new Map<string, string>();
@@ -749,6 +767,7 @@ async function streamOpenAIResponses(
 
       if (eventType === 'response.output_text.delta') {
         const delta = typeof parsed.delta === 'string' ? parsed.delta : '';
+        if (delta) hasTextDelta = true;
         leakedSearchGuard.push(delta);
         continue;
       }
@@ -912,10 +931,10 @@ async function streamOpenAIResponses(
             const collected = collectResponsesItemSources(item);
             finalSources.push(...collected.sources);
             finalQueries.push(...collected.queries);
-            if (!textOut.emittedThisRound && item?.type === 'message' && Array.isArray(item.content)) {
+            if (!hasTextDelta && item?.type === 'message' && Array.isArray(item.content)) {
               for (const part of item.content) {
                 if (part?.type === 'output_text' && typeof part.text === 'string' && part.text) {
-                  textOut.emit(part.text);
+                  leakedSearchGuard.push(part.text);
                 }
               }
             }
@@ -1206,9 +1225,10 @@ export async function streamOpenAI(
         allowThinkingField &&
         reqBody.thinking !== undefined &&
         current.status === 400 &&
-        /thinking|extra_forbidden|unrecognized|unknown field|additional properties|invalid/i.test(
-          message,
-        )
+        // An error about another field must not turn thinking back on
+        (/thinking/i.test(message) ||
+          (/extra_forbidden|unrecognized|unknown field|additional properties|invalid/i.test(message) &&
+            !/temperature|top_p|image|tool|search/i.test(message)))
       ) {
         allowThinkingField = false;
         i--;
@@ -1262,7 +1282,10 @@ export async function streamOpenAI(
       (delta) => textOut.emit(delta),
       Boolean(payload.webSearch?.enabled && !forceNoToolsFallback && round < MAX_WEB_SEARCH_TOOL_ROUNDS),
     );
-    const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
+    const toolCallsByIndex = new Map<
+      number,
+      { id: string; name: string; arguments: string; extraContent?: unknown }
+    >();
 
     for await (const msg of parseSSEStream(res.body, signal)) {
       if (msg.data === '[DONE]') {
@@ -1319,6 +1342,7 @@ export async function streamOpenAI(
                 index?: number;
                 id?: string;
                 function?: { name?: string; arguments?: string };
+                extra_content?: unknown;
               }>;
               annotations?: Array<{
                 type?: string;
@@ -1450,18 +1474,20 @@ export async function streamOpenAI(
             existing.name += tc.function.name;
           }
           if (tc.function?.arguments) existing.arguments += tc.function.arguments;
+          if (tc.extra_content) existing.extraContent = tc.extra_content;
           toolCallsByIndex.set(idx, existing);
         }
       }
 
-      const thinkingDelta = delta.reasoning_content || delta.reasoning;
+      const content = readContentDelta(delta.content);
+      const thinkingDelta = delta.reasoning_content || delta.reasoning || content.thinking;
       if (thinkingDelta) {
         roundReasoning += thinkingDelta;
         onEvent({ type: 'thinking', delta: thinkingDelta });
       }
-      if (delta.content) {
-        roundText += delta.content;
-        leakedSearchGuard.push(delta.content);
+      if (content.text) {
+        roundText += content.text;
+        leakedSearchGuard.push(content.text);
       }
     }
 
@@ -1486,6 +1512,8 @@ export async function streamOpenAI(
           id: c.id,
           type: 'function',
           function: { name: c.name, arguments: c.arguments || '{}' },
+          // Gemini 3 rejects the next round when its thought signature is missing
+          ...(c.extraContent ? { extra_content: c.extraContent } : {}),
         })),
       };
       if (roundReasoning) {
@@ -1622,7 +1650,6 @@ export async function testOpenAI(profile: ProviderProfile, signal: AbortSignal):
       ? { max_completion_tokens: 16 }
       : {
           max_tokens: 16,
-          ...(!isTemperatureRestrictedModel(profile.model) ? { temperature: 0 } : {}),
           ...(deepseek ? { thinking: { type: 'disabled' } } : {}),
         }),
   };

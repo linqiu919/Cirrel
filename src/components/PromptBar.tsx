@@ -84,7 +84,11 @@ interface PromptBarProps {
   onToggleWebSearch: () => void;
   onChangeParamsOverride: (next: SessionParamsOverride) => void;
   onSaveOverrideToProfile: () => void;
-  onSubmitText: (text: string) => void;
+  /** Text selected on the page that the next question is about */
+  quote: string;
+  onClearQuote: () => void;
+  /** Returns false when nothing was sent, so the text stays in the box */
+  onSubmitText: (text: string) => boolean;
   onTriggerPromptTemplate: (template: PromptTemplate) => void;
   onManagePrompts?: () => void;
   onManageModels?: () => void;
@@ -132,6 +136,8 @@ export function PromptBar({
   onToggleWebSearch,
   onChangeParamsOverride,
   onSaveOverrideToProfile,
+  quote,
+  onClearQuote,
   onSubmitText,
   onTriggerPromptTemplate,
   onManagePrompts,
@@ -385,7 +391,7 @@ export function PromptBar({
         pageContext,
         extraPages,
         messages,
-        draftText: value,
+        draftText: quote + value,
       }),
     [
       activeProfile.model,
@@ -397,6 +403,7 @@ export function PromptBar({
       pageContext,
       extraPages,
       messages,
+      quote,
       value,
     ],
   );
@@ -406,6 +413,8 @@ export function PromptBar({
   }, [contextUsage, usageRef]);
 
   const handleSelectSlashPrompt = (tpl: PromptTemplate) => {
+    // A new prompt would cut off the answer that is still being written
+    if (disabled || isStreaming) return;
     // Opened from the button, the draft is the user's own text: keep it
     if (slashQuery !== null) {
       setValue('');
@@ -465,17 +474,17 @@ export function PromptBar({
       }
     }
 
+    setOpenMenu('none');
+    if (!onSubmitText(trimmed)) return;
     setValue('');
     setCursorPos(0);
     setDismissedMentionAt(null);
-    setOpenMenu('none');
-    onSubmitText(trimmed);
   };
 
   useEffect(() => {
     if (openMenu === 'none') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.isComposing) {
         e.preventDefault();
         e.stopPropagation();
         setOpenMenu('none');
@@ -763,6 +772,63 @@ export function PromptBar({
                         {t('读取中', 'Loading')}
                       </span>
                     )}
+                  </div>
+                </m.div>
+              )}
+            </AnimatePresence>
+
+            {/* Text selected on the page */}
+            <AnimatePresence initial={false}>
+              {quote && (
+                <m.div
+                  key="composer-quote"
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{
+                    height: 'auto',
+                    opacity: 1,
+                    transition: { duration: 0.16, ease: EASE_FUNCTIONAL },
+                  }}
+                  exit={{
+                    height: 0,
+                    opacity: 0,
+                    transition: { duration: 0.12, ease: EASE_FUNCTIONAL },
+                  }}
+                  className="overflow-hidden"
+                >
+                  <div className="mt-2 rounded-[10px] bg-[var(--bg-canvas)] pl-3 pr-1 pt-1.5 pb-1">
+                    <div className="flex items-start gap-1">
+                      <div
+                        className="line-clamp-2 flex-1 min-w-0 pt-[3px] text-[13px] leading-[1.6] break-words"
+                        title={quote}
+                      >
+                        {quote}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onClearQuote}
+                        title={t('不引用这段', 'Remove the quote')}
+                        aria-label={t('不引用这段', 'Remove the quote')}
+                        className="ui-ib ui-ib-xs"
+                      >
+                        <X strokeWidth={1.6} className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex gap-4 pt-0.5 pb-1">
+                      {[
+                        [t('解释', 'Explain'), t('解释这段话', 'Explain this passage')],
+                        [t('翻译', 'Translate'), t('翻译这段话', 'Translate this passage')],
+                      ].map(([label, question]) => (
+                        <button
+                          key={label}
+                          type="button"
+                          disabled={disabled || isStreaming}
+                          onClick={() => onSubmitText(question)}
+                          className="ui-link disabled:opacity-50"
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </m.div>
               )}

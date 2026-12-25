@@ -1,4 +1,4 @@
-import type { PageContext, PageParagraph } from '../types';
+import type { ChatMessage, PageContext, PageParagraph } from '../types';
 
 /** Total source pages allowed in a single Multi-Tab Chat session (primary + up to 4 attached tabs). */
 export const MAX_MULTI_TAB_PAGES = 5;
@@ -38,6 +38,32 @@ export function buildSessionSourcePages(
     result.push(extra);
   }
   return result;
+}
+
+/** Number of a source in `[source-paragraph]` citations */
+export function getSourceNumber(source: PageContext, position: number): number {
+  return source.sourceNumber ?? position + 1;
+}
+
+/** Give every added tab a fixed number, so removing one does not renumber the others. */
+export function numberExtraPages(primary: PageContext | null, extraPages: PageContext[]): PageContext[] {
+  const offset = primary && !primary.restricted ? 1 : 0;
+  return extraPages.map((page, i) => ({ ...page, sourceNumber: getSourceNumber(page, i + offset) }));
+}
+
+/** The next free number. Numbers of removed tabs stay taken while an answer still cites them. */
+export function nextSourceNumber(sources: PageContext[], messages: ChatMessage[]): number {
+  let highest = 0;
+  sources.forEach((source, i) => {
+    highest = Math.max(highest, getSourceNumber(source, i));
+  });
+  for (const message of messages) {
+    if (message.role !== 'assistant') continue;
+    for (const match of message.content.matchAll(/\[(\d{1,2})-\d+\]/g)) {
+      highest = Math.max(highest, Number(match[1]));
+    }
+  }
+  return highest + 1;
 }
 
 /**

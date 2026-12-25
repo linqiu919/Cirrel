@@ -31,7 +31,7 @@ const MAX_HISTORY_SESSIONS = 200;
 const MAX_SESSIONS_STORAGE_BYTES = 5 * 1024 * 1024; // 5 MB cap for sessions (hot + cold history), preserving 5 MB headroom for settings within 10 MB quota
 const MAX_STORED_AVAILABLE_MODELS = 500;
 const MAX_STORED_PAGE_CONTENT_CHARS = 30000;
-const MAX_STORED_PARAGRAPHS = 100;
+const MAX_STORED_PARAGRAPHS = 300;
 const MAX_STORED_PARAGRAPH_CHARS = 600;
 const MAX_STORED_PARAGRAPHS_TOTAL_CHARS = 20000;
 const MAX_STORED_MESSAGES = 40;
@@ -221,7 +221,8 @@ export async function loadSettings(): Promise<AppSettings> {
   } else if (
     mirror?.themeMode !== resolved.themeMode ||
     mirror?.uiLanguage !== resolved.uiLanguage ||
-    mirror?.accentTheme !== resolved.accentTheme
+    mirror?.accentTheme !== resolved.accentTheme ||
+    mirror?.selectionAskEnabled !== resolved.selectionAskEnabled
   ) {
     // Backfill the non-sensitive UI mirror for installs that predate it
     await chrome.storage.local.set({ [UI_PREFS_KEY]: buildUIPrefsMirror(resolved) }).catch(() => {});
@@ -235,6 +236,7 @@ function buildUIPrefsMirror(settings: AppSettings): UIPrefsMirror {
     themeMode: settings.themeMode,
     uiLanguage: settings.uiLanguage,
     accentTheme: settings.accentTheme,
+    selectionAskEnabled: settings.selectionAskEnabled,
   };
 }
 
@@ -296,6 +298,8 @@ export function subscribeSettings(listener: (next: AppSettings) => void): () => 
 type SessionIndex = Record<string, SessionIndexEntry>;
 
 const LEGACY_TAB_KEY_RE = /^\d+:([a-z][a-z0-9+.-]*:\/\/.+)$/i;
+/** Earlier chats about a page that was summarized again: `prev:<time>:<page key>` */
+const ARCHIVED_KEY_PREFIX = 'prev:';
 const sessionStorageKey = (key: string) => `${SESSION_KEY_PREFIX}${key}`;
 
 // Serialize read-modify-write of the session index within this JS context
@@ -570,7 +574,10 @@ function ensureSessionsMigrated(): Promise<void> {
 
           const resolvedUrl =
             rawSession.url || rawSession.pageContext?.url || (legacyMatch ? legacyMatch[1] : oldKey);
-          const nextKey = isMultiTabSessionKey(oldKey) ? oldKey : makeSessionKey(resolvedUrl);
+          const nextKey =
+            isMultiTabSessionKey(oldKey) || oldKey.startsWith(ARCHIVED_KEY_PREFIX)
+              ? oldKey
+              : makeSessionKey(resolvedUrl);
           const candUpdatedAt = rawSession.updatedAt || index[oldKey]?.updatedAt || 0;
           validEntries.push({ oldKey, rawSession, nextKey, resolvedUrl, candUpdatedAt });
         }
@@ -629,12 +636,42 @@ function ensureSessionsMigrated(): Promise<void> {
   return sessionsMigration;
 }
 
+/** `updatedAt` of each chat as this panel last read or wrote it */
+const knownVersions = new Map<string, number>();
+
+/** Archived copies of one chat share a key, so repeated conflicts do not pile up in the history */
+const conflictCopyKey = (session: TabSession) =>
+  `${ARCHIVED_KEY_PREFIX}${session.messages[0]?.createdAt ?? 0}:${session.key}`;
+
+/** Another panel saved the same page since we last read it: move its version aside before writing ours. */
+async function setAsideOtherVersion(session: TabSession, index: SessionIndex): Promise<void> {
+  const entry = index[session.key];
+  if (!entry || entry.updatedAt === knownVersions.get(session.key)) return;
+  const storageKey = sessionStorageKey(session.key);
+  const other = (await chrome.storage.local.get(storageKey))[storageKey] as TabSession | undefined;
+  if (!other || !hasPersistableMessages(other.messages || [])) return;
+  const ownIds = new Set(session.messages.map((m) => m.id));
+  if (other.messages.every((m) => ownIds.has(m.id))) return;
+
+  const copy: TabSession = { ...other, key: conflictCopyKey(other) };
+  await chrome.storage.local.set({ [sessionStorageKey(copy.key)]: copy });
+  index[copy.key] = buildSessionIndexEntry(copy, estimateUtf8Bytes(copy));
+  // Ours may have been set aside by the other panel earlier
+  const ownCopyKey = conflictCopyKey(session);
+  if (ownCopyKey !== copy.key && index[ownCopyKey]) {
+    delete index[ownCopyKey];
+    await chrome.storage.local.remove(sessionStorageKey(ownCopyKey));
+  }
+}
+
 export async function loadSession(key: string): Promise<TabSession | undefined> {
   await ensureSessionsMigrated();
   const storageKey = sessionStorageKey(key);
   const raw = await chrome.storage.local.get(storageKey);
   const session = raw[storageKey] as TabSession | undefined;
-  return session && typeof session === 'object' ? session : undefined;
+  if (!session || typeof session !== 'object') return undefined;
+  knownVersions.set(key, session.updatedAt);
+  return session;
 }
 
 export async function listSessionIndex(): Promise<HistorySessionItem[]> {
@@ -692,6 +729,10 @@ function compactPageContextForStorage(
     totalParagraphChars += text.length;
     compactParagraphs.push({ ...para, text });
   }
+  const isCut =
+    pc.content.length > maxContentChars ||
+    compactParagraphs.length < pc.paragraphs.length ||
+    compactParagraphs.some((para, i) => para.text.length < pc.paragraphs[i].text.length);
   // Strip large inline data:image/* Base64 URLs before persisting to chrome.storage.local
   const compactImages = Array.isArray(pc.images)
     ? pc.images.filter((img) => /^https?:\/\//i.test(img.url)).slice(0, 8)
@@ -703,6 +744,7 @@ function compactPageContextForStorage(
     ...pc,
     content: pc.content.slice(0, maxContentChars),
     paragraphs: compactParagraphs,
+    truncated: pc.truncated || isCut,
     images: compactImages,
     video: compactVideo,
   };
@@ -800,6 +842,8 @@ export async function saveSession(
   return enqueueSessionWrite(async () => {
     const compact = compactSessionForStorage(session, Boolean(opts?.preserveUpdatedAt));
     const index = await reconcileSessionIndex(await readSessionIndex());
+    await setAsideOtherVersion(compact, index);
+    knownVersions.set(session.key, compact.updatedAt);
     const currentBytes = estimateUtf8Bytes(compact);
     index[session.key] = buildSessionIndexEntry(compact, currentBytes);
 
@@ -864,6 +908,31 @@ export async function saveSession(
         await chrome.storage.local.remove(sessionStorageKey(oldest)).catch(() => {});
       }
     }
+  });
+}
+
+/**
+ * Move a chat to a history record of its own, so a new summary of the same page does not replace it.
+ * With `keepOriginal` the chat stays where it is and the history gets a copy.
+ */
+export async function archiveSession(key: string, keepOriginal = false): Promise<void> {
+  await ensureSessionsMigrated();
+  return enqueueSessionWrite(async () => {
+    const raw = await chrome.storage.local.get(sessionStorageKey(key));
+    const session = raw[sessionStorageKey(key)] as TabSession | undefined;
+    if (!session || !hasPersistableMessages(session.messages || [])) return;
+    const archived: TabSession = {
+      ...session,
+      key: `${ARCHIVED_KEY_PREFIX}${Date.now()}:${key}`,
+    };
+    const index = await readSessionIndex();
+    index[archived.key] = buildSessionIndexEntry(archived, estimateUtf8Bytes(archived));
+    if (!keepOriginal) delete index[key];
+    await chrome.storage.local.set({
+      [sessionStorageKey(archived.key)]: archived,
+      [SESSION_INDEX_KEY]: index,
+    });
+    if (!keepOriginal) await chrome.storage.local.remove(sessionStorageKey(key));
   });
 }
 

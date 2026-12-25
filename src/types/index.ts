@@ -142,6 +142,8 @@ export interface AppSettings {
   accentTheme: AccentTheme;
   displayMode: DisplayMode;
   autoSummarizeOnOpen: boolean;
+  /** Explain, translate or ask about text selected on a page */
+  selectionAskEnabled: boolean;
   intelligentUIEnabled: boolean;
   videoKeyframesEnabled: boolean;
   showThinkingTrace: boolean;
@@ -239,6 +241,17 @@ export interface PageImage {
   role?: 'op' | 'comment';
 }
 
+/** Compact marks of a page's text, small enough to keep with every history record */
+export interface PageFingerprint {
+  marks: string;
+  /** Number of paragraphs the text was split into */
+  paragraphs: number;
+  /** Reply count of a discussion */
+  replies?: number;
+  /** The thread was only partly read, so its text cannot be compared */
+  sampled?: boolean;
+}
+
 export interface PageContext {
   tabId: number;
   url: string;
@@ -258,6 +271,16 @@ export interface PageContext {
   discussion?: DiscussionMeta;
   restricted?: boolean;
   error?: string;
+  /** Load time of the document the text was read from; stays the same until the page is reloaded */
+  /** Number of an added tab in `[2-3]` citations; it stays the same when other tabs are removed */
+  sourceNumber?: number;
+  documentTime?: number;
+  /** False when the text was read before the page finished loading */
+  documentLoaded?: boolean;
+  /** The text the chat is based on, compared with the page on later visits */
+  fingerprint?: PageFingerprint;
+  /** A newer version the user chose to ignore, so it is not reported again */
+  seenFingerprint?: PageFingerprint;
 }
 
 export interface BrowserTabSummary {
@@ -290,6 +313,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   hidden?: boolean;
+  /** True when the page text is part of this turn (`{{content}}` in the template) */
+  embedsPage?: boolean;
   /** True when page images were anchored to this user turn for multimodal prefix caching */
   hasPageImages?: boolean;
   displayPromptId?: string;
@@ -310,6 +335,8 @@ export interface ChatMessage {
   finishReason?: 'length' | 'content_filter' | 'interrupted';
   /** Non-fatal capability downgrades reported during this turn */
   notices?: string[];
+  /** The page changed and its old text is gone, so its citation numbers are shown as plain text */
+  citationsStale?: boolean;
   /** Last Telegra.ph publication info for this assistant reply */
   telegraph?: TelegraphPublishInfo;
 }
@@ -551,7 +578,8 @@ export interface IUIChartItem {
 
 export interface IUIChartSeries {
   name: string;
-  values: number[];
+  /** `null` where the data has a gap */
+  values: Array<number | null>;
   tone?: IUISemanticTone;
 }
 

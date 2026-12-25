@@ -76,7 +76,7 @@ export function TelegraphPublishModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.isComposing) return;
       e.preventDefault();
       e.stopPropagation();
       if (!publishing) onClose();

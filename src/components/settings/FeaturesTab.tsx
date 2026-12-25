@@ -143,6 +143,17 @@ export function FeaturesTab({
           }
         />
         <SettingsToggleRow
+          title={t('选中即问', 'Ask about selected text')}
+          description={t(
+            '在网页上选中文字，可以解释、翻译或追问',
+            'Select text on a page to explain it, translate it or ask more',
+          )}
+          checked={settings.selectionAskEnabled}
+          onChange={(selectionAskEnabled) =>
+            onUpdateSettings({ ...settings, selectionAskEnabled })
+          }
+        />
+        <SettingsToggleRow
           title={t('智能视图', 'Smart views')}
           description={t('按内容生成图表、对比和清单', 'Charts, comparisons and checklists')}
           checked={settings.intelligentUIEnabled}

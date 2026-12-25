@@ -15,6 +15,7 @@ import { parseTimestampToSeconds } from './extractors/common';
 import { hasIntelligentUIBlocks, parseMessageSegments, segmentsToCleanMarkdown } from './iui';
 import { rt } from './locale';
 import { extractFollowUps } from './prompts';
+import { splitQuote } from './quote';
 import { hasVideoFrameMarkers, stripVideoFramesToMarkdown } from './videoKeyframes';
 import { extractDomain, mergeWebSources, sanitizeHttpUrl } from './webSearchRouting';
 
@@ -722,7 +723,8 @@ export function buildTelegraphNodesForConversation(opts: {
       const q = msg.content.trim();
       if (!q) continue;
       if (renderedBlocks > 0) nodes.push({ tag: 'hr' });
-      const label = msg.displayPromptName ? `${msg.displayPromptName}` : q;
+      const { quote, question } = splitQuote(q);
+      const label = msg.displayPromptName || (quote ? `“${quote}” ${question}` : q);
       nodes.push({
         tag: 'blockquote',
         children: [{ tag: 'strong', children: [isZh ? '追问：' : 'Q: '] }, label],

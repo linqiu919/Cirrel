@@ -11,6 +11,7 @@ const SHEET_CACHE_MAX = 12;
 const MAX_SHEET_BYTES = 8 * 1024 * 1024; // 8 MB safety ceiling per sprite sheet
 const BILI_META_TTL_MS = 15 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 8000;
+const SHEET_TIMEOUT_MS = 20_000; // Sheets can be several MB
 
 interface BilibiliVideoshotData {
   imgXLen: number;
@@ -56,14 +57,13 @@ function isAllowedStoryboardUrl(rawUrl: string): URL | null {
   }
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit = {}): Promise<Response> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-  try {
-    return await fetch(url, { ...init, signal: ctrl.signal });
-  } finally {
-    clearTimeout(timer);
-  }
+/** The timeout also covers reading the body, which can stall after the headers have arrived */
+function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
 }
 
 function getCachedSheetBlob(url: string): Blob | undefined {
@@ -97,7 +97,7 @@ async function fetchStoryboardSheetBlob(rawUrl: string): Promise<Blob | null> {
 
   const task = (async (): Promise<Blob | null> => {
     try {
-      const res = await fetchWithTimeout(href, { credentials: 'omit' });
+      const res = await fetchWithTimeout(href, { credentials: 'omit' }, SHEET_TIMEOUT_MS);
       if (!res.ok) return null;
       const contentLen = Number(res.headers.get('content-length') || 0);
       if (Number.isFinite(contentLen) && contentLen > MAX_SHEET_BYTES) return null;

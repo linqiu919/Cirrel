@@ -16,7 +16,7 @@ import { PromptsTab } from './settings/PromptsTab';
 import { FeaturesTab } from './settings/FeaturesTab';
 import { GeneralTab } from './settings/GeneralTab';
 import { PromptEditorLayer } from './settings/PromptEditorLayer';
-import type { NotifyFn } from './settings/shared';
+import { confirmDiscardPromptDraft, type NotifyFn } from './settings/shared';
 
 export type SettingsTab = 'providers' | 'prompts' | 'features' | 'general';
 
@@ -39,9 +39,15 @@ export function SettingsDrawer({
   onChangeDisplayMode,
   onNotify,
 }: SettingsDrawerProps) {
-  const { t } = useI18n();
+  const { isZh, t } = useI18n();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [editingPrompt, setEditingPrompt] = useState<PromptTemplate | null>(null);
+  // The prompt as it was when its editor opened
+  const originalPromptRef = useRef<PromptTemplate | null>(null);
+  const openPromptEditor = useCallback((prompt: PromptTemplate) => {
+    originalPromptRef.current = prompt;
+    setEditingPrompt(prompt);
+  }, []);
   // Set while a model profile is being edited: goes back to the model list
   const closeProfileEditorRef = useRef<(() => void) | null>(null);
 
@@ -53,19 +59,26 @@ export function SettingsDrawer({
 
   const handleRequestClose = useCallback(() => {
     if (editingPrompt) {
+      const original = originalPromptRef.current;
+      const isDirty =
+        !original ||
+        (['name', 'description', 'slashCommand', 'content', 'overrideSystem', 'pinned'] as const).some(
+          (key) => (editingPrompt[key] || '') !== (original[key] || ''),
+        );
+      if (isDirty && !confirmDiscardPromptDraft(isZh)) return;
       setEditingPrompt(null);
     } else if (closeProfileEditorRef.current) {
       closeProfileEditorRef.current();
     } else {
       onClose();
     }
-  }, [editingPrompt, onClose]);
+  }, [editingPrompt, isZh, onClose]);
 
   // Handle Escape key cleanly inside SettingsDrawer (nested editor first, then close drawer)
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.isComposing) return;
       e.preventDefault();
       e.stopPropagation();
       handleRequestClose();
@@ -198,7 +211,7 @@ export function SettingsDrawer({
                   <PromptsTab
                     settings={settings}
                     onUpdateSettings={onUpdateSettings}
-                    onEditPrompt={setEditingPrompt}
+                    onEditPrompt={openPromptEditor}
                     onNotify={onNotify}
                   />
                 )}
@@ -232,7 +245,7 @@ export function SettingsDrawer({
                   onChange={setEditingPrompt}
                   onSave={handleSavePrompt}
                   onDelete={handleDeletePrompt}
-                  onCancel={() => setEditingPrompt(null)}
+                  onCancel={handleRequestClose}
                   onNotify={onNotify}
                 />
               )}

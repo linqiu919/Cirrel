@@ -556,9 +556,16 @@ export function ProvidersTab({
 
       if (result.ok) {
         const models = Array.isArray(result.models) ? result.models : [];
-        // Persist against the latest settings, keyed by the profile the request was made for
+        // Persist against the latest settings, unless the list belongs to an address or key not saved yet
         const latest = settingsRef.current;
-        if (latest.profiles.some((p) => p.id === requestProfileId)) {
+        const isSavedEndpoint = latest.profiles.some(
+          (p) =>
+            p.id === requestProfileId &&
+            p.protocol === draftProfile.protocol &&
+            p.baseUrl === draftProfile.baseUrl &&
+            p.apiKey === draftProfile.apiKey,
+        );
+        if (isSavedEndpoint) {
           onUpdateSettings({
             ...latest,
             profiles: latest.profiles.map((p) =>

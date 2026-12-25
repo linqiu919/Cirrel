@@ -64,6 +64,11 @@
   - Inline `[n]` citation badges scroll smoothly to the exact source paragraph on the page and highlight it with a subtle pulse.
   - **Local Summary & Chat History**: Tiered hot/cold local archive (up to 200 records across pages, videos, and threads, with search, type filters, time grouping, SPA hash-route isolation, and direct follow-up chat) plus a non-intrusive tab-switch banner so switching pages never interrupts an active conversation.
 
+- **Ask About Selected Text**
+  - Select text on any page and click the small button next to it to **explain** or **translate** it on the spot, using the surrounding text to get the meaning right.
+  - **Ask more** opens Cirrel with the passage quoted, so you can go on with the whole page as context. When the side panel is already open, the selection goes straight into the composer and nothing pops up on the page.
+  - On by default; turn it off in **Settings → Features**. Nothing is sent until you click.
+
 - **Multi-Tab Chat**
   - Ask across up to 5 open tabs in one conversation: type `@` to search your tabs, click the tabs button in the composer, or choose **Attach** when you switch pages. Sleeping tabs are woken in the background without stealing focus.
   - Cross-tab citations such as `[2-8]` (source 2, paragraph 8) switch to the right tab and highlight the original paragraph.

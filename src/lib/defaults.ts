@@ -237,6 +237,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   accentTheme: 'ink',
   displayMode: 'sidepanel',
   autoSummarizeOnOpen: true,
+  selectionAskEnabled: true,
   intelligentUIEnabled: true,
   videoKeyframesEnabled: true,
   showThinkingTrace: false,

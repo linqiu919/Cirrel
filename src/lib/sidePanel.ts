@@ -5,6 +5,7 @@ interface FirefoxSidebarActionApi {
   open?: () => Promise<void> | void;
   close?: () => Promise<void> | void;
   toggle?: () => Promise<void> | void;
+  isOpen?: (details: { windowId?: number }) => Promise<boolean>;
 }
 
 function getFirefoxSidebarAction(): FirefoxSidebarActionApi | null {
@@ -104,6 +105,34 @@ export function openNativeSidePanelSync(options?: {
       .catch(() => false);
   } catch {
     return Promise.resolve(false);
+  }
+}
+
+/** Firefox only. Chrome and Edge open the panel again without harm, so nothing has to ask there. */
+export async function isFirefoxSidebarOpen(windowId: number): Promise<boolean> {
+  if (!isFirefox()) return false;
+  try {
+    return Boolean(await getFirefoxSidebarAction()?.isOpen?.({ windowId }));
+  } catch {
+    return false;
+  }
+}
+
+/** Close the Chrome / Edge side panel of a window from the background. */
+export async function closeChromeSidePanel(windowId: number): Promise<void> {
+  // `close` exists since Chrome 141; turning the panel off and on again closes it in older versions
+  const api = chrome.sidePanel as typeof chrome.sidePanel & {
+    close?: (options: { windowId: number }) => Promise<void>;
+  };
+  try {
+    if (api.close) {
+      await api.close({ windowId });
+    } else {
+      await api.setOptions({ enabled: false });
+      await api.setOptions({ enabled: true });
+    }
+  } catch {
+    // Already closed
   }
 }
 

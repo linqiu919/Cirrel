@@ -278,13 +278,16 @@ export async function streamAnthropic(
   let cachedInputTokens: number | undefined;
   const textOut = createTextEmitter(onEvent);
 
+  // Only for this answer; `allowWebSearch` also marks the model as unable to search
+  let forceNoToolsFallback = false;
+
   for (let round = 0; round <= MAX_WEB_SEARCH_TOOL_ROUNDS; round++) {
     const isFinalToolRound =
       !payload.webSearch?.native &&
       Boolean(payload.webSearch?.toolEngine) &&
       round === MAX_WEB_SEARCH_TOOL_ROUNDS;
     // Keep `tools` intact on final round (with tool_choice: none) so tool_use/tool_result history stays valid
-    const canExposeToolThisRound = allowWebSearch;
+    const canExposeToolThisRound = allowWebSearch && !forceNoToolsFallback;
     let res: Response | null = null;
     let lastErrorMessage = '';
 
@@ -478,7 +481,7 @@ export async function streamAnthropic(
 
     const leakedSearchGuard = createLeakedSearchCallGuard(
       (delta) => textOut.emit(delta),
-      Boolean(payload.webSearch?.enabled && allowWebSearch && round < MAX_WEB_SEARCH_TOOL_ROUNDS),
+      Boolean(payload.webSearch?.enabled && canExposeToolThisRound && round < MAX_WEB_SEARCH_TOOL_ROUNDS),
     );
 
     for await (const msg of parseSSEStream(res.body, signal)) {
@@ -737,7 +740,7 @@ export async function streamAnthropic(
     const leakedSearchQuery = leakedSearchGuard.finalize();
     if (
       leakedSearchQuery &&
-      allowWebSearch &&
+      canExposeToolThisRound &&
       payload.webSearch?.enabled &&
       round < MAX_WEB_SEARCH_TOOL_ROUNDS
     ) {
@@ -747,7 +750,7 @@ export async function streamAnthropic(
         onEvent,
         signal,
       });
-      allowWebSearch = false;
+      forceNoToolsFallback = true;
       extraMessages.push(
         { role: 'assistant', content: '已完成联网检索，正在整理搜索结果。' },
         {
