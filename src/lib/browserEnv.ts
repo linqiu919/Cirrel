@@ -89,10 +89,12 @@ export function getStorePromoTarget(isZh: boolean): {
     };
   }
   if (import.meta.env.BROWSER === 'edge') {
+    const edgeStoreUrl =
+      'https://microsoftedge.microsoft.com/addons/detail/foehblllecjnpfnciedmlocghaacdjii';
     return {
-      primaryUrl: CIRREL_GITHUB_URL,
-      secondaryLabel: null,
-      secondaryUrl: null,
+      primaryUrl: edgeStoreUrl,
+      secondaryLabel: isZh ? 'Edge 扩展商店' : 'Edge Add-ons',
+      secondaryUrl: edgeStoreUrl,
     };
   }
   const chromeStoreUrl =

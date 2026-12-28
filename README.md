@@ -21,6 +21,10 @@
       <img src="https://img.shields.io/badge/Chrome_Web_Store-Install_Now-4285F4?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="Install on Chrome Web Store" />
     </a>
     &nbsp;
+    <a href="https://microsoftedge.microsoft.com/addons/detail/foehblllecjnpfnciedmlocghaacdjii">
+      <img src="https://img.shields.io/badge/Edge_Add--ons-Install_Now-0078D7?style=for-the-badge" alt="Install on Microsoft Edge Add-ons" />
+    </a>
+    &nbsp;
     <a href="https://addons.mozilla.org/firefox/addon/cirrel/">
       <img src="https://img.shields.io/badge/Firefox_Add--ons-Install_Now-FF7139?style=for-the-badge&amp;logo=firefox&amp;logoColor=white" alt="Install on Firefox Add-ons" />
     </a>
@@ -132,8 +136,8 @@ Cirrel adapts keycap labels to your OS automatically:
 ### Install from Extension Stores (Recommended)
 
 - **Chrome**: Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/cirrel/oekgapjommoehlclbfcflcneanapllkc)** (requires Chrome `116+`).
+- **Microsoft Edge**: Install directly from **[Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/foehblllecjnpfnciedmlocghaacdjii)** (requires Edge `116+`).
 - **Firefox**: Install directly from **[Firefox Add-ons](https://addons.mozilla.org/firefox/addon/cirrel/)** (requires Firefox `140+`).
-- **Microsoft Edge**: Download the prebuilt `cirrel-*-edge.zip` from **[GitHub Releases](https://github.com/linqiu919/Cirrel/releases)** (Microsoft Edge Add-ons store listing coming soon).
 
 ### Build & Load Locally (For Developers)
 
