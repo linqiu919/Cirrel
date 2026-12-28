@@ -71,6 +71,9 @@
 - **Ask About Selected Text**
   - Select text on any page and click the small button next to it to **explain** or **translate** it on the spot, using the surrounding text to get the meaning right.
   - **Ask more** opens Cirrel with the passage quoted, so you can go on with the whole page as context. When the side panel is already open, the selection goes straight into the composer and nothing pops up on the page.
+- **Summarize Part of a Page**
+  - Select text and click **Summarize**, or choose **Pick part of the page** in the side panel's **…** menu and click a paragraph, table, list or whole section. Use ↑↓ to resize the area and `Esc` to cancel.
+  - Follow-up questions and citations stay within that part. Each one is saved as its own record in History, and one click takes you back to the whole page.
   - On by default; turn it off in **Settings → Features**. Nothing is sent until you click.
 
 - **Multi-Tab Chat**

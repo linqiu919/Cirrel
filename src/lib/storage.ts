@@ -175,6 +175,19 @@ export function makeSessionKey(url: string): string {
   return normalizeComparableUrl(url);
 }
 
+const PART_KEY_PREFIX = 'part:';
+
+/** A chat about a part of a page has a record of its own */
+export function makePartSessionKey(): string {
+  return `${PART_KEY_PREFIX}${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+}
+
+const isPartSessionKey = (key: string) => /^(prev:\d+:)?part:/.test(key);
+
+export function pageSessionKey(page: { url: string; partKey?: string }): string {
+  return page.partKey ?? makeSessionKey(page.url);
+}
+
 export async function loadSettings(): Promise<AppSettings> {
   const raw = await chrome.storage.local.get([SETTINGS_KEY, SEEDED_PRESETS_KEY, UI_PREFS_KEY]);
   const stored = raw[SETTINGS_KEY] as Partial<AppSettings> | undefined;
@@ -423,6 +436,9 @@ function buildSessionIndexEntry(session: TabSession, bytes: number): SessionInde
     ...(title ? { title } : {}),
     ...(favIconUrl ? { favIconUrl } : {}),
     ...(contentType ? { contentType } : {}),
+    ...(!isMultiTab && session.pageContext?.partKey
+      ? { partExcerpt: session.pageContext.excerpt }
+      : {}),
     ...(isMultiTab ? { isMultiTab: true, sourceCount } : {}),
     ...(sourceTitles && sourceTitles.length > 0 ? { sourceTitles } : {}),
     messageCount,
@@ -451,6 +467,7 @@ function indexToHistoryItems(index: SessionIndex): HistorySessionItem[] {
       title: entry.title || entry.sourceTitles?.[0] || url || key,
       favIconUrl: entry.favIconUrl,
       contentType: entry.contentType,
+      partExcerpt: entry.partExcerpt,
       ...(isMultiTab
         ? {
             isMultiTab: true,
@@ -575,7 +592,9 @@ function ensureSessionsMigrated(): Promise<void> {
           const resolvedUrl =
             rawSession.url || rawSession.pageContext?.url || (legacyMatch ? legacyMatch[1] : oldKey);
           const nextKey =
-            isMultiTabSessionKey(oldKey) || oldKey.startsWith(ARCHIVED_KEY_PREFIX)
+            isMultiTabSessionKey(oldKey) ||
+            isPartSessionKey(oldKey) ||
+            oldKey.startsWith(ARCHIVED_KEY_PREFIX)
               ? oldKey
               : makeSessionKey(resolvedUrl);
           const candUpdatedAt = rawSession.updatedAt || index[oldKey]?.updatedAt || 0;

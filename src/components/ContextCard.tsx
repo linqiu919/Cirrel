@@ -11,6 +11,7 @@ import {
   Minimize2,
   RefreshCw,
   Settings,
+  SquareDashedMousePointer,
   Trash2,
   X,
 } from 'lucide-react';
@@ -62,6 +63,10 @@ interface ContextCardProps {
   pageUpdated?: boolean;
   historyBanner?: HistoryViewBanner | null;
   onRefresh: () => void;
+  /** Let the user click the part of the page to summarize */
+  onPickPart?: () => void;
+  /** Go back from a part to the whole page */
+  onLeavePart: () => void;
   onClearChat: () => void;
   onOpenHistory: () => void;
   onOpenSettings: () => void;
@@ -108,13 +113,16 @@ function hasPartialComments(d: NonNullable<PageContext['discussion']>): boolean 
   );
 }
 
+const describePart = (page: PageContext, isZh: boolean) =>
+  `${isZh ? '仅选中部分' : 'Selected part only'} · ${formatChars(page.charCount, isZh)}`;
+
 /** One-line facts about a page: site, kind, length. */
 export function describePage(page: PageContext, isZh: boolean): string {
   const host = safeHostname(page.url);
   if (page.restricted) {
     return [host, isZh ? '受限页面' : 'Restricted'].filter(Boolean).join(' · ');
   }
-  const parts: string[] = [host];
+  const parts: string[] = page.partKey ? [host, describePart(page, isZh)] : [host];
   if (page.contentType === 'video' && page.video) {
     parts.push(isZh ? '视频' : 'Video');
     if (page.video.durationSec) parts.push(formatTimestamp(page.video.durationSec));
@@ -124,7 +132,7 @@ export function describePage(page: PageContext, isZh: boolean): string {
     const count = hasPartialComments(d) ? `${d.commentCount}/${d.totalCommentCount}` : d.commentCount;
     parts.push(isZh ? `讨论帖 ${count} 评` : `Thread, ${count} replies`);
   }
-  if (page.charCount > 0) parts.push(formatChars(page.charCount, isZh));
+  if (page.charCount > 0 && !page.partKey) parts.push(formatChars(page.charCount, isZh));
   if (page.images && page.images.length > 0) {
     parts.push(isZh ? `${page.images.length} 图` : `${page.images.length} images`);
   }
@@ -202,6 +210,8 @@ export function ContextCard({
   pageUpdated = false,
   historyBanner,
   onRefresh,
+  onPickPart,
+  onLeavePart,
   onClearChat,
   onOpenHistory,
   onOpenSettings,
@@ -309,6 +319,7 @@ export function ContextCard({
   const previewTarget = activeSources[previewSourceIdx] ?? activeSources[0] ?? null;
   const canOpenText = Boolean(previewTarget && previewTarget.paragraphs.length > 0);
 
+  const isPart = Boolean(page?.partKey) && !historyBanner && !hasMultipleSources;
   const title = hasMultipleSources
     ? t(`${activeSources.length} 个标签页`, `${activeSources.length} tabs`)
     : page?.title || (page ? safeHostname(page.url) : t('没有打开的网页', 'No page open'));
@@ -325,7 +336,9 @@ export function ContextCard({
           ),
         ].join(' · ')
       : page
-        ? describePage(page, isZh)
+        ? isPart
+          ? safeHostname(page.url)
+          : describePage(page, isZh)
         : '';
 
   const closeMenuAnd = (action: () => void) => () => {
@@ -417,7 +430,7 @@ export function ContextCard({
                   />
                 ) : (
                   <>
-                    {!historyBanner && (
+                    {!historyBanner && !isPart && (
                       <button
                         type="button"
                         className="ui-mi"
@@ -426,6 +439,17 @@ export function ContextCard({
                       >
                         <RefreshCw strokeWidth={1.6} className="w-[18px] h-[18px]" />
                         <span className="flex-1">{t('重新读取网页', 'Read page again')}</span>
+                      </button>
+                    )}
+                    {onPickPart && (
+                      <button
+                        type="button"
+                        className="ui-mi"
+                        disabled={extracting}
+                        onClick={closeMenuAnd(onPickPart)}
+                      >
+                        <SquareDashedMousePointer strokeWidth={1.6} className="w-[18px] h-[18px]" />
+                        <span className="flex-1">{t('选择网页区域', 'Pick part of the page')}</span>
                       </button>
                     )}
                     {canOpenText && previewTarget && (
@@ -546,6 +570,23 @@ export function ContextCard({
                 {t('重新读取', 'Read again')}
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {isPart && page && !extracting && (
+        <div className="px-3 pb-2.5">
+          <div className="ui-note !pr-2">
+            <span className="flex-1 font-mono-tabular">{describePart(page, isZh)}</span>
+            <button
+              type="button"
+              onClick={onLeavePart}
+              title={t('回到整个网页', 'Back to the whole page')}
+              aria-label={t('回到整个网页', 'Back to the whole page')}
+              className="ui-ib ui-ib-xs"
+            >
+              <X strokeWidth={1.6} className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
       )}

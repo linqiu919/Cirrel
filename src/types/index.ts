@@ -164,6 +164,8 @@ export interface PageParagraph {
   index: number;
   text: string;
   tag: string;
+  /** Appeared after the page was first read, e.g. when a section was opened; listed after the other text */
+  added?: boolean;
   /** Semantic role for forum/discussion threads */
   role?: 'op' | 'comment';
   /** Author handle when available (e.g. forum OP / commenter) */
@@ -279,6 +281,8 @@ export interface PageContext {
   documentLoaded?: boolean;
   /** The text the chat is based on, compared with the page on later visits */
   fingerprint?: PageFingerprint;
+  /** Set when the text is only a part the user picked: the key its chat is saved under */
+  partKey?: string;
   /** A newer version the user chose to ignore, so it is not reported again */
   seenFingerprint?: PageFingerprint;
 }
@@ -369,6 +373,7 @@ export interface SessionIndexEntry {
   title?: string;
   favIconUrl?: string;
   contentType?: 'article' | 'video' | 'discussion';
+  partExcerpt?: string;
   /** True when this session combines multiple browser tabs */
   isMultiTab?: boolean;
   /** Total source page count in multi-tab sessions */
@@ -389,6 +394,8 @@ export interface HistorySessionItem {
   title: string;
   favIconUrl?: string;
   contentType?: 'article' | 'video' | 'discussion';
+  /** How the picked part begins, for a chat about a part of the page */
+  partExcerpt?: string;
   isMultiTab?: boolean;
   sourceCount?: number;
   sourceTitles?: string[];

@@ -797,8 +797,9 @@ function serveSelectionPort(port: chrome.runtime.Port) {
   });
 }
 
-/** Hand the selected text to the panel. `openedPanel` was started before any await, as browsers require. */
-async function askInPanel(
+/** Hand the selection to the panel. `openedPanel` was started before any await, as browsers require. */
+async function sendSelectionToPanel(
+  type: 'ASK_SELECTION' | 'SUMMARIZE_PART',
   tab: chrome.tabs.Tab,
   text: string,
   openedPanel: Promise<boolean> | null,
@@ -813,7 +814,7 @@ async function askInPanel(
   };
   // Picked up by a panel that is still opening; one that is already open gets the message below
   await chrome.storage.session?.set({
-    'zephyr:pendingCommand': { type: 'ASK_SELECTION', ...command },
+    'zephyr:pendingCommand': { type, ...command },
   });
   const wantsFloating = (await getStoredDisplayMode()) === 'floating';
   let isPanelOpen = (await openedPanel) ?? false;
@@ -825,7 +826,7 @@ async function askInPanel(
     const res = await sendFloatingMessageToTab(tab.id, 'ZEPHYR_OPEN_FLOATING', tab.windowId);
     if (!res.ok || !res.alreadyOpen) return res.ok;
   }
-  chrome.runtime.sendMessage({ type: 'ZEPHYR_COMMAND_ASK_SELECTION', ...command }).catch(() => {});
+  chrome.runtime.sendMessage({ type: `ZEPHYR_COMMAND_${type}`, ...command }).catch(() => {});
   return true;
 }
 
@@ -1125,15 +1126,16 @@ export default defineBackground(() => {
       return true;
     }
 
-    if (message.type === 'ZEPHYR_ASK_SELECTION') {
+    if (message.type === 'ZEPHYR_ASK_SELECTION' || message.type === 'ZEPHYR_SUMMARIZE_PART') {
       const tab = sender.tab;
+      const isPart = message.type === 'ZEPHYR_SUMMARIZE_PART';
       const text =
         typeof message.text === 'string' ? message.text.slice(0, MAX_SELECTION_CHARS).trim() : '';
-      if (!tab?.id || !text) return false;
+      if (!tab?.id || (!text && !isPart)) return false;
       // IMPORTANT: No await before this line, or the browser no longer sees the click
       const openedPanel =
         cachedDisplayMode === 'floating' ? null : openNativeSidePanelSync({ windowId: tab.windowId });
-      askInPanel(tab, text, openedPanel)
+      sendSelectionToPanel(isPart ? 'SUMMARIZE_PART' : 'ASK_SELECTION', tab, text, openedPanel)
         .then((ok) => sendResponse({ ok }))
         .catch(() => sendResponse({ ok: false }));
       return true;
@@ -1219,6 +1221,20 @@ export default defineBackground(() => {
       saveSession(message.session as TabSession)
         .catch(() => {})
         .finally(() => sendResponse({ ok: true }));
+      return true;
+    }
+
+    if (message.type === 'ZEPHYR_EXTRACT_PART' || message.type === 'ZEPHYR_PICK_PART') {
+      const { type, tabId, maxChars, step } = message;
+      if (typeof tabId !== 'number') return false;
+      (async () => {
+        const res = await sendToTabWithInject<object>(tabId, { type, maxChars, step });
+        if (!res || type === 'ZEPHYR_PICK_PART') return res;
+        const tab = await chrome.tabs.get(tabId);
+        return { ...res, tabId, favIconUrl: tab.favIconUrl };
+      })()
+        .then(sendResponse)
+        .catch(() => sendResponse(undefined));
       return true;
     }
 
@@ -1565,7 +1581,7 @@ export default defineBackground(() => {
           | undefined;
         if (
           pending &&
-          (pending.type === 'SUMMARIZE' || pending.type === 'ASK_SELECTION') &&
+          ['SUMMARIZE', 'ASK_SELECTION', 'SUMMARIZE_PART'].includes(pending.type ?? '') &&
           Date.now() - (pending.timestamp || 0) < 6000 &&
           (!tabId || !pending.tabId || pending.tabId === tabId)
         ) {

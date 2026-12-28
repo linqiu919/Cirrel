@@ -1,5 +1,6 @@
 import type { DiscussionCoverageMode, DiscussionMeta, PageImage, PageParagraph } from '../../types';
-import { BLOCK_SELECTOR, createBlockReader, pickHeadAndTail, readText } from './blocks';
+import { createBlockReader, getBlockTag, listBlocks, pickHeadAndTail, readText } from './blocks';
+import { isVisibleElement as isVisible, PageFolds } from './folds';
 
 export interface DiscussionExtractResult {
   title: string;
@@ -110,20 +111,6 @@ function normalizeText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-function isVisible(el: Element): boolean {
-  const htmlEl = el as HTMLElement;
-  if (htmlEl.hidden) return false;
-  const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
-    return false;
-  }
-  const rect = el.getBoundingClientRect();
-  if (rect.width === 0 && rect.height === 0) return false;
-  // Exclude 1x1 screen-reader-only visually hidden clips
-  if (rect.width <= 1 && rect.height <= 1 && style.overflow === 'hidden') return false;
-  return true;
-}
-
 const QUOTE_SELECTOR =
   'aside.quote, .quote, .quoted-content, .lightbox-wrapper .meta, .cooked-selection-barrier';
 
@@ -132,20 +119,21 @@ const QUOTE_SELECTOR =
  * (so replies quoting the OP do not get misattributed as the commenter's own words).
  */
 function extractCleanBodyText(el: Element, stripQuotes: boolean): string {
-  return readText(el, stripQuotes ? QUOTE_SELECTOR : undefined);
+  return readText(el, stripQuotes ? (child) => child.matches(QUOTE_SELECTOR) : undefined);
 }
 
 function collectOpBlocks(
   root: Element,
   author: string | undefined,
 ): RawDiscussionItem[] {
-  const readBlock = createBlockReader(root);
+  const folds = new PageFolds(root);
+  const readBlock = createBlockReader(root, folds);
   const items: RawDiscussionItem[] = [];
   const seen = new Set<string>();
 
-  for (const el of root.querySelectorAll(BLOCK_SELECTOR)) {
-    if (!isVisible(el)) continue;
-    if (el.closest('aside.quote, nav, header, footer, [aria-hidden="true"]')) continue;
+  for (const el of listBlocks(root, folds)) {
+    if (!folds.isReadable(el)) continue;
+    if (el.closest('aside.quote, nav, header, footer') || folds.isAriaHidden(el)) continue;
 
     const text = readBlock(el);
     if (!text || seen.has(text)) continue;
@@ -156,7 +144,7 @@ function collectOpBlocks(
       author,
       element: el,
       text,
-      tag: el.tagName.toLowerCase(),
+      tag: getBlockTag(el, folds),
     });
   }
 
@@ -211,11 +199,11 @@ function htmlToCleanBlocks(
   const readBlock = createBlockReader(root);
   const blocks: Array<{ text: string; tag: string }> = [];
   const seen = new Set<string>();
-  for (const el of root.querySelectorAll(BLOCK_SELECTOR)) {
+  for (const el of listBlocks(root)) {
     const text = readBlock(el);
     if (!text || seen.has(text)) continue;
     seen.add(text);
-    blocks.push({ text, tag: el.tagName.toLowerCase() });
+    blocks.push({ text, tag: getBlockTag(el) });
   }
 
   if (blocks.length === 0) {

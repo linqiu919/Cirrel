@@ -1,7 +1,10 @@
 export type SelectionAction = 'explain' | 'translate';
 
 export const SELECTION_PORT = 'zephyr-selection';
+/** For explaining, translating and quoting; a longer selection can only be summarized */
 export const MAX_SELECTION_CHARS = 5000;
+/** A shorter selection has nothing to summarize */
+export const MIN_SUMMARY_CHARS = 50;
 /** Text kept on each side of the selection */
 export const NEARBY_CHARS = 600;
 

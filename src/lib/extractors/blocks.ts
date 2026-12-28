@@ -1,6 +1,8 @@
+import { getSummary, type PageFolds } from './folds';
+
 /** Blocks read one by one. Each block leaves out the text of the blocks nested in it. */
 export const BLOCK_SELECTOR =
-  'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, dt, dd, figcaption';
+  'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, dt, dd, figcaption, summary, details';
 
 const BLOCK_TAGS = new Set(BLOCK_SELECTOR.toUpperCase().split(', '));
 const SOURCE_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
@@ -10,6 +12,8 @@ const BREAK_TAGS = new Set([...BLOCK_TAGS, 'BR', 'DIV', 'SECTION', 'UL', 'OL', '
 const MAX_DATA_ROW_CHARS = 1200;
 /** Below this length a block may be a button, tag or menu item */
 const SHORT_BLOCK_CHARS = 18;
+/** Titles are short by nature */
+const TITLE_TAG = /^(H\d|SUMMARY|PRE|TR)$/;
 
 function collectText(
   node: Node,
@@ -45,9 +49,9 @@ function collectText(
 const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 /** All text of an element, without embedded source code */
-export function readText(el: Element, skipSelector?: string): string {
+export function readText(el: Element, isSkipped?: (child: Element) => boolean): string {
   const out: string[] = [];
-  collectText(el, out, ' ', skipSelector ? (child) => child.matches(skipSelector) : undefined);
+  collectText(el, out, ' ', isSkipped);
   return normalize(out.join(''));
 }
 
@@ -72,17 +76,50 @@ function isDataRow(row: Element): boolean {
 }
 
 /** Buttons, tags and menu entries are short and consist of links or controls */
-function isControlText(el: Element, text: string): boolean {
+function isControlText(el: Element, text: string, isNested?: (control: Element) => boolean): boolean {
   if (el.closest('button, [role="button"], [role="tab"], [role="menuitem"]')) return true;
   let controlChars = 0;
   for (const control of el.querySelectorAll('a, button, [role="button"], select')) {
+    if (isNested?.(control)) continue;
     controlChars += normalize(control.textContent || '').length;
   }
   return controlChars >= text.length * 0.6;
 }
 
+/** A button that opens a section, unless it is part of another block such as a heading */
+const isFoldTitle = (el: Element, folds?: PageFolds) =>
+  Boolean(folds?.isTrigger(el)) && !el.parentElement?.closest(BLOCK_SELECTOR);
+
+/** The blocks of `root` in reading order: a `<details>` comes after its own title */
+export function listBlocks(root: ParentNode, folds?: PageFolds): Element[] {
+  const blocks: Element[] = [];
+  const opened: Element[] = [];
+  const flush = (next?: Element) => {
+    while (opened.length > 0) {
+      const details = opened[opened.length - 1];
+      if (next && getSummary(details)?.contains(next)) return;
+      blocks.push(details);
+      opened.pop();
+    }
+  };
+  for (const el of root.querySelectorAll(folds && !folds.isEmpty ? '*' : BLOCK_SELECTOR)) {
+    if (!el.matches(BLOCK_SELECTOR) && !folds?.isPanel(el) && !isFoldTitle(el, folds)) continue;
+    flush(el);
+    (el.tagName === 'DETAILS' ? opened : blocks).push(el);
+  }
+  flush();
+  return blocks;
+}
+
+/** What the model is told about a block: titles of sections stand out, their loose text is plain */
+export function getBlockTag(el: Element, folds?: PageFolds): string {
+  if (isFoldTitle(el, folds)) return 'summary';
+  if (el.tagName === 'DETAILS' || !BLOCK_TAGS.has(el.tagName)) return 'div';
+  return el.tagName.toLowerCase();
+}
+
 /** Returns a function that gives the text a block of `root` contributes; empty when it has none of its own. */
-export function createBlockReader(root: Element): (el: Element) => string {
+export function createBlockReader(root: Element, folds?: PageFolds): (el: Element) => string {
   const dataRows = new Map<Element, boolean>();
   const readsWholeRow = (row: Element) => {
     let known = dataRows.get(row);
@@ -93,6 +130,9 @@ export function createBlockReader(root: Element): (el: Element) => string {
     return known;
   };
 
+  const isOwnBlock = (el: Element) =>
+    el.matches(BLOCK_SELECTOR) || Boolean(folds?.isPanel(el)) || isFoldTitle(el, folds);
+
   return (el) => {
     let outer = el.parentElement?.closest('pre, tr');
     while (outer && outer !== root && root.contains(outer)) {
@@ -100,6 +140,8 @@ export function createBlockReader(root: Element): (el: Element) => string {
       outer = outer.parentElement?.closest('pre, tr');
     }
     if (el.tagName === 'TR' && el.querySelector('table')) return '';
+    // The button of a popup menu
+    if (el.matches('summary[aria-haspopup]:not([aria-haspopup="false"])')) return '';
 
     let text: string;
     if (el.tagName === 'PRE') {
@@ -107,10 +149,25 @@ export function createBlockReader(root: Element): (el: Element) => string {
     } else if (el.tagName === 'TR' && readsWholeRow(el)) {
       text = readText(el);
     } else {
-      text = readText(el, BLOCK_SELECTOR);
+      text = readText(el, isOwnBlock);
     }
     if (text.length < 2 || !/[\p{L}\p{N}]/u.test(text)) return '';
-    if (text.length < SHORT_BLOCK_CHARS && /^(P|LI|DT|DD|BLOCKQUOTE|FIGCAPTION)$/.test(el.tagName)) {
+    if (el.tagName === 'DETAILS' || folds?.isPanel(el)) {
+      // Next to the paragraphs of a section there may be nothing but a "copy" button
+      const isNested = (control: Element) => {
+        for (let up: Element | null = control; up && up !== el; up = up.parentElement) {
+          if (isOwnBlock(up)) return true;
+        }
+        return false;
+      };
+      return isControlText(el, text, isNested) ? '' : text;
+    }
+    if (
+      text.length < SHORT_BLOCK_CHARS &&
+      !TITLE_TAG.test(el.tagName) &&
+      !folds?.isTrigger(el) &&
+      !folds?.hasTrigger(el)
+    ) {
       // A bare number in running text is a counter; in a definition list it is the value
       const isCounter = !/\p{L}/u.test(text) && !/^D[DT]$/.test(el.tagName);
       return isCounter || isControlText(el, text) ? '' : text;

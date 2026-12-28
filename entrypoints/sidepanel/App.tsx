@@ -69,6 +69,7 @@ import {
   makeMultiTabSessionKey,
 } from '../../src/lib/multiTab';
 import {
+  addNewText,
   fingerprintPage,
   isLeftoverText,
   isPageOutdated,
@@ -84,7 +85,9 @@ import {
   hasSessionForUrl,
   loadSession,
   loadSettings,
+  makePartSessionKey,
   makeSessionKey,
+  pageSessionKey,
   normalizeComparableUrl,
   saveSession,
   saveSettings,
@@ -109,6 +112,7 @@ import {
 } from '../../src/lib/hostPermissions';
 import { SPRING_SNAPPY } from '../../src/lib/motion';
 import { joinQuote, splitQuote } from '../../src/lib/quote';
+import { MAX_SELECTION_CHARS, MIN_SUMMARY_CHARS } from '../../src/lib/selectionPrompts';
 import { formatTimestamp } from '../../src/lib/extractors/common';
 import {
   getWebSearchRouteLabel,
@@ -155,6 +159,8 @@ const HistoryDrawer = lazy(() =>
 const STREAM_SAVE_INTERVAL_MS = 4000;
 /** Pauses between reads while a page's text is still arriving */
 const PAGE_SETTLE_DELAYS_MS = [300, 400, 500, 800, 1000, 1500];
+/** A follow-up does not wait longer than this for the page */
+const REREAD_TIMEOUT_MS = 1500;
 const NO_PARAGRAPHS: PageParagraph[] = [];
 
 interface PendingTabNotice {
@@ -171,6 +177,14 @@ interface AskSelectionCommand {
   url: string;
   text: string;
   timestamp: number;
+}
+
+/** Text selected on the page. Of a long selection only the start is here; the page keeps the rest. */
+interface PageQuote {
+  text: string;
+  chars: number;
+  tabId: number;
+  url: string;
 }
 
 interface ViewingHistoryState extends HistoryViewBanner {
@@ -318,8 +332,10 @@ export default function App() {
   const pageImagesCacheRef = useRef<Map<string, LLMImageAttachment[]>>(new Map());
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   /** Text selected on the page, quoted by the next question */
-  const [quote, setQuote] = useState<{ text: string; url: string } | null>(null);
+  const [quote, setQuote] = useState<PageQuote | null>(null);
   const lastAskRef = useRef(0);
+  /** Tab in which the user is picking a part of the page */
+  const [pickingTabId, setPickingTabId] = useState<number | null>(null);
   const contextUsageRef = useRef<ContextUsageStats | null>(null);
   const [usageRequest, setUsageRequest] = useState(0);
   const { scrollContainerRef, scrollNavDirection, handleScrollNavClick } = useScrollNav(messages);
@@ -447,7 +463,7 @@ export default function App() {
         }
         key = multiTabSessionKeyRef.current;
       } else {
-        key = makeSessionKey(targetUrl);
+        key = page ? pageSessionKey(page) : makeSessionKey(targetUrl);
       }
 
       activeSessionKeyRef.current = key;
@@ -594,6 +610,64 @@ export default function App() {
       });
     },
     [pushToast, t],
+  );
+
+  const readTabPage = useCallback(async (tabId?: number): Promise<PageContext | undefined> => {
+    const curSettings = settingsRef.current;
+    const page = (await chrome.runtime.sendMessage({
+      type: 'ZEPHYR_EXTRACT_ACTIVE_TAB',
+      tabId,
+      windowId: currentWindowIdRef.current,
+      maxChars: curSettings.contextMaxChars,
+      preferredLang: mapSummaryLanguageToCode(curSettings.summaryLanguage),
+    })) as PageContext | undefined;
+    if (!page || typeof page.tabId !== 'number') return undefined;
+    return { ...page, fingerprint: fingerprintPage(page) };
+  }, [currentWindowIdRef]);
+
+  /** Sections opened since the last read can hold text that was not on the page before */
+  const readNewText = useCallback(
+    async (page: PageContext): Promise<PageContext> => {
+      if (
+        viewingHistoryRef.current ||
+        page.restricted ||
+        page.partKey ||
+        page.tabId < 0 ||
+        page.contentType === 'video' ||
+        page.contentType === 'discussion'
+      ) {
+        return page;
+      }
+      const lastRead = latestPageRef.current ?? page;
+      const reread = readTabPage(page.tabId)
+        .then((fresh) => {
+          if (
+            !fresh ||
+            fresh.restricted ||
+            fresh.contentType !== page.contentType ||
+            pageRef.current !== page ||
+            normalizeComparableUrl(fresh.url) !== normalizeComparableUrl(page.url)
+          ) {
+            return undefined;
+          }
+          // Reading numbers the paragraphs on the page again
+          latestPageRef.current = fresh;
+          return fresh;
+        })
+        .catch(() => undefined);
+      const fresh = await Promise.race([
+        reread,
+        new Promise<undefined>((resolve) => window.setTimeout(resolve, REREAD_TIMEOUT_MS)),
+      ]);
+      if (!fresh || pageRef.current !== page) return page;
+      const next = addNewText(page, lastRead, fresh, settingsRef.current.contextMaxChars);
+      if (next !== page) {
+        setPageContext(next);
+        pageRef.current = next;
+      }
+      return next;
+    },
+    [readTabPage],
   );
 
   const runChatTurn = useCallback(
@@ -924,15 +998,21 @@ export default function App() {
         }
       }
 
+      let requestPage = page;
+      if (page && opts.explicitPage === undefined && !opts.embedsPage && history.length > 0) {
+        requestPage = await readNewText(page);
+        if (!isRequestActive(requestId)) return;
+      }
+
       const imageAnchorId = anchoredHistoryMsg?.id ?? (shouldAnchorImagesOnCurrentTurn ? userMsg.id : undefined);
 
       // Keep systemPrompt & tool schema byte-identical across turns
       // so OpenAI / DeepSeek / Gemini / Claude prompt prefix caching hits reliably.
       const systemPrompt = buildSystemPromptWithContext(
         effectiveOverrideSystem || curSettings.globalSystemPrompt,
-        page,
+        requestPage,
         curSettings.summaryLanguage,
-        !isPageInMessages,
+        !isPageInMessages || Boolean(requestPage?.paragraphs.some((p) => p.added)),
         effectiveIntelligentUI,
         Boolean(llmWebSearchConfig),
         curSettings.videoKeyframesEnabled,
@@ -1002,7 +1082,7 @@ export default function App() {
         assistantId,
       );
     },
-    [abortActiveStream, beginRequest, isRequestActive, pushToast, sendStreamRequest],
+    [abortActiveStream, beginRequest, isRequestActive, pushToast, readNewText, sendStreamRequest],
   );
 
   const runPromptTemplate = useCallback(
@@ -1031,19 +1111,6 @@ export default function App() {
     },
     [runChatTurn],
   );
-
-  const readTabPage = useCallback(async (tabId?: number): Promise<PageContext | undefined> => {
-    const curSettings = settingsRef.current;
-    const page = (await chrome.runtime.sendMessage({
-      type: 'ZEPHYR_EXTRACT_ACTIVE_TAB',
-      tabId,
-      windowId: currentWindowIdRef.current,
-      maxChars: curSettings.contextMaxChars,
-      preferredLang: mapSummaryLanguageToCode(curSettings.summaryLanguage),
-    })) as PageContext | undefined;
-    if (!page || typeof page.tabId !== 'number') return undefined;
-    return { ...page, fingerprint: fingerprintPage(page) };
-  }, [currentWindowIdRef]);
 
   /** Read again until two reads in a row agree; gives up after about 4.5 s. Null when superseded. */
   const waitForSettledPage = useCallback(
@@ -1094,6 +1161,30 @@ export default function App() {
     if (messages.length > 0 || !latest || viewingHistoryRef.current) return;
     applyChatPage(latest, latest, false);
   }, [applyChatPage, messages.length]);
+
+  const resetChat = useCallback(() => {
+    setMessages([]);
+    setParamsOverride({});
+    paramsOverrideRef.current = {};
+    setSessionProtocol(null);
+    sessionProtocolRef.current = null;
+    sessionOverrideSystemRef.current = undefined;
+    sessionEmbeddedContentRef.current = false;
+    setSessionTelegraph(undefined);
+    sessionTelegraphRef.current = undefined;
+    setPendingProtocolSwitch(null);
+  }, []);
+
+  const runDefaultSummary = useCallback(
+    (page: PageContext) => {
+      const { customPrompts, defaultSummaryPromptId } = settingsRef.current;
+      const template =
+        getAllPrompts(customPrompts).find((p) => p.id === defaultSummaryPromptId) ||
+        BUILTIN_PROMPTS[0];
+      runPromptTemplate(template, page, true);
+    },
+    [runPromptTemplate],
+  );
 
   const extractAndSyncTab = useCallback(
     async (request?: {
@@ -1275,16 +1366,7 @@ export default function App() {
           await archiveSession(key).catch(() => {});
         }
         if (!isCurrent()) return;
-        setMessages([]);
-        setParamsOverride({});
-        paramsOverrideRef.current = {};
-        setSessionProtocol(null);
-        sessionProtocolRef.current = null;
-        sessionOverrideSystemRef.current = undefined;
-        sessionEmbeddedContentRef.current = false;
-        setSessionTelegraph(undefined);
-        sessionTelegraphRef.current = undefined;
-        setPendingProtocolSwitch(null);
+        resetChat();
         switchingRef.current = false;
 
         const latestSettings = settingsRef.current;
@@ -1310,11 +1392,7 @@ export default function App() {
               isTextReliable));
 
         if (shouldAutoSummarize) {
-          const prompts = getAllPrompts(latestSettings.customPrompts);
-          const summaryTpl =
-            prompts.find((p) => p.id === latestSettings.defaultSummaryPromptId) ||
-            BUILTIN_PROMPTS[0];
-          runPromptTemplate(summaryTpl, extracted, true);
+          runDefaultSummary(extracted);
         }
       } catch (err) {
         if (seq !== extractSeqRef.current) return;
@@ -1337,9 +1415,82 @@ export default function App() {
       pushToast,
       readTabPage,
       rememberTabRead,
-      runPromptTemplate,
+      resetChat,
+      runDefaultSummary,
       waitForSettledPage,
     ],
+  );
+
+  /** Start a chat about the part picked on the page: summarize it, or answer `question` */
+  const openPart = useCallback(
+    async (tabId: number, question?: string) => {
+      const seq = ++extractSeqRef.current;
+      forcedTabRef.current = null;
+      setPickingTabId(null);
+      setExtracting(true);
+      const part = (await chrome.runtime
+        .sendMessage({
+          type: 'ZEPHYR_EXTRACT_PART',
+          tabId,
+          maxChars: settingsRef.current.contextMaxChars,
+        })
+        .catch(() => undefined)) as PageContext | undefined;
+      if (seq !== extractSeqRef.current) return;
+      setExtracting(false);
+      if (!part?.charCount) {
+        pushToast(
+          'info',
+          t('没有读到选中的内容', 'Could not read the selected part'),
+          t('网页可能已经更新，请重新选择', 'The page may have changed. Select it again.'),
+        );
+        // The panel was still reading the page when this was asked for
+        if (switchingRef.current || !pageRef.current) {
+          await extractAndSyncTab({ tabId, skipAutoSummary: true });
+        }
+        return;
+      }
+      flushAbortedSessionBeforeSwitch();
+      const page: PageContext = { ...part, partKey: makePartSessionKey() };
+      setPendingTab(null);
+      setQuote(null);
+      setViewingHistory(null);
+      viewingHistoryRef.current = null;
+      setExtraPages([]);
+      extraPagesRef.current = [];
+      multiTabSessionKeyRef.current = null;
+      liveTabRef.current = { tabId, url: page.url };
+      setLiveTabUrl(page.url);
+      resetChat();
+      messagesRef.current = [];
+      applyChatPage(page, page, false);
+      activeSessionKeyRef.current = pageSessionKey(page);
+      switchingRef.current = false;
+      if (question) {
+        void runChatTurn({ userContent: question, baseHistory: [], explicitPage: page });
+      } else {
+        runDefaultSummary(page);
+      }
+    },
+    [
+      applyChatPage,
+      extractAndSyncTab,
+      flushAbortedSessionBeforeSwitch,
+      pushToast,
+      resetChat,
+      runChatTurn,
+      runDefaultSummary,
+      t,
+    ],
+  );
+
+  const summarizePart = useCallback(
+    async (command: AskSelectionCommand) => {
+      // A panel that has just opened can get the same command twice
+      if (lastAskRef.current === command.timestamp) return;
+      lastAskRef.current = command.timestamp;
+      await openPart(command.tabId);
+    },
+    [openPart],
   );
 
   /** The tab finished loading the page the chat is about: if it was reloaded, read it again. */
@@ -1350,6 +1501,7 @@ export default function App() {
       if (
         !page ||
         !read ||
+        page.partKey ||
         page.contentType === 'video' ||
         extraPagesRef.current.length > 0 ||
         isRestrictedUrl(page.url)
@@ -1415,7 +1567,8 @@ export default function App() {
       // A panel that has just opened can get the same command twice
       if (lastAskRef.current === command.timestamp) return;
       lastAskRef.current = command.timestamp;
-      setQuote({ text: command.text, url: command.url });
+      const { text, tabId, url } = command;
+      setQuote({ text, chars: text.length, tabId, url });
       if (!isPageInChat(command.tabId, command.url)) {
         await extractAndSyncTab({ tabId: command.tabId, skipAutoSummary: true });
       }
@@ -1441,7 +1594,7 @@ export default function App() {
       setSettingsLoaded(true);
 
       let forceSummarize = false;
-      let askCommand: AskSelectionCommand | undefined;
+      let command: (AskSelectionCommand & { type?: string }) | undefined;
       let targetTabId: number | undefined = pinnedTabId;
       try {
         let pending: ({ type?: string } & Partial<AskSelectionCommand>) | undefined;
@@ -1449,7 +1602,8 @@ export default function App() {
           const sessionData = await chrome.storage.session.get('zephyr:pendingCommand');
           pending = sessionData?.['zephyr:pendingCommand'] as typeof pending;
           if (
-            (pending?.type !== 'SUMMARIZE' && pending?.type !== 'ASK_SELECTION') ||
+            !pending ||
+            !['SUMMARIZE', 'ASK_SELECTION', 'SUMMARIZE_PART'].includes(pending.type ?? '') ||
             Date.now() - (pending.timestamp || 0) >= 6000 ||
             (pinnedTabId && pending.tabId && pending.tabId !== pinnedTabId)
           ) {
@@ -1466,8 +1620,8 @@ export default function App() {
         }
         if (pending) {
           targetTabId = pinnedTabId ?? pending.tabId;
-          if (pending.type === 'ASK_SELECTION') askCommand = pending as AskSelectionCommand;
-          else forceSummarize = true;
+          if (pending.type === 'SUMMARIZE') forceSummarize = true;
+          else command = pending as AskSelectionCommand;
         }
       } catch {
         // ignore
@@ -1477,8 +1631,8 @@ export default function App() {
         setSettings(next);
       });
 
-      if (askCommand) {
-        await askAboutSelection(askCommand);
+      if (command) {
+        await (command.type === 'SUMMARIZE_PART' ? summarizePart : askAboutSelection)(command);
         return;
       }
       await extractAndSyncTab({ tabId: targetTabId, forceSummarize });
@@ -1488,7 +1642,7 @@ export default function App() {
       mounted = false;
       unsub?.();
     };
-  }, [askAboutSelection, extractAndSyncTab, pinnedTabId, verifyFloatingLaunchToken]);
+  }, [askAboutSelection, extractAndSyncTab, pinnedTabId, summarizePart, verifyFloatingLaunchToken]);
 
   /** Each browser window has a side panel of its own, but all of them receive every tab event */
   const isOwnWindow = useCallback(
@@ -1502,7 +1656,13 @@ export default function App() {
   // Listen to shortcut command while side panel or floating window is already open
   useEffect(() => {
     const onMessage = (
-      message: { type?: string; tabId?: number; windowId?: number; text?: string },
+      message: {
+        type?: string;
+        tabId?: number;
+        windowId?: number;
+        text?: string;
+        chars?: number;
+      },
       sender: chrome.runtime.MessageSender,
       sendResponse: (response: unknown) => void,
     ) => {
@@ -1510,16 +1670,25 @@ export default function App() {
         // No answer means this panel shows another page; the selection then gets a button on the page
         const { id, url } = sender.tab ?? {};
         if (isFloatingMode || !id || !url || !isPageInChat(id, url)) return;
-        if (message.text) setQuote({ text: message.text, url });
+        const { text } = message;
+        if (text) setQuote({ text, chars: message.chars ?? text.length, tabId: id, url });
         // Deselecting takes the quote away unless a question about it is being written
         else if (!inputRef.current?.value.trim()) setQuote(null);
         sendResponse({ ok: true });
         return;
       }
-      if (message?.type === 'ZEPHYR_COMMAND_ASK_SELECTION') {
+      if (message?.type === 'ZEPHYR_PICK_ENDED') {
+        setPickingTabId((tabId) => (tabId === sender.tab?.id ? null : tabId));
+        return;
+      }
+      if (
+        message?.type === 'ZEPHYR_COMMAND_ASK_SELECTION' ||
+        message?.type === 'ZEPHYR_COMMAND_SUMMARIZE_PART'
+      ) {
         if (pinnedTabId ? message.tabId !== pinnedTabId : !isOwnWindow(message.windowId)) return;
         chrome.storage.session?.remove('zephyr:pendingCommand').catch(() => {});
-        void askAboutSelection(message as AskSelectionCommand);
+        const isPart = message.type === 'ZEPHYR_COMMAND_SUMMARIZE_PART';
+        void (isPart ? summarizePart : askAboutSelection)(message as AskSelectionCommand);
         return;
       }
       if (message?.type === 'ZEPHYR_COMMAND_SUMMARIZE') {
@@ -1542,7 +1711,43 @@ export default function App() {
     isOwnWindow,
     isPageInChat,
     pinnedTabId,
+    summarizePart,
   ]);
+
+  const sendPickStep = useCallback(
+    (tabId: number, step: 'start' | 'larger' | 'smaller' | 'stop') =>
+      chrome.runtime
+        .sendMessage({ type: 'ZEPHYR_PICK_PART', tabId, step })
+        .then((res?: { ok?: boolean }) => Boolean(res?.ok))
+        .catch(() => false),
+    [],
+  );
+
+  const handlePickPart = useCallback(async () => {
+    const tabId = pinnedTabId ?? liveTabRef.current?.tabId;
+    if (tabId === undefined) return;
+    setPickingTabId(tabId);
+    if (await sendPickStep(tabId, 'start')) return;
+    setPickingTabId(null);
+    pushToast('info', t('这个网页不能选择区域', 'Parts of this page cannot be picked'));
+  }, [pinnedTabId, pushToast, sendPickStep, t]);
+
+  // The keys go to the panel until the page is clicked
+  useEffect(() => {
+    if (pickingTabId === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const step = ({ ArrowUp: 'larger', ArrowDown: 'smaller', Escape: 'stop' } as const)[
+        e.key as 'Escape'
+      ];
+      if (!step || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (step === 'stop') setPickingTabId(null);
+      void sendPickStep(pickingTabId, step);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [pickingTabId, sendPickStep]);
 
   // Tab switch / navigation awareness (including SPA URL changes on Bilibili & YouTube)
   useEffect(() => {
@@ -1557,6 +1762,8 @@ export default function App() {
       if (!tab?.url) return;
       if (!isFloatingMode && !tab.active) return;
 
+      // Leaving the page or loading it again ends the picking
+      setPickingTabId(null);
       liveTabRef.current = { tabId: tab.id, url: tab.url };
       setLiveTabUrl(tab.url);
       const tabKey = makeSessionKey(tab.url);
@@ -1988,11 +2195,12 @@ export default function App() {
           tabId: targetPage.tabId,
           index,
           snippet,
-          // The numbers on the page belong to its new version, so the text has to match as well
+          // The numbers on the page belong to its new version or to the whole page, so the text has to match as well
           matchText:
-            targetPage === pageRef.current &&
-            latestPageRef.current !== null &&
-            latestPageRef.current.paragraphs !== targetPage.paragraphs,
+            Boolean(targetPage.partKey) ||
+            (targetPage === pageRef.current &&
+              latestPageRef.current !== null &&
+              latestPageRef.current.paragraphs !== targetPage.paragraphs),
           seekTime,
           postNumber: matchedPara?.postNumber,
           postId: matchedPara?.postId,
@@ -2369,7 +2577,7 @@ export default function App() {
       deleteSession(activeSessionKeyRef.current).catch(() => {});
     }
     if (pageRef.current?.url) {
-      activeSessionKeyRef.current = makeSessionKey(pageRef.current.url);
+      activeSessionKeyRef.current = pageSessionKey(pageRef.current);
     }
     pushToast('info', t('已开启新对话', 'Started a new chat'));
   };
@@ -2479,7 +2687,7 @@ export default function App() {
         archiveSession(previousKey).catch(() => {});
       }
       if (pageRef.current?.url) {
-        activeSessionKeyRef.current = makeSessionKey(pageRef.current.url);
+        activeSessionKeyRef.current = pageSessionKey(pageRef.current);
       }
     }
 
@@ -3103,8 +3311,9 @@ export default function App() {
     [pageContext, ...extraPages].some(
       (p) => p && normalizeComparableUrl(p.url) === normalizeComparableUrl(quote.url),
     )
-      ? quote.text
-      : '';
+      ? quote
+      : null;
+  const isLongQuote = activeQuote !== null && activeQuote.chars > MAX_SELECTION_CHARS;
   const defaultSummaryDisplay = localizePromptDisplay(defaultSummaryPrompt, resolvedLocale);
   const isVideoPage = pageContext?.contentType === 'video';
   const isVideoWithoutCaptions =
@@ -3164,6 +3373,14 @@ export default function App() {
             preserveExtraPages: true,
           })
         }
+        onPickPart={
+          !viewingHistory && pageContext && !pageContext.restricted
+            ? () => void handlePickPart()
+            : undefined
+        }
+        onLeavePart={() =>
+          extractAndSyncTab({ tabId: pageContext?.tabId ?? pinnedTabId, skipAutoSummary: true })
+        }
         onClearChat={handleClearChat}
         onOpenHistory={() => {
           setSettingsOpen(false);
@@ -3207,6 +3424,29 @@ export default function App() {
         onToggleFloatingExpanded={isFloatingMode ? handleToggleFloatingExpanded : undefined}
         onCloseFloating={isFloatingMode ? handleCloseFloating : undefined}
       />
+
+      {pickingTabId !== null && (
+        <div className="shrink-0 px-3 pt-2">
+          <div className="ui-note">
+            <span className="flex-1">
+              {t(
+                '在网页上点选要总结的部分，↑↓ 调整范围',
+                'Click the part of the page to summarize, ↑↓ to resize',
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void sendPickStep(pickingTabId, 'stop');
+                setPickingTabId(null);
+              }}
+              className="ui-link"
+            >
+              {t('取消', 'Cancel')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {missingHostPermission && (
         <div className="shrink-0 px-3 pb-2">
@@ -3706,10 +3946,20 @@ export default function App() {
           persistCurrentSession(messagesRef.current, undefined, next);
         }}
         onSaveOverrideToProfile={handleSaveOverrideToProfile}
-        quote={activeQuote}
+        quote={activeQuote?.text ?? ''}
         onClearQuote={() => setQuote(null)}
+        longQuoteChars={isLongQuote ? activeQuote.chars : undefined}
+        onSummarizeQuote={
+          activeQuote && activeQuote.chars >= MIN_SUMMARY_CHARS
+            ? () => void openPart(activeQuote.tabId)
+            : undefined
+        }
         onSubmitText={(text) => {
-          void runChatTurn({ userContent: joinQuote(activeQuote, text) });
+          if (isLongQuote && profileConfigured) {
+            void openPart(activeQuote.tabId, text);
+            return true;
+          }
+          void runChatTurn({ userContent: joinQuote(activeQuote?.text ?? '', text) });
           if (profileConfigured) setQuote(null);
           return profileConfigured;
         }}
@@ -3753,7 +4003,7 @@ export default function App() {
             activeSessionKey={
               viewingHistory?.key ||
               multiTabSessionKeyRef.current ||
-              (pageContext?.url ? makeSessionKey(pageContext.url) : '')
+              (pageContext?.url ? pageSessionKey(pageContext) : '')
             }
             liveTabKey={liveTabUrl ? makeSessionKey(liveTabUrl) : undefined}
             onClose={() => setHistoryOpen(false)}

@@ -87,6 +87,9 @@ interface PromptBarProps {
   /** Text selected on the page that the next question is about */
   quote: string;
   onClearQuote: () => void;
+  /** Set when the selection is too long to quote: it can only be summarized or asked about as a part */
+  longQuoteChars?: number;
+  onSummarizeQuote?: () => void;
   /** Returns false when nothing was sent, so the text stays in the box */
   onSubmitText: (text: string) => boolean;
   onTriggerPromptTemplate: (template: PromptTemplate) => void;
@@ -138,6 +141,8 @@ export function PromptBar({
   onSaveOverrideToProfile,
   quote,
   onClearQuote,
+  longQuoteChars,
+  onSummarizeQuote,
   onSubmitText,
   onTriggerPromptTemplate,
   onManagePrompts,
@@ -814,10 +819,13 @@ export function PromptBar({
                       </button>
                     </div>
                     <div className="flex gap-4 pt-0.5 pb-1">
-                      {[
-                        [t('解释', 'Explain'), t('解释这段话', 'Explain this passage')],
-                        [t('翻译', 'Translate'), t('翻译这段话', 'Translate this passage')],
-                      ].map(([label, question]) => (
+                      {(longQuoteChars
+                        ? []
+                        : [
+                            [t('解释', 'Explain'), t('解释这段话', 'Explain this passage')],
+                            [t('翻译', 'Translate'), t('翻译这段话', 'Translate this passage')],
+                          ]
+                      ).map(([label, question]) => (
                         <button
                           key={label}
                           type="button"
@@ -828,6 +836,21 @@ export function PromptBar({
                           {label}
                         </button>
                       ))}
+                      {onSummarizeQuote && (
+                        <button
+                          type="button"
+                          disabled={disabled || isStreaming}
+                          onClick={onSummarizeQuote}
+                          className="ui-link disabled:opacity-50"
+                        >
+                          {longQuoteChars
+                            ? t(
+                                `总结选中的 ${longQuoteChars.toLocaleString()} 字`,
+                                `Summarize ${longQuoteChars.toLocaleString()} selected characters`,
+                              )
+                            : t('总结', 'Summarize')}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </m.div>

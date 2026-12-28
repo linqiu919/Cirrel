@@ -84,9 +84,13 @@ function formatParagraphLine(p: PageContext['paragraphs'][number], sourceIndex?:
   if (typeof p.startTime === 'number') return `${tag} [${formatTimestamp(p.startTime)}] ${p.text}`;
   const heading = /^h([1-6])$/.exec(p.tag);
   if (heading) return `${tag} ${'#'.repeat(Number(heading[1]))} ${p.text}`;
+  // The title of a section that opens and closes; it has no heading level
+  if (p.tag === 'summary') return `${tag} **${p.text}**`;
   if (p.tag === 'pre') return `${tag}\n\`\`\`\n${p.text}\n\`\`\``;
   return `${tag} ${p.text}`;
 }
+
+const PART_NOTE = '说明：用户只选取了这个网页的一部分，以下正文就是选中的内容，请只针对这部分作答。';
 
 function formatMultiSourceContentBlock(
   sources: PageContext[],
@@ -107,6 +111,7 @@ function formatMultiSourceContentBlock(
         `=== 来源 ${sourceNum}（${typeLabel}）===`,
         `标题：${fitted.title}`,
         `链接：${fitted.url}`,
+        fitted.partKey ? PART_NOTE : '',
         fitted.byline ? `作者/来源：${fitted.byline}` : '',
         fitted.video?.durationSec ? `视频时长：${formatTimestamp(fitted.video.durationSec)}` : '',
         fitted.discussion
@@ -146,7 +151,12 @@ export function renderPromptTemplate(
       : sources[0]
         ? formatNumberedPageContent(sources[0])
         : '';
-  const variables: Record<string, string> = { title, url, language, content: numberedContent };
+  const variables: Record<string, string> = {
+    title,
+    url,
+    language,
+    content: !isMulti && page?.partKey ? `${PART_NOTE}\n\n${numberedContent}` : numberedContent,
+  };
   let hasContentVar = false;
   // One pass with a function: `$&` in a page or `{{content}}` in a title must stay as they are
   const rendered = template.content.replace(
@@ -353,7 +363,8 @@ export function buildSystemPromptWithContext(
         `网页标题：${page.title}`,
         `网页链接：${page.url}`,
         page.byline ? `作者/来源：${page.byline}` : '',
-        page.truncated ? '说明：原网页较长，以下正文已按上限截取（保留开头与结尾，省略处已标出）。' : '',
+        page.partKey ? PART_NOTE : '',
+        page.truncated ? '说明：原文较长，以下正文已按上限截取（保留开头与结尾，省略处已标出）。' : '',
       ].filter(Boolean);
 
       sections.push(

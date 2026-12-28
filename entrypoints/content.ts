@@ -4,10 +4,20 @@ import {
   fetchBilibiliMp4StreamUrl,
   parseBilibiliUrl,
 } from '../src/lib/extractors/bilibili';
-import { BLOCK_SELECTOR, createBlockReader, pickHeadAndTail, readText } from '../src/lib/extractors/blocks';
+import {
+  BLOCK_SELECTOR,
+  createBlockReader,
+  getBlockTag,
+  listBlocks,
+  pickHeadAndTail,
+  readText,
+} from '../src/lib/extractors/blocks';
 import { extractDiscussionPage } from '../src/lib/extractors/discussion';
+import { isVisibleElement, PageFolds } from '../src/lib/extractors/folds';
 import { rt } from '../src/lib/locale';
+import { getPagePart, type PagePart } from '../src/lib/pagePart';
 import { PAGE_THEMES } from '../src/lib/pageTheme';
+import { isPicking, startPicker, stepPicker } from '../src/lib/partPicker';
 import { initSelectionAsk } from '../src/lib/selectionAsk';
 import { FLOATING_EXPANDED_KEY, UI_PREFS_KEY, type UIPrefsMirror } from '../src/lib/storageKeys';
 import type { AccentTheme, PageImage, PageParagraph, VideoFrameCaptureResult, VideoMeta } from '../src/types';
@@ -66,43 +76,32 @@ function withAccentTheme(run: (accent: AccentTheme) => void) {
   }
 }
 
-function isVisibleElement(el: Element): boolean {
-  const htmlEl = el as HTMLElement;
-  if (htmlEl.hidden) return false;
-  const style = window.getComputedStyle(el);
-  // Note: intentionally allow opacity: 0 so below-the-fold scroll-reveal blocks are NOT dropped
-  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
-    return false;
-  }
-  const rect = el.getBoundingClientRect();
-  if (rect.width === 0 && rect.height === 0) return false;
-  // Exclude 1x1 screen-reader-only visually hidden clips
-  if (rect.width <= 1 && rect.height <= 1 && style.overflow === 'hidden') return false;
-  return true;
-}
-
 function normalizeWhitespace(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-function isExcludedContainer(el: Element): boolean {
-  return Boolean(
-    el.closest(
-      'nav, header, footer, aside, [role="navigation"], [aria-hidden="true"], script, style, noscript, .suggested-topics, .more-topics__container, .topic-list-bottom, .powered-by-discourse',
-    ),
-  );
+const EXCLUDED_SELECTOR =
+  'nav, header, footer, aside, [role="navigation"], script, style, noscript, .suggested-topics, .more-topics__container, .topic-list-bottom, .powered-by-discourse';
+
+function isExcludedContainer(el: Element, folds: PageFolds): boolean {
+  return folds.isAriaHidden(el) || el.closest(EXCLUDED_SELECTOR) !== null;
 }
 
 const NON_CONTENT_IMG_RE =
   /(\/user_avatar\/|\/letter_avatar|\/images\/emoji\/|\/emoji\/|favicon|gravatar\.com\/avatar|\.svg(\?|$)|^data:image\/svg|pixel|spacer|beacon|1x1)/i;
 
-function collectPageImages(root: Element, maxImages = 8): PageImage[] {
+function collectPageImages(
+  root: Element,
+  folds: PageFolds,
+  maxImages = 8,
+  isExcluded = (el: Element) => isExcludedContainer(el, folds),
+): PageImage[] {
   const imgs = Array.from(root.querySelectorAll('img'));
   const seen = new Set<string>();
   const candidates: Array<PageImage & { area: number }> = [];
 
   for (const img of imgs) {
-    if (isExcludedContainer(img) || !isVisibleElement(img)) continue;
+    if (isExcluded(img) || !isVisibleElement(img)) continue;
     const cls = (img.className || '').toString().toLowerCase();
     if (/(avatar|emoji|icon|logo|badge|reaction|smil)/.test(cls)) continue;
     if (img.closest('.avatar, .user-avatar, .author-avatar, .emoji')) continue;
@@ -192,27 +191,41 @@ function clearParagraphIndices() {
   });
 }
 
-function collectDomParagraphs(
+/** A longer <div> is a wrapper, not a paragraph */
+const MAX_DIV_CHARS = 2000;
+
+interface PartReader {
+  isExcluded: (el: Element) => boolean;
+  /** Text of the element inside the part; `readWhole` reads all of it */
+  read: (el: Element, readWhole: (el: Element) => string) => string;
+}
+
+function collectBlocks(
   root: Element,
+  folds: PageFolds,
   maxChars: number,
-  bodyVisibleLen: number,
+  visibleLen: number,
+  part?: PartReader,
 ): {
-  paragraphs: PageParagraph[];
+  blocks: Array<{ el: Element; index: number; text: string; tag: string }>;
   truncated: boolean;
 } {
-  clearParagraphIndices();
-
-  const readBlock = createBlockReader(root);
+  const readWholeBlock = createBlockReader(root, folds);
+  const readBlock = (el: Element) => (part ? part.read(el, readWholeBlock) : readWholeBlock(el));
+  const isExcluded = part?.isExcluded ?? ((el: Element) => isExcludedContainer(el, folds));
+  const minDivChars = part ? 2 : 24;
   const candidates: Array<{ el: Element; text: string; tag: string }> = [];
   const seenText = new Set<string>();
 
-  for (const el of root.querySelectorAll(BLOCK_SELECTOR)) {
-    if (isExcludedContainer(el) || !isVisibleElement(el)) continue;
+  for (const el of listBlocks(root, folds)) {
+    if (isExcluded(el) || !folds.isReadable(el)) continue;
     const text = readBlock(el);
     if (!text) continue;
+    // Loose text of a large open section is read piece by piece below
+    if (text.length > MAX_DIV_CHARS && folds.isPanel(el) && isVisibleElement(el)) continue;
     if (seenText.has(text)) continue;
     seenText.add(text);
-    candidates.push({ el, text, tag: el.tagName.toLowerCase() });
+    candidates.push({ el, text, tag: getBlockTag(el, folds) });
   }
 
   const picked = pickHeadAndTail(candidates, maxChars);
@@ -224,20 +237,29 @@ function collectDomParagraphs(
     ({ item, pos }) => ({ ...item, pos }),
   );
   const capturedEls = new Set<Element>(rawEntries.map((e) => e.el));
+  const isInCaptured = (el: Element) => {
+    for (let up: Element | null = el; up; up = up.parentElement) {
+      if (capturedEls.has(up)) return true;
+      if (up.matches(BLOCK_SELECTOR)) return false;
+    }
+    return false;
+  };
 
   // Supplement div-heavy modern SPA layouts where text lives in leaf <div>/<section> blocks
   // rather than semantic <p>/<li> tags (common on landing pages, dashboards, docs, feeds).
   let addedDivs = false;
-  if (!truncated && bodyVisibleLen > Math.max(accChars * 1.5, accChars + 600)) {
+  const missesText = part
+    ? visibleLen > accChars * 1.15
+    : visibleLen > Math.max(accChars * 1.5, accChars + 600);
+  if (!truncated && missesText) {
     let lastAdded: Element | null = null;
     for (const el of root.querySelectorAll('div, section')) {
       // Only consider leaf-ish containers without block text that is read on its own
       if (el.querySelector(`${BLOCK_SELECTOR}, table, article, section`)) continue;
-      const text = readText(el);
-      if (text.length < 24 || text.length > 2000) continue;
-      if (lastAdded?.contains(el) || isExcludedContainer(el) || !isVisibleElement(el)) continue;
-      const block = el.closest(BLOCK_SELECTOR);
-      if (block && capturedEls.has(block)) continue;
+      const text = part ? part.read(el, readText) : readText(el);
+      if (text.length < minDivChars || text.length > MAX_DIV_CHARS) continue;
+      if (lastAdded?.contains(el) || isExcluded(el) || !isVisibleElement(el)) continue;
+      if (isInCaptured(el)) continue;
       // Skip wrappers that contain child divs with substantial text (let inner leaf divs match)
       const hasTextChildDiv = Array.from(el.children).some(
         (child) => child.tagName === 'DIV' && normalizeWhitespace(child.textContent || '').length >= 24,
@@ -273,18 +295,97 @@ function collectDomParagraphs(
     });
   }
 
-  // Batch DOM attribute writes after all layout reads complete (avoids layout thrashing)
-  const paragraphs: PageParagraph[] = rawEntries.map((entry, i) => {
-    const index = middleOmitted && entry.pos !== undefined ? entry.pos + 1 : i + 1;
-    entry.el.setAttribute('data-zephyr-idx', String(index));
-    return {
-      index,
-      text: entry.text,
-      tag: entry.tag,
-    };
-  });
+  const blocks = rawEntries.map((entry, i) => ({
+    el: entry.el,
+    index: middleOmitted && entry.pos !== undefined ? entry.pos + 1 : i + 1,
+    text: entry.text,
+    tag: entry.tag,
+  }));
+  return { blocks, truncated };
+}
 
-  return { paragraphs, truncated };
+/** Text of `el` that lies inside `range`, without the blocks nested in it */
+function readInside(el: Element, range: Range): string {
+  const inside = document.createRange();
+  inside.selectNodeContents(el);
+  if (range.compareBoundaryPoints(Range.START_TO_START, inside) > 0) {
+    inside.setStart(range.startContainer, range.startOffset);
+  }
+  if (range.compareBoundaryPoints(Range.END_TO_END, inside) < 0) {
+    inside.setEnd(range.endContainer, range.endOffset);
+  }
+  if (inside.collapsed) return '';
+  const copy = document.createElement('div');
+  copy.appendChild(inside.cloneContents());
+  return readText(copy, (child) => child.matches(BLOCK_SELECTOR));
+}
+
+/**
+ * Read only a part of the page. Paragraph numbers are not written to the page: they belong to the
+ * chat about the whole page, and citations of a part are found by their text.
+ */
+function extractPagePart({ range, text }: PagePart, maxChars: number) {
+  const ancestor =
+    range.commonAncestorContainer instanceof Element
+      ? range.commonAncestorContainer
+      : range.commonAncestorContainer.parentElement;
+  const root = ancestor?.closest(BLOCK_SELECTOR)?.parentElement ?? ancestor ?? document.body;
+  const folds = new PageFolds(document);
+  const isWhole = (el: Element) => {
+    const outer = document.createRange();
+    outer.selectNode(el);
+    return (
+      range.compareBoundaryPoints(Range.START_TO_START, outer) <= 0 &&
+      range.compareBoundaryPoints(Range.END_TO_END, outer) >= 0
+    );
+  };
+  const visibleLen = normalizeWhitespace(text).length;
+  // Text picked inside a sidebar is wanted; a sidebar inside the picked block is not
+  const isExcluded = (el: Element) => {
+    const excluded = el.closest(EXCLUDED_SELECTOR);
+    return excluded !== null && !excluded.contains(range.commonAncestorContainer);
+  };
+  const { blocks, truncated } = collectBlocks(root, folds, maxChars, visibleLen, {
+    isExcluded,
+    read: (el, readWhole) => {
+      if (!range.intersectsNode(el)) return '';
+      return isWhole(el) ? readWhole(el) : readInside(el, range);
+    },
+  });
+  let paragraphs: PageParagraph[] = blocks.map(({ index, text: blockText, tag }) => ({
+    index,
+    text: blockText,
+    tag,
+  }));
+  let isCut = truncated;
+  const readLen = paragraphs.reduce((total, p) => total + p.text.length, 0);
+  if (!truncated && readLen < visibleLen * 0.7) {
+    const lines = text.split(/\n+/).map(normalizeWhitespace).filter((line) => line.length > 1);
+    const picked = pickHeadAndTail(lines.map((line) => ({ text: line })), maxChars);
+    isCut = picked.truncated;
+    paragraphs = picked.kept.map(({ item, pos }) => ({ index: pos + 1, text: item.text, tag: 'p' }));
+  }
+  const content = paragraphs.map((p) => p.text).join('\n\n');
+  const images = collectPageImages(
+    root,
+    folds,
+    8,
+    (el) => isExcluded(el) || !range.intersectsNode(el),
+  );
+  return {
+    url: window.location.href,
+    title: document.title || rt('未命名页面', 'Untitled Page'),
+    siteName: window.location.hostname,
+    content,
+    paragraphs,
+    images: images.length > 0 ? images : undefined,
+    excerpt: content.replace(/\s+/g, ' ').slice(0, 24),
+    charCount: content.length,
+    truncated: isCut,
+    extractedAt: Date.now(),
+    documentTime: performance.timeOrigin,
+    documentLoaded: true,
+  };
 }
 
 /** Readability's plain text runs neighbouring paragraphs together, so read its blocks when they hold the text */
@@ -293,7 +394,7 @@ function splitReadable(readable: NonNullable<ReturnType<Readability['parse']>>):
   if (readable.content) {
     const { body } = new DOMParser().parseFromString(readable.content, 'text/html');
     const readBlock = createBlockReader(body);
-    const blocks = Array.from(body.querySelectorAll(BLOCK_SELECTOR), readBlock).filter(Boolean);
+    const blocks = listBlocks(body).map(readBlock).filter(Boolean);
     const blockChars = blocks.reduce((total, text) => total + text.length, 0);
     if (blockChars >= normalizeWhitespace(plain).length * 0.8) return blocks;
   }
@@ -322,11 +423,17 @@ async function extractPageContent(maxChars: number) {
     document.body?.innerText || document.body?.textContent || '',
   ).length;
   const container = findPrimaryContainer(bodyVisibleLen);
-  const domResult = collectDomParagraphs(container, maxChars, bodyVisibleLen);
-  let paragraphs = domResult.paragraphs;
+  const folds = new PageFolds(container);
+  clearParagraphIndices();
+  const domResult = collectBlocks(container, folds, maxChars, bodyVisibleLen);
+  // DOM attribute writes come after all layout reads (avoids layout thrashing)
+  let paragraphs: PageParagraph[] = domResult.blocks.map(({ el, index, text, tag }) => {
+    el.setAttribute('data-zephyr-idx', String(index));
+    return { index, text, tag };
+  });
   let truncated = domResult.truncated;
   let content = paragraphs.map((p) => p.text).join('\n\n');
-  const images = collectPageImages(container);
+  const images = collectPageImages(container, folds);
 
   // Only pay for full document.cloneNode(true) + Readability when DOM extraction looks sparse or incomplete
   const needsReadabilityCheck =
@@ -438,7 +545,12 @@ const toMatchText = (el: Element) =>
     el.querySelector('script, style, noscript') ? readText(el) : el.textContent || '',
   );
 
-function findBestSnippetMatch(root: ParentNode, snippet: string, allowDivFallback: boolean): HTMLElement | null {
+function findBestSnippetMatch(
+  root: ParentNode,
+  snippet: string,
+  allowDivFallback: boolean,
+  folds: PageFolds,
+): HTMLElement | null {
   const key = toSnippetKey(snippet);
   if (key.length < 2) return null;
 
@@ -448,10 +560,9 @@ function findBestSnippetMatch(root: ParentNode, snippet: string, allowDivFallbac
   const scan = (selector: string) => {
     const nodes = root.querySelectorAll(selector);
     for (const el of nodes) {
-      if (!isVisibleElement(el)) continue;
       if (el.closest('aside.quote, .quote')) continue;
       const text = toMatchText(el);
-      if (text.length < key.length || text.length >= bestLen) continue;
+      if (text.length < key.length || text.length >= bestLen || !folds.isReadable(el)) continue;
       // A few characters occur in many places, so they have to be the whole block
       if (key.length < 6 ? text === key : text.includes(key)) {
         best = el as HTMLElement;
@@ -483,13 +594,15 @@ function findHighlightTarget(opts: HighlightTargetOptions): HTMLElement | null {
     return null;
   }
 
+  const folds = new PageFolds(document);
+
   // 1. Direct tagged DOM node (O(1) fast path)
   if (Number.isSafeInteger(opts.index) && opts.index > 0) {
     const tagged = document.querySelector(`[data-zephyr-idx="${opts.index}"]`) as HTMLElement | null;
     if (
       tagged &&
       tagged.isConnected &&
-      isVisibleElement(tagged) &&
+      folds.isReadable(tagged) &&
       (!opts.matchText || startsWithSnippet(tagged, opts.snippet))
     ) {
       return tagged;
@@ -505,7 +618,7 @@ function findHighlightTarget(opts: HighlightTargetOptions): HTMLElement | null {
       return null;
     }
     if (opts.postNumber === 1 && opts.snippet) {
-      const innerBlock = findBestSnippetMatch(cooked, opts.snippet, false);
+      const innerBlock = findBestSnippetMatch(cooked, opts.snippet, false, folds);
       if (innerBlock) return innerBlock;
     }
     return cooked;
@@ -513,13 +626,27 @@ function findHighlightTarget(opts: HighlightTargetOptions): HTMLElement | null {
 
   // 3. Normalized snippet fallback for non-Discourse pages or legacy sessions
   if (opts.snippet) {
-    return findBestSnippetMatch(document, opts.snippet, true);
+    return findBestSnippetMatch(document, opts.snippet, true, folds);
   }
 
   return null;
 }
 
+/** Time for a section to slide open */
+const FOLD_OPEN_MS = 320;
+
 function scrollAndFlashTarget(target: HTMLElement) {
+  if (!new PageFolds(document).reveal(target)) {
+    scrollToAndFlash(target);
+    return;
+  }
+  const seq = activeHighlightWaitSeq;
+  window.setTimeout(() => {
+    if (seq === activeHighlightWaitSeq) scrollToAndFlash(target);
+  }, FOLD_OPEN_MS);
+}
+
+function scrollToAndFlash(target: HTMLElement) {
   const rect = target.getBoundingClientRect();
   if (rect.height > window.innerHeight * 0.72) {
     // Tall post/block: align top neatly below sticky site headers (e.g. Discourse .d-header)
@@ -1354,7 +1481,7 @@ function openFloatingModal(
     }
   };
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !isPicking()) {
       closeFloatingModal();
     }
   };
@@ -1406,6 +1533,15 @@ function openFloatingModal(
   });
 
   return { alreadyOpen: false };
+}
+
+/** The floating window covers the page, so it steps aside while a block is being picked */
+function setFloatingModalHidden(hidden: boolean) {
+  if (!activeFloatingModal) return;
+  const { host, iframe } = activeFloatingModal;
+  host.style.visibility = hidden ? 'hidden' : '';
+  host.style.pointerEvents = hidden ? 'none' : 'auto';
+  if (hidden) iframe.blur();
 }
 
 function toggleFloatingModal(tabId?: number, windowId?: number, floatingToken?: string): boolean {
@@ -1520,6 +1656,29 @@ export default defineContentScript({
             });
           });
         return true;
+      }
+
+      if (message.type === 'ZEPHYR_EXTRACT_PART') {
+        const part = getPagePart();
+        const maxChars = typeof message.maxChars === 'number' ? message.maxChars : 60000;
+        sendResponse(part ? extractPagePart(part, maxChars) : undefined);
+        return false;
+      }
+
+      if (message.type === 'ZEPHYR_PICK_PART') {
+        if (message.step === 'larger' || message.step === 'smaller' || message.step === 'stop') {
+          stepPicker(message.step);
+        } else {
+          setFloatingModalHidden(true);
+          startPicker((picked) => {
+            setFloatingModalHidden(false);
+            void chrome.runtime
+              .sendMessage({ type: picked ? 'ZEPHYR_SUMMARIZE_PART' : 'ZEPHYR_PICK_ENDED' })
+              .catch(() => {});
+          }).catch(() => setFloatingModalHidden(false));
+        }
+        sendResponse({ ok: true });
+        return false;
       }
 
       if (message.type === 'ZEPHYR_CAPTURE_VIDEO_HD_FRAME') {

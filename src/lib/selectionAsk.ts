@@ -2,9 +2,11 @@ import type { AccentTheme } from '../types';
 import { BLOCK_SELECTOR, readText } from './extractors/blocks';
 import { FEATHER_STROKES } from './featherStrokes';
 import { resolveUILocale } from './locale';
+import { setPagePart } from './pagePart';
 import { PAGE_THEMES } from './pageTheme';
 import {
   MAX_SELECTION_CHARS,
+  MIN_SUMMARY_CHARS,
   NEARBY_CHARS,
   SELECTION_PORT,
   type SelectionAction,
@@ -18,6 +20,8 @@ const HOST_ID = 'zephyr-selection-host';
 const SETTLE_MS = 180;
 const CARD_WIDTH = 360;
 const DOT_SIZE = 26;
+/** Room for the button with a label */
+const WIDE_DOT_WIDTH = 270;
 const GAP = 8;
 
 const STYLE = `
@@ -36,7 +40,8 @@ const STYLE = `
   }
   .dot { width: ${DOT_SIZE}px; height: ${DOT_SIZE}px; padding: 0; border-radius: 50%; color: var(--ac); }
   .dot:hover { background: var(--hover); }
-  .dot svg { width: 15px; height: 15px; fill: currentColor; }
+  .dot.wide { width: auto; height: 32px; padding: 0 13px 0 10px; gap: 6px; border-radius: 16px; font-size: 13px; line-height: 1; white-space: nowrap; }
+  .dot svg { flex: none; width: 15px; height: 15px; fill: currentColor; }
   .card {
     width: min(${CARD_WIDTH}px, calc(100vw - ${GAP * 2}px)); display: flex; flex-direction: column;
     border-radius: 14px; overflow: hidden; text-align: start;
@@ -45,7 +50,8 @@ const STYLE = `
   .bar button { height: 30px; padding: 0 10px; border-radius: 9px; color: var(--muted); }
   .bar button:hover { color: var(--text); }
   .bar button[aria-pressed="true"] { background: var(--hover); color: var(--text); }
-  .bar .ask { margin-inline-start: auto; gap: 4px; color: var(--ac); }
+  .bar .ask { gap: 4px; color: var(--ac); }
+  .bar .space { margin-inline-start: auto; }
   .bar .ask:hover { background: var(--hover); color: var(--ac); }
   .bar svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   .body {
@@ -70,7 +76,7 @@ interface Spot {
   lineBottom: number;
 }
 
-interface Prefs {
+export interface PagePrefs {
   enabled: boolean;
   isZh: boolean;
   dark: boolean;
@@ -117,7 +123,7 @@ function readSelection(): { text: string; range: Range } | null {
     .replace(/[^\S\n]+/g, ' ')
     .replace(/ ?\n\s*/g, '\n')
     .trim();
-  if (text.length > MAX_SELECTION_CHARS || !/\p{Script=Han}|\p{L}\S*\p{L}/u.test(text)) return null;
+  if (!/\p{Script=Han}|\p{L}\S*\p{L}/u.test(text)) return null;
   return { text, range };
 }
 
@@ -189,7 +195,7 @@ function findSpot(range: Range, x: number, y: number): Spot {
   };
 }
 
-async function readPrefs(): Promise<Prefs> {
+export async function readPrefs(): Promise<PagePrefs> {
   const data = await chrome.storage.local.get([UI_PREFS_KEY, SELECTION_ACTION_KEY]);
   const prefs = data[UI_PREFS_KEY] as UIPrefsMirror | undefined;
   return {
@@ -203,8 +209,23 @@ async function readPrefs(): Promise<Prefs> {
   };
 }
 
+/** Colors for the UI drawn on the page */
+export function pageThemeVars(prefs: PagePrefs): Record<string, string> {
+  const theme = PAGE_THEMES[prefs.accent][prefs.dark ? 1 : 0];
+  return {
+    '--ac': theme.accent,
+    '--surface': theme.surface,
+    '--hover': theme.hover,
+    '--text': prefs.dark ? '#edeaec' : '#1d1a1c',
+    '--muted': prefs.dark ? '#bababa' : '#636363',
+    '--shadow': prefs.dark
+      ? '0 0 0 1px rgba(255,255,255,.08), 0 14px 36px -6px rgba(0,0,0,.8)'
+      : '0 0 0 1px rgba(29,26,28,.06), 0 12px 32px -6px rgba(29,26,28,.18), 0 3px 8px rgba(29,26,28,.06)',
+  };
+}
+
 /**
- * Explain, translate or ask about text selected on the page. An open side panel takes the selection
+ * Explain, translate, summarize or ask about text selected on the page. An open side panel takes the selection
  * itself; without one, a small button appears next to it.
  */
 export function initSelectionAsk() {
@@ -223,22 +244,11 @@ export function initSelectionAsk() {
     host = null;
   };
 
-  const mount = (prefs: Prefs, content: HTMLElement) => {
-    const theme = PAGE_THEMES[prefs.accent][prefs.dark ? 1 : 0];
+  const mount = (prefs: PagePrefs, content: HTMLElement) => {
     host = document.createElement('div');
     host.id = HOST_ID;
-    const vars: Record<string, string> = {
-      '--ac': theme.accent,
-      '--surface': theme.surface,
-      '--hover': theme.hover,
-      '--text': prefs.dark ? '#edeaec' : '#1d1a1c',
-      '--muted': prefs.dark ? '#bababa' : '#636363',
-      '--shadow': prefs.dark
-        ? '0 0 0 1px rgba(255,255,255,.08), 0 14px 36px -6px rgba(0,0,0,.8)'
-        : '0 0 0 1px rgba(29,26,28,.06), 0 12px 32px -6px rgba(29,26,28,.18), 0 3px 8px rgba(29,26,28,.06)',
-    };
     const shadow = host.attachShadow({ mode: 'closed' });
-    for (const [name, value] of Object.entries(vars)) content.style.setProperty(name, value);
+    for (const [name, value] of Object.entries(pageThemeVars(prefs))) content.style.setProperty(name, value);
     const style = document.createElement('style');
     style.textContent = STYLE;
     shadow.append(style, content);
@@ -249,7 +259,18 @@ export function initSelectionAsk() {
     (document.documentElement || document.body).appendChild(host);
   };
 
-  const openCard = (text: string, range: Range, spot: Spot, prefs: Prefs) => {
+  /** Continue in the side panel */
+  const sendToPanel = (message: { type: string; text?: string }) => {
+    try {
+      // Sent straight from the click: browsers only open the side panel in response to one
+      void chrome.runtime.sendMessage(message).catch(() => {});
+    } catch {
+      // The extension was updated while the card was open
+    }
+    close();
+  };
+
+  const openCard = (text: string, range: Range, spot: Spot, prefs: PagePrefs) => {
     close();
     const t = (zh: string, en: string) => (prefs.isZh ? zh : en);
     const nearby = readNearby(range);
@@ -358,19 +379,26 @@ export function initSelectionAsk() {
       tabs.set(name, button);
       bar.appendChild(button);
     }
+    const space = document.createElement('span');
+    space.className = 'space';
+    bar.appendChild(space);
+    if (text.length >= MIN_SUMMARY_CHARS) {
+      const summarize = document.createElement('button');
+      summarize.type = 'button';
+      summarize.className = 'ask';
+      summarize.textContent = t('总结', 'Summarize');
+      summarize.title = t('在侧边栏里总结选中的部分', 'Summarize the selection in the side panel');
+      summarize.addEventListener('click', (e) => {
+        if (e.isTrusted) sendToPanel({ type: 'ZEPHYR_SUMMARIZE_PART' });
+      });
+      bar.appendChild(summarize);
+    }
     const ask = document.createElement('button');
     ask.type = 'button';
     ask.className = 'ask';
     ask.append(t('追问', 'Ask more'), icon(ARROW_PATHS));
     ask.addEventListener('click', (e) => {
-      if (!e.isTrusted) return;
-      try {
-        // Sent straight from the click: browsers only open the side panel in response to one
-        void chrome.runtime.sendMessage({ type: 'ZEPHYR_ASK_SELECTION', text }).catch(() => {});
-      } catch {
-        // The extension was updated while the card was open
-      }
-      close();
+      if (e.isTrusted) sendToPanel({ type: 'ZEPHYR_ASK_SELECTION', text });
     });
     bar.appendChild(ask);
 
@@ -390,21 +418,34 @@ export function initSelectionAsk() {
     run(action);
   };
 
-  const showDot = (text: string, range: Range, spot: Spot, prefs: Prefs) => {
+  const showDot = (text: string, range: Range, spot: Spot, prefs: PagePrefs) => {
     close();
+    // Too long to explain or translate, so the button summarizes right away and says so
+    const isLong = text.length > MAX_SELECTION_CHARS;
+    const count = text.length.toLocaleString();
     const dot = document.createElement('button');
     dot.type = 'button';
-    dot.className = 'dot';
-    const label = prefs.isZh ? '解释、翻译或追问' : 'Explain, translate or ask';
+    dot.className = isLong ? 'dot wide' : 'dot';
+    const label = isLong
+      ? prefs.isZh
+        ? `总结选中的 ${count} 字`
+        : `Summarize ${count} selected characters`
+      : prefs.isZh
+        ? '解释、翻译、总结或追问'
+        : 'Explain, translate, summarize or ask';
     dot.title = label;
     dot.setAttribute('aria-label', label);
     dot.appendChild(icon(FEATHER_STROKES));
-    dot.style.left = `${Math.max(GAP, Math.min(spot.x + 4, document.documentElement.clientWidth - DOT_SIZE - GAP))}px`;
-    dot.style.top = `${Math.max(GAP, Math.min(spot.lineBottom + 4, window.innerHeight - DOT_SIZE - GAP))}px`;
+    if (isLong) dot.append(label);
+    const width = isLong ? WIDE_DOT_WIDTH : DOT_SIZE;
+    dot.style.left = `${Math.max(GAP, Math.min(spot.x + 4, document.documentElement.clientWidth - width - GAP))}px`;
+    dot.style.top = `${Math.max(GAP, Math.min(spot.lineBottom + 4, window.innerHeight - (isLong ? 32 : DOT_SIZE) - GAP))}px`;
     // Keeps the text selected
     dot.addEventListener('mousedown', (e) => e.preventDefault());
     dot.addEventListener('click', (e) => {
-      if (e.isTrusted) openCard(text, range, spot, prefs);
+      if (!e.isTrusted) return;
+      if (isLong) sendToPanel({ type: 'ZEPHYR_SUMMARIZE_PART' });
+      else openCard(text, range, spot, prefs);
     });
     mount(prefs, dot);
 
@@ -427,9 +468,14 @@ export function initSelectionAsk() {
     const prefs = await readPrefs();
     if (seq !== checkSeq || (!prefs.enabled && !isInPanel)) return;
     const text = prefs.enabled ? (selected?.text ?? '') : '';
+    if (selected && text) setPagePart({ range: selected.range.cloneRange(), text });
     // Answered by the side panel when it is open on this page
     const reply = (await chrome.runtime
-      .sendMessage({ type: 'ZEPHYR_SELECTION', text })
+      .sendMessage({
+        type: 'ZEPHYR_SELECTION',
+        text: text.slice(0, MAX_SELECTION_CHARS),
+        chars: text.length,
+      })
       .catch(() => undefined)) as { ok?: boolean } | undefined;
     isInPanel = Boolean(text && reply?.ok);
     if (seq !== checkSeq || isInPanel || !selected || !text) return;

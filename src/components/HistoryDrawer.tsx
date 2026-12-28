@@ -293,6 +293,7 @@ export function HistoryDrawer({
         : item.key === activeSessionKey
           ? t('正在看', 'Open now')
           : '',
+      item.partExcerpt ? t(`选中「${item.partExcerpt}」`, `Selected “${item.partExcerpt}”`) : '',
     ]
       .filter(Boolean)
       .join(' · ');

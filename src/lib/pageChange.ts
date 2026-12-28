@@ -1,4 +1,4 @@
-import type { PageContext, PageFingerprint } from '../types';
+import type { PageContext, PageFingerprint, PageParagraph } from '../types';
 
 /** Shorter pieces are mostly counters, dates and labels that change on every visit */
 const MIN_MARK_CHARS = 12;
@@ -154,13 +154,70 @@ function keepsParagraphNumbers(saved: PageContext, fresh: PageContext, outdated:
   for (const para of saved.paragraphs) {
     if (freshByIndex.get(para.index)?.startsWith(para.text)) continue;
     // Edited in place is fine for a small change; found under another number means the page shifted
-    if (outdated) return false;
+    if (outdated || para.added) return false;
     if (!fresh.paragraphs.some((p) => p.text.startsWith(para.text))) continue;
     // One or two short lines can repeat by chance
     if (normalizeText(para.text).length >= MIN_MARK_CHARS || ++movedShortLines > 2) return false;
   }
   // Only the first paragraphs of a long page are stored; a big change may sit in the rest
   return !outdated || hasAllParagraphs(saved);
+}
+
+const isSectionTitle = (tag: string) => /^(h\d|summary)$/.test(tag);
+
+/**
+ * Text that appeared since the page was last read, such as a section that loads when it is opened.
+ * It goes after the known paragraphs, below its title, so earlier citations keep their numbers.
+ * What `lastRead` already had is left out: an edited page is only used once the user updates the summary.
+ */
+export function addNewText(
+  saved: PageContext,
+  lastRead: PageContext,
+  fresh: PageContext,
+  maxChars: number,
+): PageContext {
+  if (saved.truncated || saved.paragraphs.length === 0) return saved;
+  const knownParagraphs = [...saved.paragraphs, ...lastRead.paragraphs];
+  const known = new Set(knownParagraphs.map((p) => normalizeText(p.text)));
+  // A line that differs only in its numbers is a clock or a counter
+  const toShape = (text: string) => normalizeText(text.replace(/\d[\d.,]*/g, '0'));
+  const knownShapes = new Set(knownParagraphs.map((p) => toShape(p.text)));
+
+  const added: PageParagraph[] = [];
+  let index = Math.max(...saved.paragraphs.map((p) => p.index));
+  let chars = saved.charCount;
+  let title: PageParagraph | undefined;
+  let run: PageParagraph[] = [];
+  const closeRun = () => {
+    const newChars = run
+      .filter((p) => !isSectionTitle(p.tag) && !knownShapes.has(toShape(p.text)))
+      .reduce((total, p) => total + normalizeText(p.text).length, 0);
+    const items = title && !isSectionTitle(run[0]?.tag ?? '') ? [title, ...run] : run;
+    const cost = items.reduce((total, p) => total + p.text.length + 2, 0);
+    if (newChars >= MIN_MARK_CHARS && chars + cost <= maxChars) {
+      for (const p of items) added.push({ ...p, index: ++index, added: true });
+      chars += cost;
+    }
+    run = [];
+  };
+  for (const para of fresh.paragraphs) {
+    const isTitle = isSectionTitle(para.tag);
+    if (known.has(normalizeText(para.text))) {
+      if (run.length > 0) closeRun();
+    } else {
+      if (isTitle && run.length > 0) closeRun();
+      run.push(para);
+    }
+    if (isTitle) title = para;
+  }
+  if (run.length > 0) closeRun();
+  if (added.length === 0) return saved;
+  return {
+    ...saved,
+    paragraphs: [...saved.paragraphs, ...added],
+    content: [saved.content, ...added.map((p) => p.text)].join('\n\n'),
+    charCount: chars,
+  };
 }
 
 export interface ReconciledPage {
