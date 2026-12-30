@@ -216,6 +216,21 @@ Load the extension locally:
 
 ---
 
+## Support
+
+If Cirrel makes your daily reading and research smoother, consider giving it a Star ⭐ or buying the author a coffee via WeChat!
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="./docs/assets/wechat-reward.jpg" alt="WeChat Reward QR Code" width="220" /><br />
+      <sub><strong>WeChat Reward</strong></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## License
 
 Copyright © 2026 **linqiu919**.

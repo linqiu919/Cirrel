@@ -216,6 +216,21 @@ npm run build:all       # 一次性构建三端
 
 ---
 
+## 支持与赞赏
+
+如果 Cirrel 帮到了你的日常阅读与效率提升，欢迎点个 Star ⭐ 或请作者喝杯咖啡，感谢支持！
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="./docs/assets/wechat-reward.jpg" alt="微信赞赏码" width="220" /><br />
+      <sub><strong>微信赞赏</strong></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 授权协议
 
 Copyright © 2026 **linqiu919**。

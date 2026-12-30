@@ -216,6 +216,21 @@ npm run build:all       # 3 ブラウザ一括ビルド
 
 ---
 
+## サポート・応援
+
+Cirrel が日々のリーディングや情報収集に役立ったら、ぜひ Star ⭐ や WeChat でのコーヒー 1 杯分の応援をお願いします！
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="./docs/assets/wechat-reward.jpg" alt="WeChat 応援 QR コード" width="220" /><br />
+      <sub><strong>WeChat で応援する</strong></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## ライセンス
 
 Copyright © 2026 **linqiu919**.

@@ -216,6 +216,21 @@ npm run build:all       # 3종 브라우저 일괄 빌드
 
 ---
 
+## 후원하기
+
+Cirrel이 일상적인 웹 읽기와 리서치에 도움이 되었다면 Star ⭐ 를 눌러 주시거나 WeChat으로 커피 한 잔 후원해 주세요!
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="./docs/assets/wechat-reward.jpg" alt="WeChat 후원 QR 코드" width="220" /><br />
+      <sub><strong>WeChat 후원</strong></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 라이선스
 
 Copyright © 2026 **linqiu919**.
